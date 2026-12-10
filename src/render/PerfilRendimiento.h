@@ -359,7 +359,7 @@ constexpr int DISTANCIA_MINIMA = 2;
 // movia el tirador y el mundo no cambiaba.
 //
 // 28 son ~3.249 columnas, el limite que DistanciaVision fija por memoria.
-constexpr int DISTANCIA_MAXIMA = 28;
+constexpr int DISTANCIA_MAXIMA = 32;   // PEDIDO 2026-12-05: radio de 32 chunks
 
 inline int acotarDistancia(int d) {
     if (d < DISTANCIA_MINIMA) return DISTANCIA_MINIMA;

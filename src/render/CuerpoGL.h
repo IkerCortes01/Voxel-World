@@ -150,7 +150,7 @@ void main() {
     float borde = pow(1.0 - max(dot(Ne, Ve), 0.0), 3.0) * 0.12;
     c += vec3(brillo + borde) * ambiente;
     float dist = length(vOjo), f = 0.0;
-    if (uNieblaModo == 0) f = (dist - uNieblaIni) / max(uNieblaFin - uNieblaIni, 0.001);
+    if (uNieblaModo == 0) f = smoothstep(0.0, 1.0, (dist - uNieblaIni) / max(uNieblaFin - uNieblaIni, 0.001));   // suave, como el terreno
     else if (uNieblaModo == 1) f = 1.0 - exp(-uNieblaDensidad * dist);
     else if (uNieblaModo == 2) { float k = uNieblaDensidad * dist; f = 1.0 - exp(-k * k); }
     colorSalida = vec4(mix(c, uNieblaColor, clamp(f, 0.0, 1.0)), 1.0);

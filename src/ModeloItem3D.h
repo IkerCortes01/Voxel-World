@@ -80,11 +80,13 @@ inline std::vector<unsigned char> reducir(const std::vector<unsigned char>& m, i
 // `opaco` w*h, fila 0 arriba. `radio` en pixeles. Las posiciones salen en el
 // cuadro [-1,1] (x a la derecha, y arriba) y la z en las mismas unidades que
 // un pixel de ancho; las UV, en el convenio de OpenGL (v=0 abajo).
-inline Malla construir(const std::vector<unsigned char>& opaco, int w, int h, float radio) {
+// `S` es la subdivision de cada pixel: 2 (medio pixel) para el item que se
+// lleva en la mano, 1 para los que estan sueltos (cuatro veces menos triangulos).
+inline Malla construir(const std::vector<unsigned char>& opaco, int w, int h, float radio, int S = 2) {
     Malla m;
     if (w <= 0 || h <= 0 || (int)opaco.size() < w * h || radio <= 0.0f) return m;
     m.ancho = w; m.alto = h;
-    constexpr int S = 2;                          // subdivision: medio pixel
+    if (S < 1) S = 1;
     const int GW = w * S, GH = h * S;
     auto op = [&](int x, int y) { return x >= 0 && y >= 0 && x < w && y < h && opaco[y * w + x] != 0; };
 

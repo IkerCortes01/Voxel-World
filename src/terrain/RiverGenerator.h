@@ -53,23 +53,30 @@ private:
 public:
     // ---- PARAMETROS AJUSTABLES ----
 
-    // Frecuencia del campo. MAYOR = ríos MAS JUNTOS (más comunes).
-    // Con 0.00140 los cauces se cruzan cada ~500-700 bloques: son frecuentes
-    // de encontrar explorando, pero sin saturar el mapa.
-    static constexpr float RIVER_SCALE = 0.00140f;
+    // ⭐ PEDIDO: "haz que los rios tengan en promedio de profundidad 9
+    // bloques, y que midan 100 bloques de ancho y sea indefinido el largo".
+    //
+    // ANCHO. El cauce es la franja donde |campo| < semianchura, asi que mide
+    // (2 x semianchura) / (lo que cambia el campo por bloque), y eso ultimo lo
+    // da la frecuencia. Para pasar de 20 bloques a 100 sin que medio mundo sea
+    // rio, la frecuencia baja a la mitad (los rios quedan mas separados: uno
+    // cada mil y pico bloques) y la semianchura sube. Medido en el test.
+    static constexpr float RIVER_SCALE = 0.00070f;
+    static constexpr float RIVER_WIDTH = 0.070f;
 
-    // Semianchura del cauce en unidades del campo de ruido.
-    // Subirlo ensancha los ríos Y los hace más frecuentes (más área cumple
-    // la condición), así que es la palanca principal de "cuántos ríos hay".
-    static constexpr float RIVER_WIDTH = 0.018f;
+    // Segunda red, los afluentes: mas estrechos (unos 40 bloques).
+    static constexpr float BRANCH_SCALE = 0.00120f;
+    static constexpr float BRANCH_WIDTH = 0.060f;
 
-    // Segunda red de ríos, con otra escala y seed: se cruza con la primera
-    // y multiplica la densidad de cauces sin que se vean repetitivos.
-    static constexpr float BRANCH_SCALE = 0.00230f;
-    static constexpr float BRANCH_WIDTH = 0.013f;
-
-    // Profundidad máxima de excavación, en bloques.
-    static constexpr float RIVER_DEPTH = 5.0f;
+    // HONDO. Lo que se excava en el centro. El agua llena tres cuartos (el
+    // resto es la orilla que asoma), y el fondo ya no es una V sino una
+    // artesa -- plano casi todo el ancho, con los taludes en el borde
+    // (TALUD) --, asi que la media de agua a lo ancho sale de unos 9 bloques.
+    static constexpr float RIVER_DEPTH = 14.0f;
+    static constexpr float TALUD = 0.28f;       // la parte de la semianchura que es talud
+    // La humedad del clima (0 arido, 1 selvatico) por debajo de la cual no
+    // hay agua, y a partir de la cual la hay toda.
+    static constexpr float HUMEDAD_SECA = 0.16f, HUMEDAD_PLENA = 0.30f;
 
     explicit RiverGenerator(int s) : seed(s) {}
 
@@ -85,9 +92,19 @@ public:
         const float landFactor = Noise::smoothstep(0.46f, 0.58f, c.continentalness);
         if (landFactor <= 0.001f) return 0.0f;
 
-        // En cotas muy altas no hay cauces (nacen más abajo).
+        // ⭐ PEDIDO POSTERIOR, que manda: el agua "solo se podra generar en
+        // niveles [de] menos altitud y por bioma". (Antes de esto se habia
+        // quitado el corte de altura para que el rio no tuviera final.)
+        //   ALTITUD: por encima de la cota 88 el cauce se va cerrando y a la
+        //            104 no queda: no hay rios en la alta montana.
+        //   BIOMA:   lo decide la humedad del clima, que es lo que separa el
+        //            desierto del bosque. En lo arido no corre agua; en lo
+        //            humedo, toda.
+        // Los dos son suaves: el rio se estrecha y se hace somero antes de
+        // acabarse, no se corta en seco.
         const float altitudeFactor =
-            1.0f - Noise::smoothstep(88.0f, 104.0f, c.baseHeight);
+            (1.0f - Noise::smoothstep(88.0f, 104.0f, c.baseHeight)) *
+            Noise::smoothstep(HUMEDAD_SECA, HUMEDAD_PLENA, c.humidity);
         if (altitudeFactor <= 0.001f) return 0.0f;
 
         // ---- Trazado principal ----
@@ -110,9 +127,7 @@ public:
         const float d = fabsf(field);
         float strength = 0.0f;
         if (d < halfWidth) {
-            // 1 en el centro, 0 en la orilla. Curva suave para el perfil en V.
-            strength = 1.0f - (d / halfWidth);
-            strength = strength * strength * (3.0f - 2.0f * strength);
+            strength = perfil(1.0f - (d / halfWidth));
         }
 
         // ---- Segunda red (afluentes) ----
@@ -127,14 +142,62 @@ public:
 
         const float bd = fabsf(branch);
         if (bd < BRANCH_WIDTH) {
-            float bs = 1.0f - (bd / BRANCH_WIDTH);
-            bs = bs * bs * (3.0f - 2.0f * bs);
+            float bs = perfil(1.0f - (bd / BRANCH_WIDTH));
             // Los afluentes son algo menos profundos que el cauce principal.
             bs *= 0.8f;
             if (bs > strength) strength = bs;
         }
 
         return strength * landFactor * altitudeFactor;
+    }
+
+    // Lo dentro que esta un punto del cauce PRINCIPAL: 0 en el centro, 1 en la
+    // orilla, mas de 1 fuera. (Para medir el ancho en los tests.)
+    float MainDistance(float x, float z) const {
+        float wx, wz;
+        Noise::warp2D(seedWarp(), x * RIVER_SCALE, z * RIVER_SCALE, 0.55f, wx, wz);
+        const float field = Noise::fbmSimplex2D(seedMain(), wx, wz, 3, 2.0f, 0.5f);
+        const float widthMod = Noise::toUnit(Noise::fbmSimplex2D(seedWidth(), x * 0.0009f, z * 0.0009f, 2));
+        return fabsf(field) / (RIVER_WIDTH * (0.65f + widthMod * 0.8f));
+    }
+
+    // El corte del cauce: `t` va de 0 en la orilla a 1 en el centro. Sube en el
+    // talud y luego es plano: una artesa, no una V.
+    static float perfil(float t) {
+        float s = t / TALUD;
+        if (s >= 1.0f) return 1.0f;
+        if (s <= 0.0f) return 0.0f;
+        return s * s * (3.0f - 2.0f * s);
+    }
+
+    // ========================================================================
+    // HACIA DONDE CORRE
+    // ========================================================================
+    // A lo LARGO del cauce: el rio es una curva de nivel del campo, y la
+    // direccion de una curva de nivel es la del gradiente girada un cuarto de
+    // vuelta. El gradiente no cambia de signo al cruzar el rio, asi que las
+    // dos orillas y el centro corren hacia el mismo lado. (Antes se usaba el
+    // gradiente de la fuerza, que apunta al centro: el agua "corria" de la
+    // orilla al medio, y en el fondo plano de ahora no daria nada.)
+    void GetFlow(float x, float z, float& fx, float& fz) const {
+        auto campoMain = [&](float px, float pz) {
+            float wx, wz;
+            Noise::warp2D(seedWarp(), px * RIVER_SCALE, pz * RIVER_SCALE, 0.55f, wx, wz);
+            return Noise::fbmSimplex2D(seedMain(), wx, wz, 3, 2.0f, 0.5f);
+        };
+        auto campoBranch = [&](float px, float pz) {
+            float bx, bz;
+            Noise::warp2D(seedBranch() + 11, px * BRANCH_SCALE, pz * BRANCH_SCALE, 0.45f, bx, bz);
+            return Noise::fbmSimplex2D(seedBranch(), bx, bz, 3, 2.0f, 0.5f);
+        };
+        // El que este mas dentro de su cauce manda.
+        const float dm = fabsf(campoMain(x, z)) / RIVER_WIDTH, db = fabsf(campoBranch(x, z)) / BRANCH_WIDTH;
+        constexpr float D = 3.0f;
+        float gx, gz;
+        if (dm <= db) { gx = campoMain(x + D, z) - campoMain(x - D, z); gz = campoMain(x, z + D) - campoMain(x, z - D); }
+        else { gx = campoBranch(x + D, z) - campoBranch(x - D, z); gz = campoBranch(x, z + D) - campoBranch(x, z - D); }
+        fx = -gz;
+        fz = gx;
     }
 
     // ========================================================================
@@ -148,8 +211,9 @@ public:
 
     // Un punto es lecho de río si la intensidad supera este umbral.
     // Se usa para decidir dónde poner arcilla y arena.
+    static constexpr float BED_THRESHOLD = 0.35f;
     static bool IsRiverBed(float strength) {
-        return strength > 0.35f;
+        return strength > BED_THRESHOLD;
     }
 };
 

@@ -274,6 +274,21 @@ enum Familia : int {
     FAM_AGAVE_FOURCROYDES,
     FAM_AGAVE_AMERICANA,
 
+    // ⭐ EL MAGUEY TOBAZICHE (un karwinskii, el "largo"). PEDIDO: "anade este
+    // maguey Tobaziche": arborescente, con un tronco lenoso y alargado de
+    // hasta 2,5 m; hojas relativamente cortas, angostas y rigidas; la planta
+    // llega a 1,5 m de ancho. Va por la rama del tequilana (AgaveRigido).
+    // ⚠️ AL FINAL: los IDs de las anteriores no se mueven.
+    FAM_MAGUEY_TOBAZICHE,
+
+    // ⭐ LOS CRISTALES DE MINERAL (ver Minerales.h). PEDIDO: "anade el mineral
+    // de carbon, todos los minerales oxidados de hierro, pirita [...] que sean
+    // cristales en 3D incrustados a la piedra". Un cristal ocupa su casilla,
+    // agarrado a una cara de la roca; en su estado van la especie, el tamano,
+    // la cara y la variante.
+    // ⚠️ AL FINAL: los IDs de las anteriores no se mueven.
+    FAM_CRISTAL_MINERAL,
+
     FAM_COUNT
 };
 
@@ -1479,6 +1494,33 @@ namespace Agua {
         return hacer(FAM_AGUA, est);
     }
 
+    // ⭐ EL CHARCO. PEDIDO: "que cuando llueva deje charcos que se encharcan o
+    // que fluyen", y "que el jugador pueda colocar un nivel minimo de agua en
+    // el suelo" con el tazon.
+    //
+    // Un charco es agua de nivel minimo (1) que SE SOSTIENE SOLA: no necesita
+    // una fuente al lado, que es lo que secaria en el acto a cualquier otra
+    // agua de nivel bajo. No se extiende -- es demasiado poca --, pero baja:
+    // cae si tiene hueco debajo y escurre al escalon de al lado (ver
+    // AguaFlujo::planear). Donde no puede bajar mas, se queda.
+    //
+    // DE_LLUVIA marca los que dejo la lluvia: son los que se secan al
+    // escampar. El que vierte el jugador con el tazon se queda.
+    constexpr Campo CHARCO    = { 9, 1 };
+    constexpr Campo DE_LLUVIA = { 10, 1 };
+    inline BlockType charco(bool deLluvia = false) {
+        uint16_t est = 0;
+        est = escribir(est, NIVEL, 1);
+        est = escribir(est, CHARCO, 1);
+        est = escribir(est, DE_LLUVIA, deLluvia ? 1 : 0);
+        return hacer(FAM_AGUA, est);
+    }
+    inline bool esCharco(BlockType t) {
+        return esCompuesto(t) && familiaDe(t) == FAM_AGUA && leer(estadoDe(t), CHARCO) != 0;
+    }
+    inline bool esCharcoDeLluvia(BlockType t) {
+        return esCharco(t) && leer(estadoDe(t), DE_LLUVIA) != 0;
+    }
     // ¿Es una celda de agua con volumen?
     inline bool esAgua(BlockType t) {
         return esCompuesto(t) && familiaDe(t) == FAM_AGUA;
@@ -1489,6 +1531,45 @@ namespace Agua {
     inline uint16_t nivelDe(BlockType t) {
         if (!esAgua(t)) return 0;
         return leer(estadoDe(t), NIVEL);
+    }
+
+    // ⭐ EL VOLUMEN CONTINUO (VHFE.h). PEDIDO: "niveles de agua continuos y no
+    // limitados a alturas enteras". Los 8 niveles se quedan cortos para un
+    // liquido que se nivela: aqui una celda llena son 256.
+    //
+    // Va en los cinco bits que quedaban libres, como "lo que le FALTA para
+    // llegar a su nivel": volumen = nivel * 32 - fino. Asi el agua de los
+    // mundos ya guardados (fino = 0) se lee como octavos justos y no hay que
+    // migrar nada, y todo lo que pregunta el nivel (1..8) sigue acertando.
+    constexpr Campo FINO = { 11, 5 };
+    constexpr int VOLUMEN_LLENO = 256;
+    constexpr int LAMINA = 40;            // hasta aqui es una lamina: no se extiende y se seca
+    inline int volumenDe(BlockType t) {
+        if (t == BLOCK_WATER) return VOLUMEN_LLENO;
+        if (esPlantaEnAgua(t)) return nivelDePlantaEnAgua(t) * 32;
+        if (!esAgua(t)) return 0;
+        const int v = (int)leer(estadoDe(t), NIVEL) * 32 - (int)leer(estadoDe(t), FINO);
+        return v < 1 ? 1 : (v > VOLUMEN_LLENO ? VOLUMEN_LLENO : v);
+    }
+    // La misma agua con otro volumen (0 = se acabo: aire). Deja de "caer": eso
+    // ya no es un estado guardado, lo deduce el mesher de lo que tiene debajo.
+    inline BlockType conVolumen(BlockType t, int v) {
+        if (v <= 0) return BLOCK_AIR;
+        if (v > VOLUMEN_LLENO) v = VOLUMEN_LLENO;
+        uint16_t est = esAgua(t) ? estadoDe(t) : 0;
+        const int n = (v + 31) / 32;
+        est = escribir(est, NIVEL, (uint16_t)n);
+        est = escribir(est, FINO, (uint16_t)(n * 32 - v));
+        est = escribir(est, CAYENDO, 0);
+        // Una lamina (hasta 40 de 256) queda como CHARCO DE LLUVIA: es lo que
+        // el clima seca cuando escampa. Sin esto, el agua de lluvia que se
+        // movia un paso perdia la marca, no se secaba nunca y, lloviendo, se
+        // iba acumulando hasta inundar el monte. Lo que pasa de lamina ya es
+        // agua de verdad y se queda.
+        const bool lamina = v <= LAMINA && leer(est, CORRIENTE) == 0 && leer(est, ORILLA) == 0;
+        est = escribir(est, CHARCO, lamina ? 1 : 0);
+        est = escribir(est, DE_LLUVIA, lamina ? 1 : 0);
+        return hacer(FAM_AGUA, est);
     }
 
     // ¿Esta cayendo por el aire?
@@ -1599,9 +1680,13 @@ namespace Agua {
         // Los rios y la orilla son agua natural: un bloque completo, aunque un
         // mundo viejo los guardara con nivel bajo.
         if (tieneCorriente(t) || esOrilla(t)) return 1.0f;
-        const uint16_t n = Agua::nivelDe(t);   // ver la nota en estaLlena()
-        if (n == 0) return 0.0f;
-        return (float)n / (float)LLENA;
+        // El volumen continuo, con un minimo visible: una lamina se tiene que ver.
+        const int v = volumenDe(t);
+        if (v <= 0) return 0.0f;
+        // La celda llena se queda a 15/16: la superficie del mar no va al ras del
+        // bloque de la orilla (alli se peleaba con su textura y parpadeaba), y
+        // una lamina nunca baja de 2 px, para lo mismo con el suelo.
+        return (float)(v < 20 ? 20 : v) / (float)VOLUMEN_LLENO * 0.9375f;
     }
 
 } // namespace Agua
@@ -1655,6 +1740,7 @@ inline int componentesDe(BlockType t) {
         case FAM_MAGUEY_SISAL:
         case FAM_AGAVE_FOURCROYDES:
         case FAM_AGAVE_AMERICANA:
+        case FAM_MAGUEY_TOBAZICHE:
             return 2;       // como la roseta del tequilana
         default:
             return 1;
@@ -1719,7 +1805,8 @@ namespace AgaveRigido {
                f == FAM_AGAVE_ALBOMARGINATA || f == FAM_MAGUEY_SALMIANA ||
                f == FAM_AGAVE_POTATORUM || f == FAM_AGAVE_KARWINSKII ||
                f == FAM_MAGUEY_MADRECUIXE || f == FAM_MAGUEY_CUISHE || f == FAM_MAGUEY_CIRIAL ||
-               f == FAM_MAGUEY_SISAL || f == FAM_AGAVE_FOURCROYDES || f == FAM_AGAVE_AMERICANA;
+               f == FAM_MAGUEY_SISAL || f == FAM_AGAVE_FOURCROYDES || f == FAM_AGAVE_AMERICANA ||
+               f == FAM_MAGUEY_TOBAZICHE;
     }
     inline Forma formaDe(Familia f) {
         switch (f) {
@@ -1748,10 +1835,13 @@ namespace AgaveRigido {
             case FAM_AGAVE_KARWINSKII:
                 return { 0.40f, 0.42f, 0.80f, 0.0f, 1.10f,
                          BLOCK_AGAVE_KARWINSKII_PENCA, BLOCK_AGAVE_KARWINSKII_PENCA, 1.40f, 0.16f };
-            //   madrecuixe  tronco grueso de 1,1 m; hojas cortas, gruesas y muchas
+            //   madrecuixe  PEDIDO: "anade este maguey: agave Madre Cuixe [...] tronco
+            //               alto y lenoso [...] roseta densa de pencas rigidas,
+            //               estrechas". Tronco grueso de 1,8 m (era de 1,1) con la
+            //               roseta apretada arriba; hojas cortas y muchas. 2,5 m.
             case FAM_MAGUEY_MADRECUIXE:
                 return { 0.35f, 0.34f, 1.20f, 0.0f, 1.30f,
-                         BLOCK_MAGUEY_MADRECUIXE_PENCA, BLOCK_MAGUEY_MADRECUIXE_PENCA, 1.10f, 0.20f };
+                         BLOCK_MAGUEY_MADRECUIXE_PENCA, BLOCK_MAGUEY_MADRECUIXE_PENCA, 1.80f, 0.20f };
             //   cuishe      tronco alto y delgado: 1,7 m + 0,76 = 2,5 m
             case FAM_MAGUEY_CUISHE:
                 return { 0.38f, 0.36f, 0.90f, 0.0f, 1.00f,
@@ -1777,6 +1867,12 @@ namespace AgaveRigido {
             case FAM_AGAVE_AMERICANA:
                 return { 0.80f, 0.93f, 1.50f, 0.10f, 0.90f,
                          BLOCK_AGAVE_AMERICANA_PENCA, BLOCK_AGAVE_AMERICANA_PENCA };
+            // Tobaziche: tronco de 2,2 m (llega a 2,5) y 12 cm de radio; arriba
+            // una roseta apretada de 0,8 m de alto y 1,5 de diametro. Hojas
+            // cortas, angostas, rigidas y muchas. En total, 3 m.
+            case FAM_MAGUEY_TOBAZICHE:
+                return { 0.40f, 0.50f, 0.80f, 0.0f, 1.35f,
+                         BLOCK_MAGUEY_TOBAZICHE_PENCA, BLOCK_MAGUEY_TOBAZICHE_PENCA, 2.20f, 0.12f };
             default:
                 return { 1.0f, 1.0f, 1.0f, 0.0f, 1.0f, BLOCK_AGAVE_AZUL_PENCA, BLOCK_AGAVE_AZUL_PUNTA };
         }
@@ -1790,8 +1886,16 @@ namespace AgaveRigido {
         const float r = AgaveAzul::alturaReal(etapa) * 0.75f * formaDe(f).ancho;
         return r > RADIO_MAX ? RADIO_MAX : r;
     }
+    // ⭐ NINGUN MAGUEY VA YA SUBIDO EN UN TRONCO. PEDIDO: "elimina este tipo
+    // de generacion de todos los magueys" (la captura: una roseta pequena en
+    // lo alto de un poste de tres bloques). Los de tronco (karwinskii,
+    // madrecuixe, cuishe, cirial, fourcroydes, tobaziche) nacen como los
+    // demas, con la roseta a ras de suelo. La medida del tallo sigue en la
+    // tabla de arriba (Forma::tronco) por si vuelve; lo que manda es esto.
+    constexpr bool MAGUEYES_CON_TRONCO = false;
     // El tronco a esa edad: crece con la planta (el hijuelo casi no tiene).
     inline float troncoDeEtapa(Familia f, uint16_t etapa) {
+        if (!MAGUEYES_CON_TRONCO) return 0.0f;
         return formaDe(f).tronco * AgaveAzul::alturaReal(etapa) / AgaveAzul::alturaReal(AgaveAzul::MADURA);
     }
     // Del suelo a la punta de la hoja mas alta: el tronco y la roseta.
@@ -1819,6 +1923,17 @@ namespace AgaveRigido {
     }
     inline int celdasDe(BlockType t) { return celdasDeEtapa(familiaDe(t), AgaveAzul::etapaDe(t)); }
 } // namespace AgaveRigido
+
+// Los magueyes de tronco de los mundos ya guardados ocupaban dos o tres celdas
+// (el poste y la roseta). Sin tronco caben en menos: las celdas de arriba que
+// ya no son de la planta se quedarian invisibles y estorbando. Al cargar un
+// chunk pasan a aire. (El tequilana no: sus celdas de arriba son el quiote.)
+inline BlockType sinCeldaDeTroncoDeMaguey(BlockType t) {
+    if (!esCompuesto(t)) return t;
+    const Familia f = familiaDe(t);
+    if (f == FAM_AGAVE_AZUL || !AgaveRigido::esRigido(f)) return t;
+    return (int)AgaveAzul::segmentoDe(t) >= AgaveRigido::celdasDe(t) ? BLOCK_AIR : t;
+}
 
 // ⭐ PEDIDO: "que los magueyes tengan una sola caja de casilla".
 // El trozo de la planta que va en esta celda (0 = la de abajo), sea el maguey
@@ -2042,6 +2157,8 @@ inline bool familiaTieneModelo(Familia f) {
         case FAM_MAGUEY_CUISHE: case FAM_MAGUEY_CIRIAL: return true;
         case FAM_MAGUEY_SISAL: return true;
         case FAM_AGAVE_FOURCROYDES: case FAM_AGAVE_AMERICANA: return true;
+        case FAM_MAGUEY_TOBAZICHE: return true;
+        case FAM_CRISTAL_MINERAL: return true;  // los cristales de mineral (Minerales.h)
         case FAM_PLANTA_FLOR: return true;      // las cuatro flores (namespace Flor)
         default:                return false;   // reservada, aun sin geometria
     }

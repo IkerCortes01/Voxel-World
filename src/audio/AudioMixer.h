@@ -45,6 +45,7 @@
 // ============================================================================
 
 #include "Viento.h"
+#include "Agua.h"
 #include "Lluvia.h"
 #include "Ambiente.h"
 
@@ -67,6 +68,7 @@ public:
     // 0.55: se oia todo muy bajo, y el viento y las hojas casi nada).
     static constexpr float GANANCIA_EFECTOS  = 1.5f;   // pasos, golpes, items...
     static constexpr float GANANCIA_VIENTO   = 2.4f;
+    static constexpr float GANANCIA_AGUA     = 2.0f;
     static constexpr float GANANCIA_AMBIENTE = 2.6f;   // hojas, pajaros, grillos
     static constexpr float GANANCIA_LLUVIA   = 2.2f;
     static constexpr float GANANCIA_TRUENO   = 1.4f;
@@ -95,6 +97,9 @@ private:
     // El viento de fondo (ver Viento.h): se sintetiza aqui, en el hilo de
     // audio. El juego solo dice cuanto viento hay.
     GeneradorViento viento;
+    // El agua que corre y las olas (ver Agua.h), igual que el viento.
+    GeneradorAgua agua;
+    std::atomic<float> aguaCorriente{0.0f}, aguaOlas{0.0f};
     std::atomic<float> intensidadViento{0.0f};
 
     // La lluvia, el granizo y los truenos (ver Lluvia.h), igual que el viento.
@@ -164,6 +169,7 @@ private:
         };
         for (int i = 0; i < BLOCK_SAMPLES; ++i) acc[i] *= GANANCIA_EFECTOS;
         sumar(GANANCIA_VIENTO, [&](float* b) { viento.llenar(b, BLOCK_SAMPLES, SAMPLE_RATE, intensidadViento.load()); });
+        sumar(GANANCIA_AGUA, [&](float* b) { agua.llenar(b, BLOCK_SAMPLES, SAMPLE_RATE, aguaCorriente.load(), aguaOlas.load()); });
         sumar(GANANCIA_AMBIENTE, [&](float* b) {
             ambiente.llenar(b, BLOCK_SAMPLES, SAMPLE_RATE, nivelHojas.load(), nivelPajaros.load(), nivelGrillos.load());
         });
@@ -246,6 +252,8 @@ public:
 
     // Cuanto viento se oye, 0..1. Se suaviza dentro: se puede llamar cada frame.
     void setViento(float v) { intensidadViento.store(v); }
+    // El agua: cuanta se mueve cerca (corriente) y cuanta abierta hay (olas), 0..1.
+    void setAgua(float corriente, float olas) { aguaCorriente.store(corriente); aguaOlas.store(olas); }
 
     // La lluvia y el granizo (0..1) y cuanto cielo abierto hay encima (0 bajo
     // techo: se oye amortiguado). Se suaviza dentro.

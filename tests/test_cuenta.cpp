@@ -91,15 +91,18 @@ TEST_CASE("Cuenta: el autenticador da los codigos de las RFC 4226 y 6238") {
 }
 
 // PEDIDO: "arregla que no pida codigo, que puedas crear una cuenta libremente
-// pero use el arroba ludora.engine y contrasena y nombre".
+// pero use el arroba [...] y contrasena y nombre", y luego "elimina eso del
+// ludora.engine y cambialo al @gmail.com".
 TEST_CASE("Cuenta: se crea con nombre, cuenta y contrasena, y se entra SIN codigo") {
     const Registro r = crear("Iker", "IkerCortes", "tomate-rojo-9", SAL, POCAS);
     REQUIRE(r.valido());
-    CHECK(r.cuenta == "ikercortes@ludora.engine");
-    CHECK(std::string(DOMINIO) == "@ludora.engine");
+    CHECK(r.cuenta == "ikercortes@gmail.com");
+    CHECK(std::string(DOMINIO) == "@gmail.com");
     CHECK(entrar(r, "ikercortes", "tomate-rojo-9") == Entrada::DENTRO);
     CHECK(entrar(r, "IKERCORTES", "tomate-rojo-9") == Entrada::DENTRO);                  // la cuenta no distingue mayusculas
-    CHECK(entrar(r, "ikercortes@ludora.engine", "tomate-rojo-9") == Entrada::DENTRO);    // con o sin arroba
+    CHECK(entrar(r, "ikercortes@gmail.com", "tomate-rojo-9") == Entrada::DENTRO);        // con o sin arroba
+    // Un usuario de Gmail largo (hasta 30) cabe.
+    CHECK(usuarioVale(std::string(30, 'a')));
     // La contrasena si distingue, y un caracter de menos no vale.
     CHECK(entrar(r, "ikercortes", "Tomate-rojo-9") == Entrada::CREDENCIALES);
     CHECK(entrar(r, "ikercortes", "tomate-rojo-") == Entrada::CREDENCIALES);
@@ -128,7 +131,7 @@ TEST_CASE("Cuenta: en el archivo no esta la contrasena, y ya no hay nada del aut
     const Registro leido = deTexto(texto);
     REQUIRE(leido.valido());
     CHECK(leido.nombre == "Iker Cortes");
-    CHECK(leido.cuenta == "iker.cortes@ludora.engine");
+    CHECK(leido.cuenta == "iker.cortes@gmail.com");
     CHECK(leido.hash == r.hash);
     CHECK(leido.vueltas == POCAS);
     CHECK(entrar(leido, "iker.cortes", clave) == Entrada::DENTRO);
@@ -153,11 +156,53 @@ TEST_CASE("Cuenta: una cuenta de antes (con @voxelworld y autenticador) sigue en
         "totp=0102030405060708090a0b0c0d0e0f1011121314\n";
     const Registro r = deTexto(vieja);
     REQUIRE(r.valido());
-    CHECK(r.cuenta == "iker@ludora.engine");            // la misma, con el dominio de ahora
+    CHECK(r.cuenta == "iker@gmail.com");                // la misma, con el dominio de ahora
     CHECK(entrar(r, "iker", "tomate-rojo-9") == Entrada::DENTRO);
     CHECK(entrar(r, "iker", "tomate-rojo-8") == Entrada::CREDENCIALES);
-    CHECK(aTexto(r).find("@ludora.engine") != std::string::npos);
+    CHECK(aTexto(r).find("@gmail.com") != std::string::npos);
     CHECK(aTexto(r).find("totp") == std::string::npos);
+}
+
+TEST_CASE("Cuenta: una cuenta con @ludora.engine sigue entrando y pasa a @gmail.com") {
+    // Las que se crearon entre noviembre y diciembre de 2026, en el juego o en
+    // la pagina. Misma contrasena, otro nombre de cuenta.
+    const Bytes hash = pbkdf2("tomate-rojo-9", SAL, POCAS, 32);
+    const std::string conLudora =
+        "version=2\n"
+        "nombre=Iker Cort\xC3\xA9s\n"
+        "cuenta=ikercortes@ludora.engine\n"
+        "vueltas=" + std::to_string(POCAS) + "\n"
+        "sal=" + aHex(SAL) + "\n"
+        "hash=" + aHex(hash) + "\n";
+    const Registro r = deTexto(conLudora);
+    REQUIRE(r.valido());
+    CHECK(r.cuenta == "ikercortes@gmail.com");
+    CHECK(entrar(r, "ikercortes", "tomate-rojo-9") == Entrada::DENTRO);
+    CHECK(entrar(r, "ikercortes@gmail.com", "tomate-rojo-9") == Entrada::DENTRO);
+    CHECK(entrar(r, "ikercortes", "tomate-rojo-8") == Entrada::CREDENCIALES);
+    // Al guardarla ya no queda nada de ludora.engine.
+    CHECK(aTexto(r).find("ludora") == std::string::npos);
+    CHECK(deTexto(aTexto(r)).valido());
+}
+
+TEST_CASE("Cuenta: el juego la guarda en una carpeta fija, no en la de arranque") {
+    // PEDIDO: "arregla que no permite guardar cuentas el juego". cuenta.dat se
+    // escribia relativo a la carpeta de trabajo: arrancado desde otro sitio, no
+    // se encontraba o no se podia escribir.
+    const std::string src = leerDelRepo("src/main.cpp");
+    REQUIRE_FALSE(src.empty());
+    CHECK(src.find("_wgetenv(L\"LOCALAPPDATA\")") != std::string::npos);
+    CHECK(src.find("static std::filesystem::path cuentaCarpeta()") != std::string::npos);
+    // Ni se lee ni se escribe ya con la ruta suelta.
+    CHECK(src.find("std::ifstream f(ARCHIVO_CUENTA") == std::string::npos);
+    CHECK(src.find("std::ofstream f(ARCHIVO_CUENTA") == std::string::npos);
+    // Se escribe entero o nada (tmp + cambio de nombre), creando la carpeta.
+    CHECK(src.find("tmp += L\".tmp\";") != std::string::npos);
+    CHECK(src.find("std::filesystem::create_directories(ruta.parent_path(), ec);") != std::string::npos);
+    // La cuenta de antes se trae, y la que se reemplaza se guarda aparte.
+    CHECK(src.find("cuentaTraerLaDeAntes();") != std::string::npos);
+    CHECK(src.find("cuentaRespaldar();") != std::string::npos);
+    CHECK(src.find("\"CREAR OTRA CUENTA\"") != std::string::npos);
 }
 
 TEST_CASE("Cuenta: un archivo roto o retocado no se da por bueno") {
@@ -185,7 +230,7 @@ TEST_CASE("Cuenta: un archivo roto o retocado no se da por bueno") {
     mal.replace(mal.find("hash=") + 5, 8, "");
     CHECK_FALSE(deTexto(mal).valido());
     mal = texto;
-    mal.replace(mal.find("@ludora.engine"), 14, "@otrositio");
+    mal.replace(mal.find("@gmail.com"), 10, "@otrositio");
     CHECK_FALSE(deTexto(mal).valido());
     mal = sin("vueltas") + "vueltas=1\n";
     CHECK_FALSE(deTexto(mal).valido());
@@ -213,9 +258,9 @@ TEST_CASE("Cuenta: que nombres, cuentas y contrasenas valen") {
     CHECK_FALSE(usuarioVale("ik"));
     CHECK_FALSE(usuarioVale("Iker"));                       // se guarda en minusculas
     CHECK_FALSE(usuarioVale("iker cortes"));
-    CHECK_FALSE(usuarioVale("iker@ludora.engine"));
+    CHECK_FALSE(usuarioVale("iker@gmail.com"));
     CHECK_FALSE(usuarioVale(std::string(USUARIO_MAX + 1, 'a')));
-    CHECK(normalizarUsuario("IkerCortes@ludora.engine") == "ikercortes");
+    CHECK(normalizarUsuario("IkerCortes@gmail.com") == "ikercortes");
     CHECK(claveVale("tomate-rojo-9"));
     CHECK(claveVale("con espacios y $imbolos!"));
     CHECK_FALSE(claveVale("corta"));
@@ -239,7 +284,7 @@ TEST_CASE("Cuenta: la pagina web hace las mismas cuentas que el juego") {
     CHECK(web.find("PBKDF2") != std::string::npos);
     CHECK(web.find("SHA-256") != std::string::npos);
     CHECK(web.find("const VUELTAS = " + std::to_string(VUELTAS) + ";") != std::string::npos);
-    CHECK(web.find("const DOMINIO = \"@ludora.engine\";") != std::string::npos);
+    CHECK(web.find("const DOMINIO = \"@gmail.com\";") != std::string::npos);
     for (const char* campo : { "version=2", "nombre=", "cuenta=", "vueltas=", "sal=", "hash=" })
         CHECK(web.find(campo) != std::string::npos);
     // Ni autenticador ni codigo para crear la cuenta.
@@ -265,7 +310,7 @@ TEST_CASE("Cuenta: con las vueltas de verdad, el juego calcula lo mismo que la w
         "# (PBKDF2-HMAC-SHA256).\n"
         "version=2\n"
         "nombre=Iker\n"
-        "cuenta=iker@ludora.engine\n"
+        "cuenta=iker@gmail.com\n"
         "vueltas=120000\n"
         "sal=" + aHex(SAL) + "\n"
         "hash=" + aHex(hash) + "\n";
@@ -298,10 +343,13 @@ TEST_CASE("Cuenta: el juego no deja pasar al menu sin entrar") {
     CHECK(src.find("if (cuentaPideEntrada()) { cuentaTecla(key, action); return; }") != std::string::npos);
     CHECK(src.find("if (cuentaPideEntrada()) { cuentaClic((float)xpos, (float)ypos, width, height); return; }") !=
           std::string::npos);
-    // Se entra solo por Cuenta::entrar o al crear la cuenta. Sin codigo.
+    // Se entra solo por Cuenta::entrar, al crear la cuenta, o con la SESION
+    // RECORDADA (2026-12-05), que vale solo si su liga HMAC cuadra. Sin codigo.
     size_t veces = 0;
     for (size_t p = src.find("c.dentro = true;"); p != std::string::npos; p = src.find("c.dentro = true;", p + 1)) ++veces;
-    CHECK(veces == 2);
+    CHECK(veces == 3);
+    CHECK(src.find("if (c.hay && cuentaSesionRecordada()) c.dentro = true;") != std::string::npos);
+    CHECK(src.find("const bool vale = Cuenta::sesionVale(r, ficha);") != std::string::npos);
     CHECK(src.find("Cuenta::entrar(c.reg, c.usuario, c.clave)") != std::string::npos);
     CHECK(src.find("Cuenta::crear(c.nombre, c.usuario, c.clave, cuentaAzar(16))") != std::string::npos);
     CHECK(src.find("totpVale") == std::string::npos);
@@ -338,4 +386,37 @@ TEST_CASE("Cuenta: la pagina deja entrar con la cuenta de Ludora y manda el codi
     const std::string css = leerDelRepo("estilo.css");
     CHECK(css.find("#ludora-caja") != std::string::npos);
     CHECK(css.find("#notificaciones") != std::string::npos);
+}
+
+// ============================================================================
+// ⭐ RECORDAR LA SESION: entra sin contrasena, pero solo con SU cuenta
+// ============================================================================
+TEST_CASE("Sesion: la ficha de una cuenta vale para esa cuenta") {
+    const Cuenta::Bytes sal(16, 7), nonce(32, 9);
+    const Cuenta::Registro r = Cuenta::crear("Iker", "iker", "secreta123", sal, 1000);
+    const std::string ficha = Cuenta::fichaDeSesion(r, nonce);
+    CHECK(Cuenta::sesionVale(r, ficha));
+    // La contrasena NO va en la ficha.
+    CHECK(ficha.find("secreta123") == std::string::npos);
+}
+
+TEST_CASE("Sesion: cambiar la contrasena o la cuenta invalida la ficha") {
+    const Cuenta::Bytes sal(16, 7), nonce(32, 9);
+    const Cuenta::Registro r = Cuenta::crear("Iker", "iker", "secreta123", sal, 1000);
+    const std::string ficha = Cuenta::fichaDeSesion(r, nonce);
+    const Cuenta::Registro otraClave = Cuenta::crear("Iker", "iker", "otra-clave", sal, 1000);
+    const Cuenta::Registro otraCuenta = Cuenta::crear("Ana", "ana", "secreta123", sal, 1000);
+    CHECK_FALSE(Cuenta::sesionVale(otraClave, ficha));
+    CHECK_FALSE(Cuenta::sesionVale(otraCuenta, ficha));
+}
+
+TEST_CASE("Sesion: una ficha retocada o vacia no abre nada") {
+    const Cuenta::Bytes sal(16, 7), nonce(32, 9);
+    const Cuenta::Registro r = Cuenta::crear("Iker", "iker", "secreta123", sal, 1000);
+    std::string ficha = Cuenta::fichaDeSesion(r, nonce);
+    const size_t p = ficha.find("liga=") + 5;
+    ficha[p] = (ficha[p] == '0') ? '1' : '0';
+    CHECK_FALSE(Cuenta::sesionVale(r, ficha));
+    CHECK_FALSE(Cuenta::sesionVale(r, ""));
+    CHECK_FALSE(Cuenta::sesionVale(Cuenta::Registro(), Cuenta::fichaDeSesion(r, nonce)));
 }

@@ -201,15 +201,15 @@ TEST_CASE("Los de tronco: la roseta va subida en su tallo, y cada uno tiene el s
         CHECK(AR::formaDe(f).radioTronco > 0.08f);
         CHECK(AR::formaDe(f).radioTronco < 0.30f);
         CHECK(AR::formaDe(f).caida == 0.0f);               // hojas rectas
-        // El tronco crece con la planta y la roseta es pequena.
-        CHECK(AR::troncoDeEtapa(f, AG::MADURA) == doctest::Approx(AR::formaDe(f).tronco));
-        CHECK(AR::troncoDeEtapa(f, AG::HIJUELO) < 0.5f * AR::formaDe(f).tronco);
+        // PEDIDO POSTERIOR, que manda: "elimina este tipo de generacion de todos
+        // los magueys" (la roseta subida en un poste). La medida del tallo sigue
+        // en la tabla, pero ya no se levanta: la roseta nace a ras de suelo.
+        CHECK_FALSE(AR::MAGUEYES_CON_TRONCO);
+        for (uint16_t e = AG::HIJUELO; e <= AG::MADURA; ++e) CHECK(AR::troncoDeEtapa(f, e) == 0.0f);
         CHECK(AR::alturaReal(f, AG::MADURA) < 1.0f);
-        CHECK(AR::alturaTotal(f, AG::MADURA) > 1.7f);
-        CHECK(AR::alturaTotal(f, AG::MADURA) < 3.0f);
-        // Ocupa las celdas de todo lo que mide, tronco incluido.
-        CHECK(AR::celdasDeEtapa(f, AG::MADURA) >= 2);
-        CHECK((float)AR::celdasDeEtapa(f, AG::MADURA) >= AR::alturaTotal(f, AG::MADURA) - 0.06f);
+        CHECK(AR::alturaTotal(f, AG::MADURA) == AR::alturaReal(f, AG::MADURA));
+        // Y cabe en una sola celda.
+        CHECK(AR::celdasDeEtapa(f, AG::MADURA) == 1);
         // Mas tronco que roseta: es lo que los distingue.
         CHECK(AR::formaDe(f).tronco > AR::alturaReal(f, AG::MADURA));
     }
@@ -219,11 +219,9 @@ TEST_CASE("Los de tronco: la roseta va subida en su tallo, y cada uno tiene el s
         CHECK(AR::formaDe(FAM_MAGUEY_MADRECUIXE).grueso > AR::formaDe(f).grueso);
         CHECK(AR::hojasDeEtapa(FAM_MAGUEY_MADRECUIXE, AG::MADURA) > AR::hojasDeEtapa(f, AG::MADURA));
     }
-    // El cirial, el mas alto y el mas fino; el cuishe, alto y delgado.
-    for (auto f : { FAM_AGAVE_KARWINSKII, FAM_MAGUEY_MADRECUIXE, FAM_MAGUEY_CUISHE }) {
-        CHECK(AR::alturaTotal(FAM_MAGUEY_CIRIAL, AG::MADURA) > AR::alturaTotal(f, AG::MADURA));
+    // El cirial, el mas fino.
+    for (auto f : { FAM_AGAVE_KARWINSKII, FAM_MAGUEY_MADRECUIXE, FAM_MAGUEY_CUISHE })
         CHECK(AR::formaDe(FAM_MAGUEY_CIRIAL).radioTronco < AR::formaDe(f).radioTronco);
-    }
     CHECK(AR::formaDe(FAM_MAGUEY_CUISHE).tronco > AR::formaDe(FAM_AGAVE_KARWINSKII).tronco);
     // Los de antes siguen sin tronco.
     for (auto f : { FAM_AGAVE_AZUL, FAM_MAGUEY_ESPADIN, FAM_AGAVE_ALBOMARGINATA, FAM_MAGUEY_SALMIANA })
@@ -467,13 +465,21 @@ TEST_CASE("Magueyes: el trozo de cada celda no se sale de ella y sigue al modelo
     const CajaDeModelo chico = cajaDeCeldaDeMaguey(AR::nuevo(FAM_AGAVE_POTATORUM, AG::HIJUELO, 0));
     CHECK(chico.radio < 0.5f);
     CHECK(chico.alto < 1.0f);
-    // El tramo que es solo tronco tiene el grosor del tronco; arriba, la roseta.
+    // Ya sin tronco, el cirial es una roseta en su unica celda: la caja es la
+    // de la roseta, no la de un poste.
     const BlockType cirial = AR::nuevo(FAM_MAGUEY_CIRIAL, AG::MADURA, 0);
+    CHECK(AR::celdasDe(cirial) == 1);
     const CajaDeModelo pie = cajaDeCeldaDeMaguey(cirial);
-    const CajaDeModelo copa = cajaDeCeldaDeMaguey(AR::conSegmento(cirial, (uint16_t)(AR::celdasDe(cirial) - 1)));
-    CHECK(pie.radio == AR::formaDe(FAM_MAGUEY_CIRIAL).radioTronco);
-    CHECK(pie.alto == 1.0f);
-    CHECK(copa.radio > pie.radio);
+    CHECK(pie.radio > AR::formaDe(FAM_MAGUEY_CIRIAL).radioTronco);
+    CHECK(pie.alto < 1.0f);
+    // Las celdas de arriba que dejaron los de tronco en los mundos guardados
+    // se quitan al cargar; la de abajo, y el quiote del tequilana, se quedan.
+    CHECK(Compuesto::sinCeldaDeTroncoDeMaguey(cirial) == cirial);
+    CHECK(Compuesto::sinCeldaDeTroncoDeMaguey(AR::conSegmento(cirial, 1)) == BLOCK_AIR);
+    CHECK(Compuesto::sinCeldaDeTroncoDeMaguey(AR::conSegmento(cirial, 2)) == BLOCK_AIR);
+    const BlockType azul = AR::nuevo(FAM_AGAVE_AZUL, AG::MADURA, 0);
+    CHECK(Compuesto::sinCeldaDeTroncoDeMaguey(AR::conSegmento(azul, 3)) == AR::conSegmento(azul, 3));
+    CHECK(Compuesto::sinCeldaDeTroncoDeMaguey(BLOCK_STONE) == BLOCK_STONE);
 }
 
 // BUG: "cuando rompo una variante del maguey, aparece el maguey normal de la
@@ -511,8 +517,8 @@ TEST_CASE("Fourcroydes y americana: dos magueyes mas, uno de tronco y otro a ras
     namespace AR = AgaveRigido;
     namespace AG = AgaveAzul;
     // Al final de sus listas: no mueven a nadie.
-    CHECK((int)FAM_AGAVE_AMERICANA == (int)FAM_COUNT - 1);
-    CHECK((int)FAM_AGAVE_FOURCROYDES == (int)FAM_COUNT - 2);
+    CHECK((int)FAM_AGAVE_AMERICANA < (int)FAM_COUNT);
+    CHECK((int)FAM_AGAVE_FOURCROYDES == (int)FAM_AGAVE_AMERICANA - 1);
     CHECK((int)FAM_AGAVE_FOURCROYDES > (int)FAM_MAGUEY_SISAL);
     CHECK((int)BLOCK_AGAVE_AMERICANA_PENCA <= (int)BLOCK_TYPE_MAX);
     for (Familia f : { FAM_AGAVE_FOURCROYDES, FAM_AGAVE_AMERICANA }) {
@@ -535,7 +541,7 @@ TEST_CASE("Fourcroydes y americana: dos magueyes mas, uno de tronco y otro a ras
     CHECK(AR::radioDeEtapa(FAM_AGAVE_FOURCROYDES, AG::MADURA) * 2.0f == doctest::Approx(2.5f).epsilon(0.05));
     CHECK(fo.hojas > 1.0f);
     CHECK(fo.caida == 0.0f);                                   // rigidas
-    CHECK(AR::celdasDe(AR::nuevo(FAM_AGAVE_FOURCROYDES, AG::MADURA, 0)) == 3);
+    CHECK(AR::celdasDe(AR::nuevo(FAM_AGAVE_FOURCROYDES, AG::MADURA, 0)) == 2);      // sin tronco: 1,5 m de roseta
     // Americana: sin tronco; de 0,9 a 1,8 m de alto y de 1,8 a 3 m de ancho; hojas carnosas.
     const AR::Forma am = AR::formaDe(FAM_AGAVE_AMERICANA);
     CHECK(am.penca == BLOCK_AGAVE_AMERICANA_PENCA);
@@ -568,4 +574,45 @@ TEST_CASE("Fourcroydes y americana: dos magueyes mas, uno de tronco y otro a ras
     CHECK(src.find("{ Compuesto::FAM_AGAVE_AMERICANA,     30, 3u, 0x629a292au") != std::string::npos);
     CHECK(src.find("ponerEnCreativo(BLOCK_AGAVE_FOURCROYDES_PENCA);") != std::string::npos);
     CHECK(src.find("ponerEnCreativo(BLOCK_AGAVE_AMERICANA_PENCA);") != std::string::npos);
+}
+
+
+// PEDIDO: "anade este maguey Tobaziche": tronco lenoso y alargado de hasta
+// 2,5 m; hojas cortas, angostas y rigidas; cerca de 1,5 m de ancho.
+TEST_CASE("Tobaziche: maguey de tronco largo, con roseta estrecha de hojas cortas") {
+    using namespace Compuesto;
+    namespace AR = AgaveRigido;
+    namespace AG = AgaveAzul;
+    CHECK((int)FAM_MAGUEY_TOBAZICHE > (int)FAM_AGAVE_AMERICANA);    // detras de los de antes: no mueve a nadie
+    CHECK((int)BLOCK_MAGUEY_TOBAZICHE_PENCA <= (int)BLOCK_TYPE_MAX);
+    CHECK(AR::esRigido(FAM_MAGUEY_TOBAZICHE));
+    CHECK(puedeDibujarse(AR::nuevo(FAM_MAGUEY_TOBAZICHE, AG::MADURA, 0)));
+    const AR::Forma f = AR::formaDe(FAM_MAGUEY_TOBAZICHE);
+    CHECK(f.penca == BLOCK_MAGUEY_TOBAZICHE_PENCA);
+    CHECK(esPencaDeEspecie(f.penca));
+    CHECK(seTiraAlColocar(f.penca));
+    // El tronco: largo, de hasta 2,5 m, y el mas alto con el cirial.
+    CHECK(f.tronco >= 2.0f);
+    CHECK(f.tronco <= 2.5f);
+    CHECK(f.tronco > AR::formaDe(FAM_MAGUEY_CUISHE).tronco);
+    CHECK(f.radioTronco > 0.05f);
+    // 1,5 m de ancho.
+    CHECK(AR::radioDeEtapa(FAM_MAGUEY_TOBAZICHE, AG::MADURA) * 2.0f == doctest::Approx(1.5f).epsilon(0.05));
+    // Hojas cortas (roseta de menos de 1 m), rigidas y muchas.
+    CHECK(AR::alturaReal(FAM_MAGUEY_TOBAZICHE, AG::MADURA) < 1.0f);
+    CHECK(f.caida == 0.0f);
+    CHECK(f.hojas > 1.2f);
+    CHECK(tamanoDePenca(BLOCK_MAGUEY_TOBAZICHE_PENCA) < tamanoDePenca(BLOCK_AGAVE_AMERICANA_PENCA));
+    // Crece.
+    CHECK(AR::alturaTotal(FAM_MAGUEY_TOBAZICHE, AG::HIJUELO) < AR::alturaTotal(FAM_MAGUEY_TOBAZICHE, AG::MADURA));
+    CHECK(std::strcmp(NombreItem::nombreDeItem(AR::nuevo(FAM_MAGUEY_TOBAZICHE, AG::HECHA, 0)), "MAGUEY TOBAZICHE") == 0);
+    CHECK(std::strcmp(NombreItem::nombreDeItem(BLOCK_MAGUEY_TOBAZICHE_PENCA), "PENCA DE TOBAZICHE") == 0);
+    std::ifstream t(raizM() + "resourcepacks/Textures/Blocks/Agave Tobaziche.png", std::ios::binary);
+    CHECK(t.good());
+    std::ifstream fsrc(raizM() + "src/main.cpp", std::ios::binary);
+    const std::string src((std::istreambuf_iterator<char>(fsrc)), std::istreambuf_iterator<char>());
+    REQUIRE_FALSE(src.empty());
+    CHECK(src.find("case BLOCK_MAGUEY_TOBAZICHE_PENCA:  return getTexture(\"Agave Tobaziche.png\");") != std::string::npos);
+    CHECK(src.find("{ Compuesto::FAM_MAGUEY_TOBAZICHE,    32, 4u, 0x243f6a88u") != std::string::npos);
+    CHECK(src.find("ponerEnCreativo(BLOCK_MAGUEY_TOBAZICHE_PENCA);") != std::string::npos);
 }

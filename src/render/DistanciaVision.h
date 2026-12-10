@@ -84,16 +84,20 @@ inline int acotarBarra(int n) {
 // El tope de 28 no es arbitrario: 3.249 columnas a ~200 KB son ~650 MB, que es
 // el limite de lo razonable en una maquina de 8 GB con el resto del juego
 // dentro. Mas alla, lo que se gana es niebla, no mundo.
+constexpr int RADIO_REAL_MAX = 32;
 inline int radioCargado(int barra) {
     const int b = acotarBarra(barra);
     if (b <= 16) return b;
 
-    // sqrt del exceso sobre 16, escalado para llegar a 28 en la barra 100.
-    // (100-16) = 84; sqrt(84) ~ 9.17; 12/9.17 ~ 1.31
+    // sqrt del exceso sobre 16, escalado para llegar a 32 en la barra 100.
+    // (100-16) = 84; sqrt(84) ~ 9.17; 16/9.17 ~ 1.745
+    // ⭐ 32 Y NO 28 (2026-12-05). PEDIDO: "carga realmente solo el radio de
+    // chunks del jugador que seran 32". ~3.217 columnas en el circulo. Si la
+    // maquina no llega, el regulador de FPS y techoDistanciaJugador lo bajan.
     const float exceso = (float)(b - 16);
-    const int extra = (int)(std::sqrt(exceso) * 1.31f + 0.5f);
+    const int extra = (int)(std::sqrt(exceso) * 1.745f + 0.5f);
     int r = 16 + extra;
-    if (r > 28) r = 28;
+    if (r > RADIO_REAL_MAX) r = RADIO_REAL_MAX;
     return r;
 }
 
@@ -133,11 +137,13 @@ inline float nieblaFin(int barra, int radioReal) {
 //      100       0.28       el fondo es una mancha: se intuye, no se lee
 inline float nieblaInicioFraccion(int barra) {
     const int b = acotarBarra(barra);
-    if (b <= 16) return 0.75f;
-
-    // Interpolacion lineal de 0.75 (barra 16) a 0.28 (barra 100).
+    // 2026-12-06, PEDIDO: "que la niebla que esta al horizonte de los chunks no
+    // sea tan notoria y este muchisimo mas lejos". De 0.75-0.28 a 0.82-0.58, y
+    // la curva en los shaders es suave (smoothstep): al principio del tramo casi
+    // no tine, y solo cierra del todo en el borde de lo cargado.
+    if (b <= 16) return 0.82f;
     const float t = (float)(b - 16) / (float)(DISTANCIA_BARRA_MAX - 16);
-    return 0.75f - t * (0.75f - 0.28f);
+    return 0.82f - t * (0.82f - 0.58f);
 }
 
 inline float nieblaInicio(int barra, int radioReal) {
@@ -255,7 +261,9 @@ inline float difuminadoDeChunk(int barra, float distanciaChunks, int radioReal) 
 // No se baja mas: por debajo de ~0.85 el recorte empieza a notarse como un
 // borde que avanza con el jugador, que es justo el "pop" que la niebla existe
 // para tapar. 0.90 es el punto donde todavia no se ve y ya se paga.
-constexpr float DIFUMINADO_INVISIBLE = 0.90f;
+// 0.93 (antes 0.90): con 0.90 el chunk se quitaba cuando la niebla solo lo tapaba
+// al ~80 % y se veia la linea donde desaparecia. Ahora se quita ya fundido.
+constexpr float DIFUMINADO_INVISIBLE = 0.93f;
 
 inline bool chunkInvisiblePorNiebla(float difuminado) {
     return difuminado >= DIFUMINADO_INVISIBLE;

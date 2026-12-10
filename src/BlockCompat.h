@@ -159,6 +159,16 @@ inline BlockType mineralAPiedra(BlockType t) {
     return t;
 }
 
+// ⭐ LA HIERBA ALTA SE RETIRA DEL MUNDO (2026-12-05).
+// PEDIDO: "elimina este bloque [Pasto corto.png] y cambia que todo el pasto
+// tenga estos modelos 3D". El pasto ya lleva su mata dibujada por el mesher
+// (render/MataPasto.h), asi que el bloque suelto sobra: al cargar un chunk
+// pasa a AIRE. Igual que mineralAPiedra, se aplica a TODOS los mundos. El ID
+// 15 queda reservado (no se reutiliza) y el objeto del inventario se conserva.
+inline BlockType sinHierbaAlta(BlockType t) {
+    return t == BLOCK_TALLGRASS ? BLOCK_AIR : t;
+}
+
 // ¿Este ID es uno de los minerales retirados (entero o loncha)?
 inline bool esMineralRetirado(BlockType t) {
     return mineralAPiedra(t) != t;

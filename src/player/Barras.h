@@ -59,6 +59,19 @@ constexpr float GASTO_CORRER = 7.0f, GASTO_NADAR = 3.0f, GASTO_GOLPEAR = 1.2f, G
 constexpr float RECARGA_PARADO = 9.0f, RECARGA_DORMIDO = 16.0f, RECARGA_SIGILO = 5.0f;
 constexpr float ENERGIA_PARA_CORRER = 20.0f;   // lo que hay que recuperar tras agotarse
 
+// Lo que el jugador ajusta en OPCIONES (secciones VIDA, ENERGIA y
+// TEMPERATURA): multiplicadores sobre las constantes de arriba. Todos a 1 dan
+// exactamente el juego de siempre (y lo que comprueban los tests).
+struct Ajustes {
+    float caidaLibre = 1.0f, danoCaida = 1.0f, aire = 1.0f, ahogo = 1.0f;
+    float lava = 1.0f, fuego = 1.0f, temperatura = 1.0f, extrema = 1.0f;
+    float esperaCurar = 1.0f, cura = 1.0f, curaDormido = 1.0f, danoGlobal = 1.0f;
+    float gastoCorrer = 1.0f, gastoNadar = 1.0f, gastoGolpear = 1.0f, gastoSalto = 1.0f;
+    float recargaParado = 1.0f, recargaDormido = 1.0f, recargaSigilo = 1.0f;
+    float energiaCurar = 1.0f, energiaCorrer = 1.0f, recuperarAire = 1.0f;
+};
+inline Ajustes ajustes;
+
 enum class Causa { NINGUNA, CAIDA, ANIMAL, AHOGO, LAVA, FUEGO, FRIO, CALOR };
 
 struct Entradas {
@@ -90,6 +103,7 @@ struct Estado {
     bool puedeCorrer() const { return !agotado; }
 
     void danar(float puntos, Causa causa) {
+        puntos *= ajustes.danoGlobal;
         if (!(puntos > 0.0f) || vida <= 0.0f) return;
         vida = (std::max)(0.0f, vida - puntos);
         sinDano = 0.0f;
@@ -98,10 +112,11 @@ struct Estado {
     }
     // Lo que quita caer `bloques` de alto.
     static float danoDeCaida(float bloques) {
-        return bloques > CAIDA_LIBRE ? (bloques - CAIDA_LIBRE) * DANO_POR_BLOQUE : 0.0f;
+        const float libre = CAIDA_LIBRE * ajustes.caidaLibre;
+        return bloques > libre ? (bloques - libre) * DANO_POR_BLOQUE * ajustes.danoCaida : 0.0f;
     }
     void aterrizar(float bloques) { danar(danoDeCaida(bloques), Causa::CAIDA); }
-    void saltar() { gastar(GASTO_SALTO); }
+    void saltar() { gastar(GASTO_SALTO * ajustes.gastoSalto); }
     void gastar(float puntos) {
         energia = (std::max)(0.0f, energia - puntos);
         if (energia <= 0.0f) agotado = true;
@@ -121,35 +136,38 @@ struct Estado {
         sinDano += dt;
 
         // --- La vida ---
+        const Ajustes& a = ajustes;
+        const float aireMax = AIRE_SEG * a.aire;
         if (e.bajoAgua) {
-            aire = (std::max)(0.0f, aire - dt);
-            if (aire <= 0.0f) danar(DANO_AHOGO * dt, Causa::AHOGO);
+            aire = (std::max)(0.0f, (std::min)(aire, aireMax) - dt);
+            if (aire <= 0.0f) danar(DANO_AHOGO * a.ahogo * dt, Causa::AHOGO);
         } else {
-            aire = (std::min)(AIRE_SEG, aire + dt * 5.0f);
+            aire = (std::min)(aireMax, aire + dt * 5.0f * a.recuperarAire);
         }
-        if (e.enLava) danar(DANO_LAVA * dt, Causa::LAVA);
-        else if (e.fuego > FUEGO_CERCA) danar(DANO_FUEGO * e.fuego * dt, Causa::FUEGO);
-        if (e.temperatura <= -TEMPERATURA_EXTREMA) danar(DANO_TEMPERATURA * dt, Causa::FRIO);
-        if (e.temperatura >= TEMPERATURA_EXTREMA) danar(DANO_TEMPERATURA * dt, Causa::CALOR);
-        if (vida > 0.0f && sinDano >= SIN_DANO_PARA_CURAR) {
-            if (e.durmiendo) vida += CURA_DORMIDO * dt;
-            else if (energia >= ENERGIA_PARA_CURAR) vida += CURA * dt;
+        if (e.enLava) danar(DANO_LAVA * a.lava * dt, Causa::LAVA);
+        else if (e.fuego > FUEGO_CERCA) danar(DANO_FUEGO * a.fuego * e.fuego * dt, Causa::FUEGO);
+        const float extrema = TEMPERATURA_EXTREMA * a.extrema;
+        if (e.temperatura <= -extrema) danar(DANO_TEMPERATURA * a.temperatura * dt, Causa::FRIO);
+        if (e.temperatura >= extrema) danar(DANO_TEMPERATURA * a.temperatura * dt, Causa::CALOR);
+        if (vida > 0.0f && sinDano >= SIN_DANO_PARA_CURAR * a.esperaCurar) {
+            if (e.durmiendo) vida += CURA_DORMIDO * a.curaDormido * dt;
+            else if (energia >= ENERGIA_PARA_CURAR * a.energiaCurar) vida += CURA * a.cura * dt;
             vida = (std::min)(MAXIMO, vida);
         }
 
         // --- La energia ---
         const bool quieto = e.rapidez < 0.3f;
         float cambio = 0.0f;
-        if (e.durmiendo) cambio = RECARGA_DORMIDO;
+        if (e.durmiendo) cambio = RECARGA_DORMIDO * a.recargaDormido;
         else if (e.volando) cambio = 0.0f;
-        else if (e.nadando) cambio = quieto ? 0.0f : -GASTO_NADAR;
-        else if (e.corriendo && !quieto) cambio = -GASTO_CORRER;
-        else if (quieto && e.enSuelo) cambio = RECARGA_PARADO;
-        else if (e.sigilo && e.enSuelo) cambio = RECARGA_SIGILO;
-        if (e.golpeando && !e.durmiendo) cambio = (std::min)(cambio, 0.0f) - GASTO_GOLPEAR;
+        else if (e.nadando) cambio = quieto ? 0.0f : -GASTO_NADAR * a.gastoNadar;
+        else if (e.corriendo && !quieto) cambio = -GASTO_CORRER * a.gastoCorrer;
+        else if (quieto && e.enSuelo) cambio = RECARGA_PARADO * a.recargaParado;
+        else if (e.sigilo && e.enSuelo) cambio = RECARGA_SIGILO * a.recargaSigilo;
+        if (e.golpeando && !e.durmiendo) cambio = (std::min)(cambio, 0.0f) - GASTO_GOLPEAR * a.gastoGolpear;
         if (cambio < 0.0f) gastar(-cambio * dt);
         else energia = (std::min)(MAXIMO, energia + cambio * dt);
-        if (agotado && energia >= ENERGIA_PARA_CORRER) agotado = false;
+        if (agotado && energia >= ENERGIA_PARA_CORRER * a.energiaCorrer) agotado = false;
     }
 };
 

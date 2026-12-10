@@ -159,7 +159,16 @@ public:
         const float curHeight = alturaCaja(state);
 
         // ---- 2. Deteccion de medio ----
-        state.isInWater = collision.isInWater(state.position, curHeight);
+        // El agua, por lo que le cubre y no por tocarla (ver MovementConfig,
+        // "EL AGUA, COMO AGUA"). Con histeresis: el oleaje no lo saca y lo
+        // mete de nadar a cada ola.
+        state.inmersion = collision.inmersion(state.position, curHeight);
+        state.isInWater = state.isInWater ? state.inmersion > cfg->swimExit
+                                          : state.inmersion >= cfg->swimEnter;
+        state.vadeando = !state.isInWater && state.inmersion > cfg->wadeMin;
+        state.corrienteX = state.corrienteZ = 0.0f;
+        if (state.inmersion > cfg->wadeMin)
+            collision.corriente(state.position, curHeight, state.corrienteX, state.corrienteZ);
         state.isOnLadder = collision.isOnLadder(state.position, curHeight);
 
         MoveVec3 eye = state.position;
@@ -214,6 +223,15 @@ public:
         MoveVec3 delta(state.velocity.x * dt,
                        state.velocity.y * dt,
                        state.velocity.z * dt);
+
+        // LA CORRIENTE LO ARRASTRA: mas cuanto mas hundido va (con el agua por
+        // los tobillos apenas; nadando, casi a la velocidad del rio). Es un
+        // desplazamiento, no un impulso: al salir del agua no se lo lleva puesto.
+        if (!state.isFlying && (state.corrienteX != 0.0f || state.corrienteZ != 0.0f)) {
+            const float hundido = MathUtil::clamp(state.inmersion / cfg->swimEnter, 0.0f, 1.0f);
+            delta.x += state.corrienteX * cfg->currentPush * hundido * dt;
+            delta.z += state.corrienteZ * cfg->currentPush * hundido * dt;
+        }
 
         // Step-up solo tiene sentido caminando por el suelo: en el aire
         // permitiria "escalar" paredes al rozarlas.

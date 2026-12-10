@@ -50,6 +50,9 @@ private:
     bool (*boxFn)(TBlockEnum, int, int, int,
                   float&, float&, float&, float&, float&, float&);
     int (*boxesFn)(TBlockEnum, int, int, int, float[][6], int) = nullptr;
+    // El liquido, por su nivel y su corriente (ver IWorldQuery::liquidLevel).
+    float (*nivelFn)(TWorld*, int, int, int) = nullptr;
+    bool (*flujoFn)(TWorld*, int, int, int, float&, float&) = nullptr;
     TBlockEnum waterBlock;
     TBlockEnum lavaBlock;
     TBlockEnum ladderBlock;
@@ -79,6 +82,13 @@ public:
         boxesFn = fn;
     }
 
+    // Instala quien dice cuanto liquido hay en una casilla y hacia donde corre.
+    void setLiquidProviders(float (*nivel)(TWorld*, int, int, int),
+                            bool (*flujo)(TWorld*, int, int, int, float&, float&)) {
+        nivelFn = nivel;
+        flujoFn = flujo;
+    }
+
     void setWorld(TWorld* w) { world = w; }
 
     bool isSolid(int x, int y, int z) const override {
@@ -88,8 +98,21 @@ public:
 
     bool isLiquid(int x, int y, int z) const override {
         if (!world) return false;
+        if (nivelFn) return nivelFn(world, x, y, z) > 0.0f;
         const TBlockEnum b = world->getBlock(x, y, z);
         return b == waterBlock || b == lavaBlock;
+    }
+
+    float liquidLevel(int x, int y, int z) const override {
+        if (!world) return 0.0f;
+        if (nivelFn) return nivelFn(world, x, y, z);
+        return isLiquid(x, y, z) ? 1.0f : 0.0f;
+    }
+
+    bool liquidFlow(int x, int y, int z, float& vx, float& vz) const override {
+        vx = vz = 0.0f;
+        if (!world || !flujoFn) return false;
+        return flujoFn(world, x, y, z, vx, vz);
     }
 
     bool isClimbable(int x, int y, int z) const override {

@@ -13,14 +13,14 @@
     <div id="cuenta-velo" hidden>
         <form id="cuenta-caja" role="dialog" aria-modal="true" aria-labelledby="cuenta-titulo" novalidate>
             <h2 id="cuenta-titulo">Tu cuenta de Voxel World</h2>
-            <p id="cuenta-intro">Para conseguir el juego hace falta una cuenta. Se crea aqu&iacute;, en tu navegador: la contrase&ntilde;a no se env&iacute;a a ning&uacute;n sitio.</p>
+            <p id="cuenta-intro">Para conseguir el juego hace falta una cuenta. Se crea aqu&iacute;, en tu navegador: la contrase&ntilde;a no se env&iacute;a a ning&uacute;n sitio. Usa tu nombre de Gmail; la contrase&ntilde;a es la de Voxel World, no la de tu correo.</p>
 
             <div id="cuenta-paso1">
                 <label>Tu nombre
                     <input id="c-nombre" type="text" maxlength="24" autocomplete="name" placeholder="Iker Cortés" required>
                 </label>
                 <label>Cuenta
-                    <span class="con-sufijo"><input id="c-cuenta" type="text" maxlength="24" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="iker" required><span>@ludora.engine</span></span>
+                    <span class="con-sufijo"><input id="c-cuenta" type="text" maxlength="30" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="iker" required><span>@gmail.com</span></span>
                 </label>
                 <label>Contrase&ntilde;a <small>(6 o m&aacute;s caracteres)</small>
                     <input id="c-clave" type="password" maxlength="64" autocomplete="new-password" required>
@@ -117,8 +117,10 @@
 
     <section id="informacion" class="panel seccion">
         <h2>Información del juego</h2>
-        <p>Voxel World es un juego independiente de bloques tipo sandbox, hecho en su propio motor en C++20 con OpenGL. El mundo se genera por semilla con biomas, cordilleras, cerros, volcanes y cuevas, y está poblado de flora y fauna mexicana: nopales, magueyes, agaves, pinos, encinos y pecaríes.</p>
+        <p>Voxel World es un juego independiente de bloques tipo sandbox, hecho en su propio motor en C++20 con OpenGL. El mundo se genera por semilla con biomas, cordilleras, cerros, volcanes, cuevas, ríos, lagos y mar, y está poblado de flora y fauna mexicana: nopales, magueyes y agaves de muchas especies, pinos mexicanos, encinos, mezquites y pecaríes.</p>
         <ul>
+            <li>Agua real que fluye, se nivela y arrastra, con oleaje y espuma.</li>
+            <li>Minerales en cristales 3D, química de materiales y horno de barro para fundir.</li>
             <li>Clima por regiones: lluvia, tormentas eléctricas, granizo, nieve, neblina y tolvaneras, con nubes 3D.</li>
             <li>Jugador con cuerpo completo: avatar ajustable de la cabeza a los pies, esqueleto con animaciones, posturas y golpes.</li>
             <li>Corazón y temperatura en el HUD que responden al esfuerzo, al frío, al calor y al miedo.</li>
@@ -129,8 +131,17 @@
     <section id="actualizaciones" class="panel seccion">
         <h2>Change logs</h2>
         <ul>
-            <li><time datetime="2026-11-16">16 nov 2026</time> — Las piezas se orientan: giran según hacia dónde miras, se ponen invertidas, forman esquinas de escalera y el martillo las gira en ocho direcciones, con vista previa. Nuevos: un tazón por cada madera, Agave fourcroydes y americano, sisal, flores en 3D que crecen, piña de pino, obsidiana, palas, lanzas y daga. Cada bloque tiene su sonido, la cuenta se crea sin código y el menú abre al instante.</li>
-            <li><time datetime="2026-11-15">15 nov 2026</time> — Cielo nocturno con estrellas y Vía Láctea, dedos animados, objetos tirados con física, ocho magueyes nuevos y la Mesa de Refinería con 50 formas. Se puede renombrar un mundo y el teclado acepta minúsculas, acentos y símbolos.</li>
+            <li><time datetime="2026-12-09">9 dic 2026</time> — Más FPS: el pasto 3D es más sencillo (menos fibras por bloque y solo hasta 24 m; más lejos, el suelo ya lleva el pasto pintado), gasta mucha menos memoria y ya no deja ver la tierra ni flota: está plantado en el bloque y en los niveles. Se aplasta con la forma de lo que lo pisa (objetos, animales y el jugador), se mece menos con el viento y bajo el agua se tiñe como el resto. Agua nueva en la orilla: en la playa la lámina baja hasta tocar la arena, con marea, olas que suben y espuma al retirarse; las cascadas corren hacia abajo con espuma y se abren más cuanto más caen. El agua se reparte más rápido. La niebla del horizonte está más lejos y es más suave. Nuevo límite de FPS de hasta 1000. Arreglado: el pasto bajo el agua no llevaba el filtro del agua.</li>
+            <li><time datetime="2026-12-05">5 dic 2026</time> — La sesión se recuerda: la primera vez que entras con tu cuenta y contraseña, el juego ya no te las vuelve a pedir en ese equipo (la contraseña no se guarda; la sesión va cifrada para tu usuario de Windows), y hay un botón «Cerrar sesión». Hierba 3D de verdad sobre todo el pasto, también en laderas y con lluvia: briznas curvas con volumen y helechos con hojitas, que se mecen con el viento, se apartan y se aplastan al paso del jugador, los animales y los objetos, y dejan huella. El agua deja ver los objetos sueltos y el cuerpo del jugador, y cambia de color según dónde está: azul en el mar, verde o azul en ríos y lagos según el bioma, parda en el agua estancada y casi transparente en los charcos. Menos bajones al mirar al suelo, distancia de visión de hasta 32 chunks con niebla en la lejanía, colibríes, un HUD más grande y un selector de mundos rediseñado. Arreglado: las texturas de los bloques cambiaban al colocar uno, y el juego a veces no terminaba de cerrarse.</li>
+            <li><time datetime="2026-11-29">29 nov 2026</time> — Los objetos tirados tienen física: caen, ruedan, se amontonan y el jugador y los animales los empujan. Con F recoges el que miras, y con clic derecho dejas cualquier objeto en el suelo. El barro se puede dejar en el suelo: se aplasta al pisarlo y en 2 minutos al sol se vuelve ladrillo. El horno se fabrica con 7 ladrillos, una piedra y un tablón. Nuevas maderas de dalbergia y campeche, tablones de mezquite, herramientas de cobre y cinco aceros. Nopal de Castilla rediseñado, con tunas que solo crecen si tienen sitio. Arreglado: un mundo nuevo guardaba sus chunks en la carpeta del mundo anterior.</li>
+            <li><time datetime="2026-11-26">26 nov 2026</time> — Agua nueva: ahora es un líquido de verdad que conserva su volumen, se nivela, se comunica entre vasos y vacía una presa si la rompes. Puedes vadear con el agua a la rodilla, nadar en lo hondo y dejarte arrastrar por la corriente. Hay oleaje en el mar, espuma en orillas y cascadas, ríos anchos, lagos grandes y costas variadas. Ya no apareces dentro del agua al crear un mundo, y el agua gasta menos FPS. Llegan cuatro pinos mexicanos: patula, piñonero, de las alturas y pseudostrobus. El catálogo creativo tiene 5 secciones y buscador, con todos los bloques.</li>
+            <li><time datetime="2026-11-25">25 nov 2026</time> — Horno de barro con 6 casillas, combustibles de distinto calor y 50 recetas de fundición. Nuevas especies de maguey, cada una con su penca: salmiana, potatorum, sisal, fourcroydes, americana, tobaziche y más. Sonido de agua corriendo y de olas.</li>
+            <li><time datetime="2026-11-24">24 nov 2026</time> — Química: elementos, compuestos y aleaciones, y cada objeto suelto se comporta según su material (el polvo se desparrama y los lingotes pesan).</li>
+            <li><time datetime="2026-11-21">21 nov 2026</time> — Los minerales son cristales 3D pegados a la roca y se pican uno a uno: carbón, hematita, magnetita, goethita, limonita y pirita, según la profundidad y el terreno. Herramientas y objetos en mano con modelo 3D. Arreglado un cuelgue al iniciar: el menú aparece antes.</li>
+            <li><time datetime="2026-11-19">19 nov 2026</time> — Al pasar el cursor sobre una casilla se ve el nombre del objeto; ya no sale «DESCONOCIDO».</li>
+            <li><time datetime="2026-11-17">17 nov 2026</time> — El agave azul aparece en el mundo, en colonias: se jima y echa quiote.</li>
+            <li><time datetime="2026-11-16">16 nov 2026</time> — La lluvia moja: el pasto, las hojas y la madera se oscurecen y se secan despacio, y se forman charcos que corren cuesta abajo. El tazón se llena en el agua y sirve para hacer barro. Nuevas herramientas: pala, lanzas y daga de obsidiana, que ahora sale más en montes, cráteres y cuevas. Cuatro flores que crecen de brote a flor y piñas en los pinos. El menú de pausa tiene 16 opciones (brillo, VSync, límite de FPS…), y el cielo y las nubes cuestan menos.</li>
+            <li><time datetime="2026-11-14">14 nov 2026</time> — Se escribe con minúsculas, acentos, ñ, @ y signos en todos los campos de texto. Los nombres de mundo que Windows no admite se rechazan con un aviso claro.</li>
             <li><time datetime="2026-11-13">13 nov 2026</time> — Dormir ya no pide techo ni paredes: basta suelo, no estar en el agua y pulsar Z una vez (otra pulsación despierta antes). El instalador pesa mucho menos: de 110 MB a 25 MB, con texturas más ligeras y solo los archivos que el juego usa.</li>
             <li><time datetime="2026-11-12">12 nov 2026</time> — Golpes de pico, hacha y martillo copiados de un video de referencia, con mangos más largos y el hacha a dos manos; el pasto suelta tierra y cada nivel suelta tantas capas como mide; fuera la fila de corazones sobre la barra de objetos.</li>
             <li><time datetime="2026-11-11">11 nov 2026</time> — El esqueleto se ajusta al nuevo modelo del jugador: rodillas, manos y pies ya no se deforman agachado ni tumbado.</li>
@@ -143,7 +154,7 @@
     <section id="versiones" class="panel seccion">
         <h2>Versiones</h2>
         <ul>
-            <li><span class="etiqueta">Actual:</span> alpha 1.0.0, versión <code>260822a</code>, compilada el 16 nov 2026.</li>
+            <li><span class="etiqueta">Actual:</span> alpha 1.0.0, versión <code>260822a</code>, compilada el 29 nov 2026.</li>
         </ul>
         <p>El código fuente de todas las versiones está en <a href="https://github.com/IkerCortes01/Voxel-World">github.com/IkerCortes01/Voxel-World</a>.</p>
     </section>
@@ -257,14 +268,15 @@
         //
         //   hash = PBKDF2-HMAC-SHA-256(contrasena, sal, 120000 vueltas)
         //
-        // Se crea libremente: nombre, cuenta (nombre@ludora.engine) y
-        // contrasena. Sin codigos ni autenticador.
+        // Se crea libremente: nombre, cuenta (nombre@gmail.com) y
+        // contrasena. Sin codigos ni autenticador. Las cuentas viejas con
+        // @ludora.engine el juego las sigue leyendo y las pasa a @gmail.com.
         //
         // La contrasena no se envia a ningun sitio ni se guarda: solo se usa
         // para calcular el hash. En el navegador se recuerdan el nombre, la
         // cuenta y la foto, para ensenar la insignia la proxima vez.
         const VUELTAS = 120000;
-        const DOMINIO = "@ludora.engine";
+        const DOMINIO = "@gmail.com";
         const velo = document.getElementById("cuenta-velo");
         const caja = document.getElementById("cuenta-caja");
         const avisoCuenta = document.getElementById("cuenta-aviso");
@@ -327,8 +339,8 @@
                 // minusculas, acentos, enie y signos (ASCII y Latin-1).
                 if (!/^[\x20-\x7e\xa1-\xff]{1,24}$/.test(nombre))
                     return avisar("Tu nombre: hasta 24 caracteres.", false);
-                if (!/^[a-z0-9._-]{3,24}$/.test(usuario))
-                    return avisar("La cuenta: de 3 a 24 letras o números, sin espacios.", false);
+                if (!/^[a-z0-9._-]{3,30}$/.test(usuario))
+                    return avisar("La cuenta: de 3 a 30 letras o números, sin espacios.", false);
                 if (!/^[\x20-\x7e\xa1-\xff]{6,64}$/.test(clave))
                     return avisar("La contraseña: de 6 a 64 caracteres.", false);
 
@@ -525,7 +537,7 @@
                     notificar("Ludora Engine", "Cuenta comprobada: " + d.local + DOMINIO_LUDORA + ".");
                     abrirLudora(false);
                     const nombreVW = d.nombre.normalize("NFC").replace(/[^\x20-\x7e\xa1-\xff]/g, "").replace(/ +/g, " ").trim().slice(0, 24);
-                    const usuarioVW = d.local.toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 24);
+                    const usuarioVW = d.local.toLowerCase().replace(/[^a-z0-9._-]/g, "").slice(0, 30);
                     el("c-nombre").value = nombreVW;
                     el("c-cuenta").value = usuarioVW;
                     const sirve = /^[\x20-\x7e\xa1-\xff]{6,64}$/.test(d.clave);

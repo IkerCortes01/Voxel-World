@@ -104,7 +104,9 @@ TEST_CASE("Lanzas y daga: son armas, pegan mas que un hacha y la lanza llega mas
     const std::string src = leerP("src/main.cpp");
     CHECK(src.find("const int dano = esArma(enMano)    ? danoDeArma(enMano)") != std::string::npos);
     CHECK(src.find("if (esArma(enMano)) state->inventory.gastarHerramienta(2);") != std::string::npos);
-    CHECK(src.find("GameState::ALCANCE_GOLPE_FAUNA + alcanceExtraDeArma(state->inventory.getSelectedBlock()));") != std::string::npos);
+    // (El alcance base se escala con OPCIONES > ALCANCE A FAUNA; el del arma se suma igual.)
+    CHECK(src.find("GameState::ALCANCE_GOLPE_FAUNA * opF(Opciones::ALCANCE_FAUNA) +") != std::string::npos);
+    CHECK(src.find("alcanceExtraDeArma(state->inventory.getSelectedBlock()));") != std::string::npos);
     // La daga, ademas, corta plantas como las lascas.
     size_t filos = 0;
     for (size_t k = src.find(" esDaga(herramienta) ||"); k != std::string::npos; k = src.find(" esDaga(herramienta) ||", k + 1)) ++filos;
@@ -221,7 +223,7 @@ TEST_CASE("Tazones: cada madera tiene el suyo, con sus tres estados, su nombre y
     CHECK_FALSE(esTazon(BLOCK_PLANKS));
     // Los nuevos van al final: los de siempre conservan su numero.
     CHECK((int)BLOCK_TAZON_OCOTE > (int)BLOCK_TAZON_OYAMEL_AGUAMIEL);
-    CHECK((int)BLOCK_TAZON_PSEUDOSTROBUS_AGUAMIEL == (int)BLOCK_TYPE_MAX);
+    CHECK((int)BLOCK_TAZON_PSEUDOSTROBUS_AGUAMIEL < (int)BLOCK_TYPE_MAX);
 
     // Cada uno con su imagen en disco, con nombre sin enie, y en el creativo.
     const std::string src = leerP("src/main.cpp");

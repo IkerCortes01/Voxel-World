@@ -502,3 +502,59 @@ Tests: `tests/test_capas_celda.cpp`.
    Por eso mismo ya no se sella la versión del formato al guardar: el sellado
    asumía que un guardado completo reescribía todos los chunks, y ahora no lo
    hace. La migración de IDs viejos ocurre al cargar cada chunk.
+
+---
+
+## 4. Opciones en pared de 32 x 10 (2026-12-03) — SIN COMPILAR
+
+`src/ui/Opciones.h` pasó de 16 opciones a **320**: 32 secciones (ladrillos) de
+10 botones. Cada id vive en `seccion * 10 + posicion`. Cómo llegan al juego:
+
+- Lo que se dibuja (HUD, mira, cielo, clima, sonido, velos) lee `g_opciones`
+  cada frame con `opF/opSi/opN` (main.cpp, tras `g_opciones`).
+- Lo demás pasa por `aplicarAjustes()` (main.cpp, junto a `opcionCambiada`):
+  física del jugador, `BarrasJugador::ajustes`, `Dormir::ajustes`,
+  `TemperaturaJugador::ajustes`, `Precipitacion::ajustes`,
+  `Audio::ajustesPasos`, constantes de pecaríes/LOD/población y del mundo
+  (cada una tiene su `X_FABRICA`). Siempre fábrica × factor; al 100 % todo
+  queda como antes.
+- Las teclas: `rehacerTeclas()` traduce la tecla pulsada a la de fábrica de
+  su acción en `keyCallback`, después de los campos de texto.
+
+Pendiente: compilar, correr `tests/test_opciones.cpp` (reescrito para 32 x 10)
+y probar en el juego cada sección.
+
+## 5. Rendimiento: 100-200 FPS por defecto (2026-12-05) — SIN COMPILAR
+
+Medido en `%LOCALAPPDATA%\VoxelWorld\log.txt` (Intel UHD 620): ~40 FPS, y de
+~17 ms por cuadro, **11-16 ms eran del cielo** ([TRAMOS] cielo=); el terreno
+opaco, 0,5 ms. Cambios:
+
+- `render/NubesGL.h`: el ruido de las nubes sale de una textura de 128x128
+  precalculada (2 lecturas) en vez de 8 hashes con seno por pixel.
+- `render/CieloBarato.h`: la resolucion del cielo se regula sola (mitad o
+  tercio) segun lo que cuesta (`regular`, umbrales 3 ms / 1 ms).
+- Opciones: LIMITE DE FPS de fabrica 200 (clave nueva `limite_fps`), FPS
+  MINIMO 100 (ya estaba), FPS EN PAUSA 60 (no en la pantalla de carga).
+- Limitador: duerme hasta 1,2 ms antes y apura con `yield` (si no, a 200
+  caia en ~170).
+
+Pendiente: compilar y comparar el [TRAMOS] cielo= y el [FPS] con el log de
+antes. Si sigue por debajo de 100, lo siguiente es la fase `chunks` (~3 ms).
+
+## 6. Motor grafico hacia Vulkan, etapa 1 (2026-12-05) — SIN COMPILAR
+
+Ver `docs/MOTOR-GRAFICO.md`. Grabador de dibujo inmediato (`render/Inmediato.h`,
+`render/InmediatoGL.h`), texto en una llamada por frase, linea `[LOTES]` en el
+registro, `tests/test_inmediato.cpp`. Pendiente: compilar, probar, comparar el
+[FPS] con y sin `VW_SIN_LOTES=1`, y despues la etapa 1b (matrices y estado).
+## 7. Fluidez, pasto 3D, colibri, HUD y selector (2026-12-05)
+PEDIDO: chunks fluidos, radio 32 por anillos, 100 estrategias, carga anticipada, colibri, HUD mas grande, selector de mundos, bug de texturas que giraban al colocar bloques, pasto 3D con helechos en lugar de la hierba alta.
+- Las 100 estrategias, con su estado (HECHO / YA EXISTIA / PENDIENTE), estan en docs/ESTRATEGIAS-FLUIDEZ.md.
+- **Bug de texturas**: el giro salia de la esquina del quad fusionado por el greedy. Ahora sale de la posicion del bloque (FaceCell::giro) y entra en la comparacion del greedy.
+- **Pasto 3D**: render/MataPasto.h genera la textura (paleta MEDIDA de las dos fotos de referencia) y los planos de cada mata. La hierba alta (ID 15) ya no se siembra, sale del catalogo y pasa a aire al cargar un chunk (BlockCompat::sinHierbaAlta).
+- **Colibri**: fauna/Colibri.h trae generador, IA (estados y costes de 21_COLIBRI_IA.json) y mallas OBJ con atlas.
+- **HUD**: 150 % por defecto, con la clave nueva `tamano_hud`.
+- **Selector**: fondo vivo del menu, "ULTIMA VEZ", el elegido late, y una linea de ayuda.
+- **Radio**: tope real 32. El mallado ahora prioriza lo que queda delante.
+- PENDIENTE: almacen LOD para los anillos 17-32 (la RAM de la luz densa es el limite) y luz incremental.

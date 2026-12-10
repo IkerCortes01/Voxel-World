@@ -234,7 +234,7 @@ TEST_CASE("Mesa de refineria: el motor la fabrica, la abre, dibuja sus piezas y 
          p = src.find("Formas::cajasDePieza(", p + 1)) ++veces;
     CHECK(veces >= 2);
     CHECK(src.find("Formas::alColocar(blockToPlace, direction.x, direction.z, result.normal.y, alturaApuntada)") != std::string::npos);
-    CHECK(src.find("state->spawnItem(pos, Formas::conGiro(blockType, 0));") != std::string::npos);
+    CHECK(src.find("state->spawnItem(pos, Formas::alRecoger(blockType));") != std::string::npos);
 }
 
 // PEDIDO: "haz que los iconos de los bloques que se modifican sean igual a la

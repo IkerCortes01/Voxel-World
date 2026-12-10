@@ -1,0 +1,1370 @@
+{
+  "_meta": {
+    "titulo": "Teporingo o zacatuche — trazabilidad de cada parámetro de la IA",
+    "version": "0.1",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-11-26",
+    "proposito": "Enlazar CADA parámetro de 31_TEPORINGO_IA.json, de 33_TEPORINGO_ANATOMIA.json y de TeporingoModelo3D.h con el dato biológico del que sale, para poder distinguir dato de invención.",
+    "como_leer": "Si un comportamiento del juego se siente raro, se busca aquí el parámetro y se mira su confianza."
+  },
+  "resumen_ejecutivo": {
+    "total_parametros_auditados": 141,
+    "por_nivel_de_confianza": {
+      "MEDIDO": 58,
+      "DERIVADO": 15,
+      "INFERIDO": 11,
+      "ESTIMADO": 46,
+      "AUSENTE": 11
+    },
+    "por_bloque": {
+      "MORFOLOGÍA": {
+        "MEDIDO": 3,
+        "DERIVADO": 1,
+        "INFERIDO": 0,
+        "ESTIMADO": 3,
+        "AUSENTE": 0
+      },
+      "CICLO DE VIDA": {
+        "MEDIDO": 5,
+        "DERIVADO": 3,
+        "INFERIDO": 0,
+        "ESTIMADO": 1,
+        "AUSENTE": 1
+      },
+      "REPRODUCCIÓN": {
+        "MEDIDO": 10,
+        "DERIVADO": 1,
+        "INFERIDO": 0,
+        "ESTIMADO": 2,
+        "AUSENTE": 1
+      },
+      "HORMONAS": {
+        "MEDIDO": 0,
+        "DERIVADO": 0,
+        "INFERIDO": 2,
+        "ESTIMADO": 2,
+        "AUSENTE": 1
+      },
+      "NECESIDADES Y METABOLISMO": {
+        "MEDIDO": 6,
+        "DERIVADO": 0,
+        "INFERIDO": 1,
+        "ESTIMADO": 7,
+        "AUSENTE": 1
+      },
+      "COMPORTAMIENTO Y ACTIVIDAD": {
+        "MEDIDO": 11,
+        "DERIVADO": 0,
+        "INFERIDO": 1,
+        "ESTIMADO": 7,
+        "AUSENTE": 1
+      },
+      "ESTRUCTURA SOCIAL": {
+        "MEDIDO": 3,
+        "DERIVADO": 1,
+        "INFERIDO": 0,
+        "ESTIMADO": 5,
+        "AUSENTE": 2
+      },
+      "POBLACIÓN": {
+        "MEDIDO": 2,
+        "DERIVADO": 0,
+        "INFERIDO": 0,
+        "ESTIMADO": 5,
+        "AUSENTE": 1
+      },
+      "ESCALA TEMPORAL": {
+        "MEDIDO": 0,
+        "DERIVADO": 0,
+        "INFERIDO": 0,
+        "ESTIMADO": 1,
+        "AUSENTE": 0
+      },
+      "DISTRIBUCION Y ABUNDANCIA POR BIOMA": {
+        "MEDIDO": 9,
+        "DERIVADO": 0,
+        "INFERIDO": 0,
+        "ESTIMADO": 4,
+        "AUSENTE": 0
+      },
+      "ANATOMÍA (33_ y TeporingoModelo3D.h)": {
+        "MEDIDO": 9,
+        "DERIVADO": 9,
+        "INFERIDO": 7,
+        "ESTIMADO": 9,
+        "AUSENTE": 3
+      }
+    },
+    "porcentaje_respaldado_por_literatura": "52% (MEDIDO + DERIVADO)",
+    "lectura_honesta": "Menos respaldo que el pecarí (71%), y de peor calidad. Lo MEDIDO se concentra en morfología externa, reproducción en cautiverio, dieta y hábitat. Casi todo lo que decide el DÍA A DÍA del animal —pesos de utilidad, curva horaria, demografía en campo, ámbito hogareño— es ESTIMADO o AUSENTE. Y buena parte de lo MEDIDO lo es vía una síntesis: la monografía primaria (Mammalian Species 360) no se pudo abrir.",
+    "_criterio_de_conteo": "Cada entrada cuenta una vez, por su confianza PRIMARIA. Un hueco AUSENTE y el ESTIMADO que lo sustituye son dos entradas distintas. Las entradas MEDIDO de los modificadores de bioma se refieren a la DIRECCIÓN del efecto; su magnitud es ESTIMADO y se dice en la nota. Conteo generado por script a partir de auditoria_completa.",
+    "MEDIDO_pero_solo_en_cautiverio": "Gestación, peso al nacer, crecimiento a 3 semanas, destete, madurez, camadas/año, dominancia femenina, reproductores por grupo, cuidado de la cría, consumo diario.",
+    "MEDIDO_via_fuente_secundaria": "Todo lo atribuido a HMW 2016 y ADW (síntesis), y lo citado vía otro artículo (Velázquez 1994, Cervantes y Martínez 1992, Sánchez 2009, Solorio-Damián 2013)."
+  },
+  "escala_de_confianza": {
+    "MEDIDO": "Valor publicado, visto en una fuente que se abrió en la sesión de investigación. Cambiarlo rompe el realismo.",
+    "DERIVADO": "Calculado a partir de valores MEDIDOS con una fórmula explícita.",
+    "INFERIDO": "No medido en esta especie; tomado de Leporidae, del conejo doméstico o de mamíferos en general, con la analogía declarada.",
+    "ESTIMADO": "Sin base en literatura. Ajuste de diseño. Candidato libre a modificación.",
+    "AUSENTE": "Se buscó y no se encontró, o no se pudo verificar. El hueco queda explícito."
+  },
+  "auditoria_completa": [
+    {
+      "bloque": "MORFOLOGÍA",
+      "parametros": [
+        {
+          "parametro_IA": "masa_asintotica_g (media macho)",
+          "valor": 417,
+          "origen_biologico": "morfologia_y_crecimiento.masa_adulta.media_macho_g",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "No consta n ni la primaria"
+        },
+        {
+          "parametro_IA": "masa_asintotica_g (media hembra)",
+          "valor": 536,
+          "origen_biologico": "morfologia_y_crecimiento.masa_adulta.media_hembra_g",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "masa_asintotica_g (truncamiento)",
+          "valor": "[387, 602]",
+          "origen_biologico": "morfologia_y_crecimiento.masa_adulta.rango_g",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PROBABILISTICA"
+        },
+        {
+          "parametro_IA": "masa_asintotica_g (desviación)",
+          "valor": 40,
+          "origen_biologico": "Ninguno: elegida para que el rango 387-602 contenga ~95% de cada sexo",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "dimorfismo: hembra mayor",
+          "valor": 1.285,
+          "origen_biologico": "536 / 417",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "sexo (razón al nacer)",
+          "valor": "50:50",
+          "origen_biologico": "No localizado",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "audacia (distribución)",
+          "valor": "Normal(0.35, 0.15)",
+          "origen_biologico": "Ninguno. La especie se describe como tímida (Hunter y Cresswell 2015) pero no hay estudio de personalidad",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "NO se copia del pecarí el vínculo audacia-digestión"
+        }
+      ]
+    },
+    {
+      "bloque": "CICLO DE VIDA",
+      "parametros": [
+        {
+          "parametro_IA": "crecimiento.W0_g",
+          "valor": 29,
+          "origen_biologico": "Centro de 25-27 g (hembras) y 32 g (machos) al nacer",
+          "fuente": "Matsuzaki, Saito y Kamiya 1982, Exp. Anim. 31(3):185-188",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "Cautiverio; 10 crías de una hembra"
+        },
+        {
+          "parametro_IA": "crecimiento.b",
+          "valor": 2.8,
+          "origen_biologico": "ln(476.5 / 29)",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "crecimiento.k",
+          "valor": 0.0293,
+          "origen_biologico": "Resuelto para W(21 d) = 105 g, centro de 80-130 g a las 3 semanas",
+          "fuente": "Matsuzaki, Saito y Kamiya 1982, Exp. Anim. 31(3):185-188",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "Rango de k con los extremos: 0.0214-0.0366. La curva real NO está publicada"
+        },
+        {
+          "parametro_IA": "etapa NEONATO: fin (días)",
+          "valor": 14,
+          "origen_biologico": "morfologia_y_crecimiento.hitos_de_desarrollo.permanencia_en_nido_dias",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Survival Blueprint 2020 (EDGE/ZSL)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL"
+        },
+        {
+          "parametro_IA": "apertura de ojos (días)",
+          "valor": "4-8",
+          "origen_biologico": "hitos_de_desarrollo.apertura_de_ojos_dias",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL"
+        },
+        {
+          "parametro_IA": "destete (días)",
+          "valor": 21,
+          "origen_biologico": "hitos_de_desarrollo.destete_semanas",
+          "fuente": "Matsuzaki, Saito y Kamiya 1982, Exp. Anim. 31(3):185-188",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL",
+          "nota": "Cautiverio"
+        },
+        {
+          "parametro_IA": "madurez sexual macho (días)",
+          "valor": 150,
+          "origen_biologico": "hitos_de_desarrollo.madurez_sexual_macho_meses = 5",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL",
+          "nota": "Cautiverio; primaria no abierta"
+        },
+        {
+          "parametro_IA": "madurez sexual hembra (días)",
+          "valor": 240,
+          "origen_biologico": "hitos_de_desarrollo.madurez_sexual_hembra_meses = 8",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL",
+          "nota": "Cautiverio; primaria no abierta"
+        },
+        {
+          "parametro_IA": "longevidad de la especie",
+          "valor": "sin valor",
+          "origen_biologico": "morfologia_y_crecimiento.longevidad",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "Buscado en ADW, HMW y web. Un agregador da 9 años sin fuente verificable"
+        },
+        {
+          "parametro_IA": "tope de edad de diseño (días)",
+          "valor": 1825,
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "Sustituto del hueco anterior"
+        }
+      ]
+    },
+    {
+      "bloque": "REPRODUCCIÓN",
+      "parametros": [
+        {
+          "parametro_IA": "gestacion_dias (distribución)",
+          "valor": "39: 0.35, 40: 0.50, 41: 0.15",
+          "origen_biologico": "reproduccion.gestacion_dias",
+          "fuente": "Matsuzaki, Kamiya y Suzuki 1985, Exp. Anim. 34(1):63-66",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PROBABILISTICA",
+          "nota": "Cautiverio; 12 hembras, 20 partos"
+        },
+        {
+          "parametro_IA": "gestacion_dias (media)",
+          "valor": 39.8,
+          "origen_biologico": "0.35*39 + 0.50*40 + 0.15*41",
+          "fuente": "Matsuzaki, Kamiya y Suzuki 1985, Exp. Anim. 34(1):63-66",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "tamano_camada (media)",
+          "valor": 2.1,
+          "origen_biologico": "reproduccion.tamano_camada",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PROBABILISTICA",
+          "nota": "El texto digitalizado dice 2-1; se lee 2.1"
+        },
+        {
+          "parametro_IA": "tamano_camada (rango)",
+          "valor": "[1, 5]",
+          "origen_biologico": "reproduccion.tamano_camada.rango",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PROBABILISTICA"
+        },
+        {
+          "parametro_IA": "tamano_camada (probabilidades)",
+          "valor": "0.25/0.50/0.18/0.05/0.02",
+          "origen_biologico": "Ajustadas para dar media 2.09",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "PROBABILISTICA"
+        },
+        {
+          "parametro_IA": "camadas_por_ano en cautiverio (techo)",
+          "valor": "4-5",
+          "origen_biologico": "reproduccion.camadas_por_ano",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "camadas_por_ano en vida libre",
+          "valor": "sin valor",
+          "origen_biologico": "No localizado",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "Sustituido por 3 (ver POBLACIÓN)"
+        },
+        {
+          "parametro_IA": "estacionalidad: pico",
+          "valor": "mayo-septiembre",
+          "origen_biologico": "reproduccion.estacionalidad",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Survival Blueprint 2020 (EDGE/ZSL)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL"
+        },
+        {
+          "parametro_IA": "modulador fuera de pico",
+          "valor": 0.35,
+          "origen_biologico": "Ninguno (solo consta que cría todo el año)",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "ovulacion inducida (sin ciclo estral)",
+          "valor": true,
+          "origen_biologico": "reproduccion.ovulacion",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "estro_postparto",
+          "valor": true,
+          "origen_biologico": "reproduccion.estro_postparto",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "lactancia (días)",
+          "valor": 21,
+          "origen_biologico": "Igual al destete",
+          "fuente": "Matsuzaki, Saito y Kamiya 1982, Exp. Anim. 31(3):185-188",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "Cautiverio"
+        },
+        {
+          "parametro_IA": "nido: diámetro / profundidad (cm)",
+          "valor": "15 / 11",
+          "origen_biologico": "reproduccion.nido",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "reproductores por grupo",
+          "valor": "1 macho, 1-2 hembras",
+          "origen_biologico": "reproduccion.sistema_de_apareamiento",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "Encierros seminaturales, grupos de seis"
+        }
+      ]
+    },
+    {
+      "bloque": "HORMONAS",
+      "parametros": [
+        {
+          "parametro_IA": "perfiles hormonales de la especie",
+          "valor": "sin valor",
+          "origen_biologico": "endocrinologia",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "Búsqueda superficial; no puede afirmarse que no existan"
+        },
+        {
+          "parametro_IA": "forma de las curvas (dH/dt = S - kH, 0-1)",
+          "valor": "genérica",
+          "origen_biologico": "Arquitectura 01_; mamíferos en general",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "receptividad de la hembra (fórmula)",
+          "valor": "impulso * condición * (1 - cortisol)",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "testosterona del macho sigue a la estación",
+          "valor": "-",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "cortisol: dinámica de dos escalas",
+          "valor": "-",
+          "origen_biologico": "Mamíferos en general",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        }
+      ]
+    },
+    {
+      "bloque": "NECESIDADES Y METABOLISMO",
+      "parametros": [
+        {
+          "parametro_IA": "consumo objetivo (g MS/día)",
+          "valor": 42,
+          "origen_biologico": "alimentacion.consumo_diario",
+          "fuente": "Sánchez 2009, vía Martínez-García et al. 2012, Rev. Chapingo Ser. Cienc. For. Ambiente 18(3):423-434",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "Cautiverio; primaria no abierta"
+        },
+        {
+          "parametro_IA": "tasa de hambre (conversión)",
+          "valor": "-",
+          "origen_biologico": "Capacidad estomacal desconocida",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "escalado alométrico (exponente)",
+          "valor": 0.75,
+          "origen_biologico": "Ley de Kleiber",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "moduladores de actividad",
+          "valor": "1.0/1.3/1.5/3.0",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "dieta: fracción de zacatón",
+          "valor": "40-61%",
+          "origen_biologico": "alimentacion.dieta_medida_por_sitio",
+          "fuente": "Martínez-García et al. 2012, Rev. Chapingo Ser. Cienc. For. Ambiente 18(3):423-434, cuadro 4",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "dieta: Lupinus y Eryngium",
+          "valor": "11-23% y 7-18%",
+          "origen_biologico": "alimentacion.dieta_medida_por_sitio",
+          "fuente": "Martínez-García et al. 2012, Rev. Chapingo Ser. Cienc. For. Ambiente 18(3):423-434, cuadro 4",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "dieta: arbustos lluvias/secas",
+          "valor": "1.3% / 12.8%",
+          "origen_biologico": "alimentacion.otros_datos_de_dieta",
+          "fuente": "Cervantes y Martínez 1992, vía Osuna et al. 2022, Oryx 56(1):145-154",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "sed (tasa relativa al hambre)",
+          "valor": 0.3,
+          "origen_biologico": "Requerimiento hídrico AUSENTE",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "fatiga",
+          "valor": "-",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "estrés térmico (solo frío)",
+          "valor": "-",
+          "origen_biologico": "Clima de 9.6 °C de media; termorregulación AUSENTE",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "seguridad: factor cobertura",
+          "valor": "-",
+          "origen_biologico": "depredacion.papel_del_zacaton_como_refugio",
+          "fuente": "Rizo-Aguilar et al. 2015, Oryx 49(2):360-365",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "seguridad: factor presencia humana",
+          "valor": "-",
+          "origen_biologico": "habitat_y_distribucion.efectos_medidos_del_habitat",
+          "fuente": "Osuna et al. 2022, Oryx 56(1):145-154; Hunter y Cresswell 2015, Oryx 49(2):366-375",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "seguridad: pesos",
+          "valor": "-",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "contacto social",
+          "valor": "-",
+          "origen_biologico": "Gregario, sin cuantificar",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "balance energético",
+          "valor": "no cierra",
+          "origen_biologico": "validacion_fase_3.coherencia_energetica",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "Faltan digestibilidad y tasa metabólica de la especie"
+        }
+      ]
+    },
+    {
+      "bloque": "COMPORTAMIENTO Y ACTIVIDAD",
+      "parametros": [
+        {
+          "parametro_IA": "HUIR_A_REFUGIO por vereda (rank 10)",
+          "valor": "-",
+          "origen_biologico": "depredacion.respuesta_antidepredatoria",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "umbrales de huida",
+          "valor": "-",
+          "origen_biologico": "Distancia de huida AUSENTE",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "DAR_ALARMA vocal (rank 10)",
+          "valor": "-",
+          "origen_biologico": "comunicacion.vocalizaciones.llamada_de_alarma",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Survival Blueprint 2020 (EDGE/ZSL)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "REFUGIARSE (rank 8)",
+          "valor": "-",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "FORRAJEAR penalizado lejos de cobertura",
+          "valor": "-",
+          "origen_biologico": "Dependencia medida de la cobertura",
+          "fuente": "Rizo-Aguilar et al. 2015, Oryx 49(2):360-365; Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "DESCANSAR visible al mediodía",
+          "valor": "-",
+          "origen_biologico": "actividad_y_uso_del_espacio.patron_circadiano",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Survival Blueprint 2020 (EDGE/ZSL)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "BEBER (rank 5)",
+          "valor": "-",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "CONSTRUIR_NIDO",
+          "valor": "-",
+          "origen_biologico": "reproduccion.nido",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "CUIDAR_CRIA por llamada de angustia",
+          "valor": "-",
+          "origen_biologico": "reproduccion.cuidado_parental",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "Cautiverio"
+        },
+        {
+          "parametro_IA": "AGREDIR (hembra-hembra)",
+          "valor": "-",
+          "origen_biologico": "estructura_social.jerarquia_de_dominancia",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "Cautiverio; frecuencia ESTIMADA baja"
+        },
+        {
+          "parametro_IA": "USAR_LETRINA en veredas",
+          "valor": "-",
+          "origen_biologico": "estructura_social.letrinas_y_veredas",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Osuna et al. 2022, Oryx 56(1):145-154",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "JUGAR_Y_PERSEGUIR",
+          "valor": "-",
+          "origen_biologico": "comunicacion.conductas_observadas_de_dia",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "CECOTROFIA",
+          "valor": "-",
+          "origen_biologico": "alimentacion.cecotrofia; horario de Leporidae",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "SEGUIR_GRUPO, CORTEJAR, ACICALAR, EXPLORAR",
+          "valor": "-",
+          "origen_biologico": "Ninguno específico",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "momentum",
+          "valor": 1.2,
+          "origen_biologico": "Arquitectura 01_",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "ritmo: clasificación diurno-crepuscular",
+          "valor": "bimodal",
+          "origen_biologico": "actividad_y_uso_del_espacio.patron_circadiano",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Animal Diversity Web (Tabbey 2011); Survival Blueprint 2020 (EDGE/ZSL)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "DEBATIDO entre fuentes"
+        },
+        {
+          "parametro_IA": "ritmo: pico de mañana (h)",
+          "valor": 8.0,
+          "origen_biologico": "Ventana 7:00-9:00",
+          "fuente": "Solorio-Damián 2013, vía Rizo-Aguilar et al. 2016, Therya 7(2):333-342",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "Primaria no abierta"
+        },
+        {
+          "parametro_IA": "ritmo: pico de tarde (h)",
+          "valor": 18.0,
+          "origen_biologico": "Atardecer, sin hora",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "ritmo: anchura, valle de mediodía, residuo nocturno",
+          "valor": "1.5 h / 0.35 / 0.15",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "curva horaria cuantitativa",
+          "valor": "sin valor",
+          "origen_biologico": "No localizada",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA"
+        }
+      ]
+    },
+    {
+      "bloque": "ESTRUCTURA SOCIAL",
+      "parametros": [
+        {
+          "parametro_IA": "tamaño de grupo",
+          "valor": "[2, 5]",
+          "origen_biologico": "estructura_social.tamano_de_grupo",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Survival Blueprint 2020 (EDGE/ZSL)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "k topológico",
+          "valor": "min(7, n-1)",
+          "origen_biologico": "Arquitectura + tamaño de grupo",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "radio de grupo (m)",
+          "valor": 8,
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "dominante = hembra",
+          "valor": "regla",
+          "origen_biologico": "estructura_social.jerarquia_de_dominancia",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "Cautiverio"
+        },
+        {
+          "parametro_IA": "bonus Elo de hembra",
+          "valor": 150,
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "fisión-fusión",
+          "valor": "inactiva",
+          "origen_biologico": "Sin datos",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "dispersión juvenil (regla y 250 m)",
+          "valor": "-",
+          "origen_biologico": "Sin datos; 250 m es un criterio de muestreo de Osuna et al. 2022",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "ámbito hogareño de la especie",
+          "valor": "sin valor",
+          "origen_biologico": "estructura_social.home_range",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "ámbito hogareño de diseño (ha)",
+          "valor": "[0.25, 3.5]",
+          "origen_biologico": "Intervalo sin dato directo de ADW",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "vocalizaciones descritas",
+          "valor": 5,
+          "origen_biologico": "comunicacion.vocalizaciones.numero_de_tipos",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "alcances de audio (m)",
+          "valor": "40 / 8 / 15",
+          "origen_biologico": "Acústica AUSENTE",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        }
+      ]
+    },
+    {
+      "bloque": "POBLACIÓN",
+      "parametros": [
+        {
+          "parametro_IA": "densidad en parche (ind/km²)",
+          "valor": "[11, 420]",
+          "origen_biologico": "habitat_y_distribucion.densidad_poblacional (0.11-1.2 y 4.2 ind/ha)",
+          "fuente": "Velázquez 1994 vía Rizo-Aguilar et al. 2016, Therya 7(2):333-342; Rizo-Aguilar et al. 2016, Therya 7(2):333-342",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "multiplicador de juego",
+          "valor": 1.0,
+          "origen_biologico": "Decisión de diseño",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "camadas por hembra y año (libre)",
+          "valor": 3,
+          "origen_biologico": "Por debajo del techo cautivo 4-5",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "supervivencia anual adulta",
+          "valor": 0.4,
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "supervivencia de cría a reproductor",
+          "valor": 0.19,
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "lambda de diseño",
+          "valor": 0.9985,
+          "origen_biologico": "0.40 + (3 * 2.1 / 2) * 0.19",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "Estable por construcción: es calibración, no validación"
+        },
+        {
+          "parametro_IA": "tasa de depredación y mortalidad en campo",
+          "valor": "sin valor",
+          "origen_biologico": "depredacion.tasa_de_depredacion",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "límite duro máximo por parche (ind/ha)",
+          "valor": 4.2,
+          "origen_biologico": "Densidad medida más alta",
+          "fuente": "Rizo-Aguilar et al. 2016, Therya 7(2):333-342",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL"
+        }
+      ]
+    },
+    {
+      "bloque": "ESCALA TEMPORAL",
+      "parametros": [
+        {
+          "parametro_IA": "factor de reloj y compresión biológica",
+          "valor": "60 y 8",
+          "origen_biologico": "Heredados de 11_PECARI_IA.json",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "ESCALADA",
+          "nota": "No se define otro factor"
+        }
+      ]
+    },
+    {
+      "bloque": "DISTRIBUCION Y ABUNDANCIA POR BIOMA",
+      "parametros": [
+        {
+          "parametro_IA": "BIOME_MOUNTAINS",
+          "valor": 1.0,
+          "origen_biologico": "habitat_y_distribucion.tipos_de_vegetacion",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Rizo-Aguilar et al. 2015, Oryx 49(2):360-365",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "franja altitudinal (m)",
+          "valor": "[2800, 4250]",
+          "origen_biologico": "habitat_y_distribucion.rango_altitudinal_m",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Rizo-Aguilar et al. 2015, Oryx 49(2):360-365; Survival Blueprint 2020 (EDGE/ZSL)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "UMBRAL"
+        },
+        {
+          "parametro_IA": "equivalencia bloques-msnm",
+          "valor": "pendiente",
+          "origen_biologico": "No revisada en el motor",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "BIOME_MOUNTAIN_PEAKS",
+          "valor": 0.4,
+          "origen_biologico": "Límite superior medido 4,250 m",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "BIOME_FOREST",
+          "valor": 0.0,
+          "origen_biologico": "Ocurrencia -97.1% bajo pino cerrado",
+          "fuente": "Hunter y Cresswell 2015, Oryx 49(2):366-375",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "resto de biomas",
+          "valor": 0.0,
+          "origen_biologico": "Fuera del rango altitudinal",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "modificador cobertura de pasto alto (dirección y umbral 75%)",
+          "valor": "[0, 1.5]",
+          "origen_biologico": "efectos_medidos_del_habitat",
+          "fuente": "Hunter y Cresswell 2015, Oryx 49(2):366-375; Osuna et al. 2022, Oryx 56(1):145-154",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "La magnitud del multiplicador es ESTIMADO"
+        },
+        {
+          "parametro_IA": "modificador pendiente",
+          "valor": "[0.2, 1.0]",
+          "origen_biologico": "Ocurrencia -78.5%",
+          "fuente": "Hunter y Cresswell 2015, Oryx 49(2):366-375",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "Magnitud ESTIMADA"
+        },
+        {
+          "parametro_IA": "modificador roca dispersa",
+          "valor": "[0.8, 1.2]",
+          "origen_biologico": "Ocupación máxima con 5-15% de roca",
+          "fuente": "Osuna et al. 2022, Oryx 56(1):145-154",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "Magnitud ESTIMADA"
+        },
+        {
+          "parametro_IA": "modificador cercanía a construcciones",
+          "valor": "[0.05, 1.0]",
+          "origen_biologico": "Ocupación < 5% a menos de 4 km",
+          "fuente": "Osuna et al. 2022, Oryx 56(1):145-154",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "Escala de juego ESTIMADA"
+        },
+        {
+          "parametro_IA": "modificador ganado",
+          "valor": "[0.5, 1.0]",
+          "origen_biologico": "Abundancia -46.6%",
+          "fuente": "Hunter y Cresswell 2015, Oryx 49(2):366-375",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA",
+          "nota": "Magnitud ESTIMADA"
+        },
+        {
+          "parametro_IA": "separación entre parches (m)",
+          "valor": 250,
+          "origen_biologico": "Criterio de independencia de muestreo",
+          "fuente": "Osuna et al. 2022, Oryx 56(1):145-154",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "mecanismos de resiliencia",
+          "valor": "4",
+          "origen_biologico": "Arquitectura 01_",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        }
+      ]
+    },
+    {
+      "bloque": "ANATOMÍA (33_ y TeporingoModelo3D.h)",
+      "parametros": [
+        {
+          "parametro_IA": "MASA_KG",
+          "valor": 0.4765,
+          "origen_biologico": "Media de 417 y 536 g",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "MASA_MIN_KG / MASA_MAX_KG",
+          "valor": "0.387 / 0.602",
+          "origen_biologico": "masa_adulta.rango_g",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "LARGO_CABEZA_CUERPO_M",
+          "valor": 0.29,
+          "origen_biologico": "Centro de 230-350 mm",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "LARGO_CABEZA_CUERPO_MIN/MAX_M",
+          "valor": "0.23 / 0.35",
+          "origen_biologico": "medidas_corporales",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "LARGO_OREJA_M",
+          "valor": 0.04,
+          "origen_biologico": "Rango 40-45 mm",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA",
+          "nota": "Fuente discrepante no verificada: < 40 mm"
+        },
+        {
+          "parametro_IA": "LARGO_OREJA_MAX_M",
+          "valor": 0.045,
+          "origen_biologico": "Rango 40-45 mm",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "LARGO_PIE_TRASERO_M",
+          "valor": 0.0475,
+          "origen_biologico": "Centro de 40-55 mm",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "LARGO_COLA_OSEA_M",
+          "valor": 0.0215,
+          "origen_biologico": "Centro de 12-31 mm",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "LARGO_COLA_VISIBLE_M / TIENE_BORLA_DE_COLA",
+          "valor": "0 / false",
+          "origen_biologico": "Cola no visible",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112); Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "altura del animal",
+          "valor": "sin valor",
+          "origen_biologico": "No localizada",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "ALTO_LOMO_M",
+          "valor": 0.115,
+          "origen_biologico": "Sustituto del hueco anterior",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "Sylvilagus::LARGO_TOTAL_MIN_M / MASA_MIN_KG",
+          "valor": "0.395 / 0.8",
+          "origen_biologico": "Contraste con S. floridanus",
+          "fuente": "Animal Diversity Web, Sylvilagus floridanus",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "OREJA_SOBRE_CUERPO",
+          "valor": 0.138,
+          "origen_biologico": "0.040 / 0.290",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "OREJA_SOBRE_CUERPO_MAX",
+          "valor": 0.2,
+          "origen_biologico": "Por encima del máximo de los extremos medidos, 45/230 = 0.196",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "OREJA_ANCHO_M, OREJA_GROSOR_M, OREJA_REDONDEZ",
+          "valor": "0.024 / 0.006 / 0.60",
+          "origen_biologico": "Redondeada es cualitativo",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "cajas externas (tronco, cabeza, hocico, ojos, patas, muslos)",
+          "valor": "9 cajas",
+          "origen_biologico": "Reconstrucción",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "LARGO_TOTAL_M, ALTO_TOTAL_M, ANCHO_TOTAL_M",
+          "valor": "0.29 / 0.156 / 0.108",
+          "origen_biologico": "Calculadas de las cajas",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "DEDOS 5/4 y plantas peludas",
+          "valor": "-",
+          "origen_biologico": "Leporidae",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "colores RGB del pelaje",
+          "valor": "3 colores",
+          "origen_biologico": "Descripción cualitativa medida",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "largo del pelo",
+          "valor": "sin valor",
+          "origen_biologico": "No localizado",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA",
+          "nota": "PELO_LARGO_M = 0.012 es ESTIMADO"
+        },
+        {
+          "parametro_IA": "PARES_DE_MAMAS",
+          "valor": 3,
+          "origen_biologico": "morfologia_y_crecimiento.mamas",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "fórmula dentaria (4 incisivos superiores, 28 dientes)",
+          "valor": "2/1, 0/0, 3/2, 3/3",
+          "origen_biologico": "Leporidae",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "fórmula vertebral C7 T12 L7",
+          "valor": "-",
+          "origen_biologico": "Conejo doméstico; no verificado en fuente abierta",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "PARES_COSTILLAS",
+          "valor": 12,
+          "origen_biologico": "Una por torácica",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "tibia y fíbula fusionadas distalmente",
+          "valor": true,
+          "origen_biologico": "Leporidae",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "cajas del esqueleto (cráneo, tórax, pelvis, fémur, tibia, posición de la cola oculta)",
+          "valor": "6 cajas",
+          "origen_biologico": "Sin osteología publicada localizada",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "estómago simple, fermentación cecal, no rumiante",
+          "valor": "-",
+          "origen_biologico": "Leporidae",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "PRACTICA_CECOTROFIA",
+          "valor": true,
+          "origen_biologico": "alimentacion.cecotrofia",
+          "fuente": "Animal Diversity Web (Tabbey 2011)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "ciego mayor que el estómago",
+          "valor": "-",
+          "origen_biologico": "Leporidae",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "cajas de órganos",
+          "valor": "8 cajas",
+          "origen_biologico": "Sin atlas visceral",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "cajas del encéfalo",
+          "valor": "3 cajas",
+          "origen_biologico": "Sin neuroanatomía",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "ES_GIRENCEFALICO",
+          "valor": false,
+          "origen_biologico": "Conejo doméstico",
+          "confianza": "INFERIDO",
+          "tipo_de_traduccion": "PARAMETRIZADA"
+        },
+        {
+          "parametro_IA": "VOCALIZACIONES_DESCRITAS",
+          "valor": 5,
+          "origen_biologico": "comunicacion.vocalizaciones",
+          "fuente": "HMW 2016 (Handbook of the Mammals of the World vol. 6, pp. 111-112)",
+          "confianza": "MEDIDO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "VOCALIZACIONES_IMPLEMENTADAS, alcances, PUNTOS_MEMORIZADOS_MAX",
+          "valor": "3 / 40-8-15 m / 12",
+          "origen_biologico": "Ninguno",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "hitbox en bloques",
+          "valor": "0.213 / 0.26 / 0.483",
+          "origen_biologico": "Cajas / 0.60",
+          "confianza": "DERIVADO",
+          "tipo_de_traduccion": "DIRECTA"
+        },
+        {
+          "parametro_IA": "velocidades medidas",
+          "valor": "sin valor",
+          "origen_biologico": "No localizadas",
+          "confianza": "AUSENTE",
+          "tipo_de_traduccion": "INVENTADA"
+        },
+        {
+          "parametro_IA": "velocidades de diseño (bloques/s)",
+          "valor": "0.25 / 3 / 9",
+          "origen_biologico": "Sustituto del hueco anterior",
+          "confianza": "ESTIMADO",
+          "tipo_de_traduccion": "INVENTADA"
+        }
+      ]
+    }
+  ],
+  "los_parametros_ESTIMADO_mas_influyentes": {
+    "nota": "Los números sin respaldo que más mueven el comportamiento. Primeros candidatos a ajuste y primeros objetivos de una segunda ronda.",
+    "lista": [
+      {
+        "parametro": "supervivencia adulta (0.40) y de cría a reproductor (0.19)",
+        "por_que": "No hay ninguna tabla de vida ni tasa de mortalidad de la especie",
+        "gravedad": "ALTA — fijan si la población crece o se extingue"
+      },
+      {
+        "parametro": "camadas por año en vida libre (3)",
+        "por_que": "Solo existe el techo de cautiverio (4-5)",
+        "gravedad": "ALTA"
+      },
+      {
+        "parametro": "tope de edad (5 años)",
+        "por_que": "Longevidad AUSENTE",
+        "gravedad": "MEDIA — la mortalidad extrínseca domina"
+      },
+      {
+        "parametro": "forma numérica del ritmo circadiano",
+        "por_que": "Fuentes en desacuerdo y sin curva cuantitativa",
+        "gravedad": "MEDIA — decide cuándo ve el jugador al animal"
+      },
+      {
+        "parametro": "ámbito hogareño (0.25-3.5 ha) y dispersión",
+        "por_que": "Sin telemetría",
+        "gravedad": "MEDIA"
+      },
+      {
+        "parametro": "umbrales y velocidad de huida",
+        "por_que": "Sin distancia de huida ni velocidad medidas",
+        "gravedad": "MEDIA — decide si se le puede alcanzar"
+      },
+      {
+        "parametro": "tasa de hambre",
+        "por_que": "Un solo dato de consumo (cautiverio) y un balance energético que no cierra",
+        "gravedad": "MEDIA"
+      },
+      {
+        "parametro": "equivalencia bloques-msnm",
+        "por_que": "No se revisó el generador",
+        "gravedad": "MEDIA — sin ella la franja altitudinal no se puede aplicar"
+      },
+      {
+        "parametro": "alcances de las llamadas",
+        "por_que": "Sin bioacústica",
+        "gravedad": "BAJA"
+      },
+      {
+        "parametro": "todas las cajas internas del modelo 3D",
+        "por_que": "Sin atlas",
+        "gravedad": "BAJA — son visuales y están acotadas por static_assert"
+      }
+    ]
+  },
+  "las_tres_decisiones_que_mas_dependen_de_datos_MEDIDOS": [
+    {
+      "decision": "ES UN ESPECIALISTA DE ZACATONAL: sin pasto alto amacollado no aparece",
+      "respaldo": "Dieta de 40-61% de gramínea amacollada en cuatro sitios (Martínez-García et al. 2012); abundancia +124% con la cobertura de zacatón y ocurrencia -97% bajo pino cerrado (Hunter y Cresswell 2015); umbral del 75% de cobertura (Osuna et al. 2022); abundancia ligada a altura y cobertura del pasto (Rizo-Aguilar et al. 2015). Cuatro estudios independientes.",
+      "consecuencia_si_se_ignora": "Aparecería en cualquier montaña, como un conejo común: se pierde justo lo que lo hace raro."
+    },
+    {
+      "decision": "AVISA CON LA VOZ y huye por una vereda a un refugio",
+      "respaldo": "Llamadas agudas frecuentes, hasta cinco tipos; alarma seguida de huida a la madriguera (HMW 2016; Survival Blueprint 2020; Osuna et al. 2022)",
+      "consecuencia_si_se_ignora": "Se convertiría en un conejo mudo, que es la norma en la familia y la excepción que esta especie rompe."
+    },
+    {
+      "decision": "LA DOMINANTE ES UNA HEMBRA, y es mayor que el macho",
+      "respaldo": "Dominancia siempre femenina en cautiverio (HMW 2016); masas medias 536 g frente a 417 g (ADW)",
+      "consecuencia_si_se_ignora": "Copiar un esquema de macho dominante sería inventar biología. Matiz: el dato es de cautiverio."
+    }
+  ],
+  "discrepancias_con_los_datos_de_partida_del_encargo": [
+    {
+      "encargo": "450-700 g",
+      "literatura": "387-602 g (medias 417 y 536)",
+      "resolucion": "Se usa la literatura. 700 g no aparece en ninguna fuente abierta."
+    },
+    {
+      "encargo": "26-35 cm",
+      "literatura": "cabeza-cuerpo 230-350 mm; total 234-321 mm",
+      "resolucion": "Compatible. El intervalo del encargo queda como static_assert."
+    },
+    {
+      "encargo": "diurno",
+      "literatura": "Diurno / crepuscular / día y noche según la fuente",
+      "resolucion": "Diurno-crepuscular bimodal, marcado DEBATIDO."
+    },
+    {
+      "encargo": "pequeños grupos",
+      "literatura": "2-5",
+      "resolucion": "Coincide."
+    },
+    {
+      "encargo": "chillidos agudos de alarma",
+      "literatura": "Coincide; hasta cinco tipos de llamada",
+      "resolucion": "Coincide."
+    },
+    {
+      "encargo": "2,800-4,250 msnm",
+      "literatura": "Coincide",
+      "resolucion": "Coincide."
+    },
+    {
+      "encargo": "en peligro de extinción",
+      "literatura": "EN (UICN) y NOM-059 según fuentes secundarias; ficha UICN no abierta",
+      "resolucion": "Coincide; criterios no verificados."
+    }
+  ],
+  "como_auditar_este_modelo": {
+    "pregunta_1": "¿Este comportamiento raro viene de un parámetro MEDIDO o ESTIMADO?",
+    "pregunta_2": "Si es MEDIDO, ¿es de cautiverio o vía una síntesis? Entonces merece menos fe que un MEDIDO del pecarí.",
+    "pregunta_3": "Si es ESTIMADO, es candidato libre a ajuste por sensación de juego.",
+    "pregunta_4": "¿La tabla de vida EMERGENTE en el motor da lambda ≈ 1.0? La de 31_ es una calibración, no una prueba.",
+    "regla_final": "Cambiar un parámetro MEDIDO exige justificarlo. Cambiar un ESTIMADO no."
+  }
+}

@@ -12,6 +12,8 @@
 #include <shellapi.h>   // ShellExecute: abrir carpetas desde el menu de pausa
 #pragma comment(lib, "opengl32.lib")
 #pragma comment(lib, "winmm.lib")
+#include <wincrypt.h>    // DPAPI: la sesion recordada de la cuenta (cuentaRecordarSesion)
+#pragma comment(lib, "crypt32.lib")
 #endif
 
 // Threading para construcción de meshes en paralelo
@@ -39,6 +41,12 @@ PFNGLDELETEBUFFERSPROC glDeleteBuffers = NULL;
 PFNGLBINDBUFFERPROC glBindBuffer = NULL;
 PFNGLBUFFERDATAPROC glBufferData = NULL;
 #endif
+
+// ⭐ TODO EL DIBUJO INMEDIATO (glBegin/glVertex/glColor/glEnd) PASA POR AQUI:
+// lo junta en lotes y es la costura del futuro backend Vulkan. Tiene que ir
+// ANTES de cualquier codigo o cabecera que dibuje. Ver render/Inmediato.h.
+#include "render/InmediatoGL.h"
+#include "render/TiempoGPU.h"          // VW_GPU=1: cuanto tarda la GPU en cada fase del cuadro
 
 #include <cmath>
 #include <map>
@@ -85,9 +93,109 @@ using namespace VoxelWorld::SaveSystem;
 #include "../external/stb_image.h"
 
 // ============================================================================
+// ⭐ PREDECOD: LOS PNG DEL ARRANQUE SE DESCOMPRIMEN EN OTRO HILO
+// ============================================================================
+// PEDIDO: "arregla que vaya a 60-120 fps el menu principal".
+//
+// MEDIDO (log.txt): el menu, ya cargado, va a ~270 FPS. Lo que lo hundia eran
+// los seis primeros segundos, en los que el juego carga ~650 texturas con el
+// menu abierto: cada una son de 10 a 20 ms de hilo principal (casi todo,
+// descomprimir el PNG), o sea, 45 FPS con suerte y 6 FPS en la peor tanda.
+//
+// Aqui un hilo va descomprimiendo por delante, en el mismo orden en que el
+// principal las va a pedir, y el principal solo SUBE a la grafica lo que ya
+// esta listo (si aun no lo esta, ese cuadro no carga nada y sigue dibujando).
+// Solo se descomprime: OpenGL no se toca fuera del hilo principal.
+namespace Predecod {
+    struct Img { unsigned char* px = nullptr; int w = 0, h = 0, c = 0; };
+    struct Estado {
+        std::mutex m;
+        std::unordered_map<std::string, int> como;      // 0 en cola, 1 lista, 2 ya pedida
+        std::unordered_map<std::string, Img> listas;
+        std::vector<std::string> cola;
+        std::atomic<bool> parar{ false };
+        std::atomic<bool> vivo{ false };
+    };
+    // Se deja sin destruir a proposito: el hilo va suelto y puede seguir vivo
+    // cuando el programa se cierra.
+    inline Estado& est() { static Estado* e = new Estado(); return *e; }
+    constexpr size_t TOPE = 32;       // cuantas descomprimidas esperan como mucho (~8 MB)
+
+    inline void empezar(std::vector<std::string> rutas) {
+        Estado& e = est();
+        if (e.vivo.load() || rutas.empty()) return;
+        {
+            std::lock_guard<std::mutex> l(e.m);
+            for (const std::string& r : rutas) e.como.emplace(r, 0);
+            e.cola = std::move(rutas);
+        }
+        e.vivo = true;
+        std::thread([]() {
+            Estado& e = est();
+            stbi_set_flip_vertically_on_load_thread(1);     // como las pide el principal
+            for (size_t i = 0; i < e.cola.size() && !e.parar.load(); ++i) {
+                const std::string& r = e.cola[i];
+                for (;;) {
+                    size_t n; int como;
+                    { std::lock_guard<std::mutex> l(e.m); n = e.listas.size(); como = e.como[r]; }
+                    if (como == 2 || n < TOPE || e.parar.load()) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                }
+                { std::lock_guard<std::mutex> l(e.m); if (e.como[r] == 2) continue; }
+                if (e.parar.load()) break;
+                Img im;
+                im.px = stbi_load(r.c_str(), &im.w, &im.h, &im.c, STBI_rgb_alpha);
+                std::lock_guard<std::mutex> l(e.m);
+                if (e.como[r] == 2 || !im.px) { if (im.px) stbi_image_free(im.px); e.como[r] = 2; }
+                else { e.listas[r] = im; e.como[r] = 1; }
+            }
+            e.vivo = false;
+        }).detach();
+    }
+    // ¿Conviene esperar un cuadro a que el hilo acabe con esta?
+    inline bool falta(const std::string& ruta) {
+        Estado& e = est();
+        if (!e.vivo.load()) return false;
+        std::lock_guard<std::mutex> l(e.m);
+        auto it = e.como.find(ruta);
+        return it != e.como.end() && it->second == 0 && e.listas.size() < TOPE;
+    }
+    // Como stbi_load(..., STBI_rgb_alpha) con el volteo vertical puesto: da la
+    // ya descomprimida si la hay.
+    inline unsigned char* cargar(const char* ruta, int* w, int* h, int* c) {
+        Estado& e = est();
+        {
+            std::lock_guard<std::mutex> l(e.m);
+            auto it = e.como.find(ruta);
+            if (it != e.como.end()) {
+                if (it->second == 1) {
+                    auto li = e.listas.find(ruta);
+                    const Img im = li->second;
+                    e.listas.erase(li);
+                    it->second = 2;
+                    *w = im.w; *h = im.h; *c = im.c;
+                    return im.px;
+                }
+                it->second = 2;       // el hilo ya no la hace
+            }
+        }
+        return stbi_load(ruta, w, h, c, STBI_rgb_alpha);
+    }
+    inline void cerrar() {
+        Estado& e = est();
+        e.parar = true;
+        std::lock_guard<std::mutex> l(e.m);
+        for (auto& par : e.listas) stbi_image_free(par.second.px);
+        e.listas.clear();
+        for (auto& par : e.como) par.second = 2;
+    }
+}
+
+// ============================================================================
 // PROFILER SYSTEM - Performance monitoring
 // ============================================================================
 #include "Profiler.h"
+#include "Muestreo.h"     // VW_MUESTREO=1: donde se va el tiempo, por linea
 
 // ============================================================================
 // SISTEMA DE MOVIMIENTO DEL JUGADOR (Character Controller modular)
@@ -122,6 +230,12 @@ using namespace VoxelWorld::SaveSystem;
 #include "audio/AudioMixer.h"
 #include "audio/ClicBoton.h"         // el mini sonido de los botones
 #include "ItemsTirados.h"            // el nopal y el maguey dejados en el suelo: caen y se amontonan
+#include "Minerales.h"               // los cristales de mineral: especies y donde salen
+#include "Quimica.h"                 // los 5000 items y bloques de elementos y compuestos
+#include "MateriaItem.h"             // la forma y la fisica de un item segun de que esta hecho
+#include "CristalesModelos.h"        // sus modelos 3D (generado por tools/preparar_cristales.py)
+#include "BarroAlSol.h"              // el barro dejado: se aplasta y se seca al sol
+#include "Horno.h"                   // el horno: combustibles y sus 50 combinaciones
 #include "Formas.h"                  // las 50 piezas de la mesa de refineria
 #include "Cuenta.h"                  // la cuenta del jugador: contrasena y autenticador
 #include "ui/FuenteBits.h"           // minusculas, acentos, arroba y signos de la fuente
@@ -136,6 +250,7 @@ using namespace VoxelWorld::SaveSystem;
 #include "CeldasJuntas.h"            // varias cosas en la misma casilla, cada una en su hueco
 #include "render/RellenoTextura.h"   // rellenar los huecos de una textura, en tiempo lineal
 #include "audio/Musica.h"            // las piezas de sounds/Music, al azar y en momentos al azar
+#include "Charcos.h"                 // la lluvia en el suelo: lo mojado y los charcos
 
 // ============================================================================
 // SISTEMA DE UI / INVENTARIO
@@ -149,6 +264,7 @@ using namespace VoxelWorld::SaveSystem;
 #include "ui/IconoAnimal3D.h"
 #include "ui/NombreItem.h"
 #include "ui/InventarioLayout.h"
+#include "CatalogoCreativo.h"        // el creativo: cinco secciones, mini secciones por elemento y buscador
 #include "ui/MenuVivo.h"               // la mini IA que juega sola en el fondo del menu principal
 #include "ui/MenuPausa.h"              // los 20 botones de la pausa, en pared de ladrillo
 // Escribir PNG (la captura de pantalla del menu de pausa). Va vendorizado con
@@ -351,13 +467,26 @@ struct Vec3i {
 #include "render/RevisionMalla.h"      // una malla vieja no puede borrar una edicion nueva
 #include "render/TexturaTuna.h"        // que imagen usa una tuna (precarga y mesher, misma lista)
 #include "render/TinteBioma.h"         // el pasto toma el color de su bioma
+#include "render/MataPasto.h"          // la mata 3D (hierba, helecho, hojitas) sobre cada bloque de pasto
+#include "render/CespedDenso.h"         // 10 000 fibras por bloque de pasto, instancing por anillos
+#include "render/MusgoEnredadera.h"     // musgo y enredaderas 3D en troncos, piedras y cuevas
+#include "render/MusgoGPU.h"            // musgo y enredaderas: 9000 fibras en la GPU, formas y crecimiento en el shader
+#include "render/CalidadAdaptativa.h"     // densidad de fibras que se adapta al tiempo de cuadro
+#include "render/AguaTipo.h"           // mar, rio, lago, charco o estancada: color y transparencia del agua
+#include "SueltoEnSuelo.h"             // piedritas y palos caidos: cuantos se ven = cuantos se recogen
 #include "render/EspacioJugador.h"     // nada se materializa dentro del jugador
+#include "terrain/Hidrografia.h"        // PHWE: que cuerpo de agua cubre cada columna, su superficie y su fondo
+#include "Oleaje.h"                    // el oleaje del mar: niveles de agua que suben y bajan
+#include "terrain/Aparicion.h"         // donde aparece el jugador en un mundo nuevo: tierra firme
+#include "Espuma.h"                    // la espuma: copos que van con la corriente y gotas que salpican
+#include "VHFE.h"                      // el motor hidraulico: volumen continuo, presion, regiones activas
 #include "AguaFlujo.h"                 // las reglas del agua
 #include "ui/Opciones.h"               // las 16 opciones del menu de pausa
 #include "render/Atmosfera.h"           // los colores del cielo
 #include "render/PencaDelJugador.h"    // ¿la penca la puso el jugador o un nopal?
 #include "render/DistanciaVision.h"    // barra 2-100 y difuminado progresivo
 #include "render/TerrenoGL.h"          // array de texturas + shader del terreno
+#include "render/CieloBarato.h"        // el cielo a media resolucion (4 veces menos pixeles)
 #include "render/PaseSaturacion.h"     // la saturacion, sobre la imagen entera
 #include "render/NubesGL.h"            // las nubes: impostores de esfera
 #include "render/Precipitacion.h"      // lluvia, granizo, nieve y polvo
@@ -388,6 +517,15 @@ inline void aplicarAnisotropia(GLenum destino) {
 }
 // La saturacion de las opciones, aplicada a todo al final del frame.
 inline Render::PaseSaturacion g_paseSaturacion;
+// La hora del oleaje, UNA por cuadro (ver el pase del agua).
+inline float g_tiempoDeOla = 0.0f;
+inline Render::CieloBarato g_cieloBarato;
+// 0,5 mientras el cielo se dibuja reducido: los puntos (estrellas) se encogen
+// lo mismo, para que al estirarlo no salgan el doble de gordos.
+inline float g_escalaCielo = 1.0f;
+// Cada cuanto se recalculan las nubes (segundos): ocho veces por segundo.
+constexpr double NUBES_CADA_S_FABRICA = 0.125;
+double NUBES_CADA_S = NUBES_CADA_S_FABRICA;   // OPCIONES lo ajusta
 #include "BlockCompat.h"   // traduce IDs de mundos guardados con el orden viejo
 #include "BloqueCompuesto.h" // bloques con estado y varias partes en un voxel
 #include "WorldName.h"
@@ -467,6 +605,10 @@ void getBlockColor(BlockType type, float& r, float& g, float& b) {
                 // Verde grisaceo.
                 r = 0.40f; g = 0.55f; b = 0.47f;
                 return;
+            case Compuesto::FAM_MAGUEY_TOBAZICHE:
+                // Verde hondo, algo azulado.
+                r = 0.30f; g = 0.50f; b = 0.38f;
+                return;
             case Compuesto::FAM_AGAVE_AMERICANA:
                 // Verde azulado, con su velo gris.
                 r = 0.34f; g = 0.54f; b = 0.50f;
@@ -475,6 +617,22 @@ void getBlockColor(BlockType type, float& r, float& g, float& b) {
                 // Verde glauco: palido, tirando a gris azulado.
                 r = 0.44f; g = 0.60f; b = 0.50f;
                 return;
+            case Compuesto::FAM_CRISTAL_MINERAL:
+                switch (Mineral::especieDe(type)) {
+                    case Mineral::CARBON:    r = 0.10f; g = 0.10f; b = 0.11f; return;
+                    case Mineral::HEMATITA:  r = 0.42f; g = 0.22f; b = 0.20f; return;
+                    case Mineral::MAGNETITA: r = 0.16f; g = 0.16f; b = 0.19f; return;
+                    case Mineral::GOETHITA:  r = 0.38f; g = 0.25f; b = 0.12f; return;
+                    case Mineral::LIMONITA:  r = 0.74f; g = 0.54f; b = 0.18f; return;
+                    case Mineral::PIRITA:    r = 0.82f; g = 0.70f; b = 0.30f; return;
+                    case Mineral::COBRE:     r = 0.72f; g = 0.42f; b = 0.28f; return;
+                    case Mineral::SMITHSONITA: r = 0.40f; g = 0.72f; b = 0.66f; return;
+                    case Mineral::HIERRO:    r = 0.50f; g = 0.36f; b = 0.30f; return;
+                    case Mineral::VANADIO:   r = 0.36f; g = 0.30f; b = 0.38f; return;
+                    case Mineral::MANGANESO: r = 0.26f; g = 0.20f; b = 0.28f; return;
+                    case Mineral::COBALTO:   r = 0.26f; g = 0.30f; b = 0.72f; return;
+                    default:                 r = 0.60f; g = 0.61f; b = 0.64f; return;     // los grises de metal
+                }
             case Compuesto::FAM_PLANTA_FLOR:
                 // El color de sus petalos si ya abrio; si no, el de la mata.
                 if (!Compuesto::Flor::abierta(type)) { r = 0.30f; g = 0.55f; b = 0.25f; return; }
@@ -520,6 +678,27 @@ void getBlockColor(BlockType type, float& r, float& g, float& b) {
         // lleva el suyo porque de lo contrario caerian al gris del `default` y
         // un fallo de carga dejaria cuatro arboles identicos y sin color.
         // El patula: corteza rojiza papiracea, acicula larga verde claro.
+        case BLOCK_WOOD_PARKINSONIA:        r = 0.42f; g = 0.50f; b = 0.24f; break;
+        case BLOCK_WOOD_PARKINSONIA_DENTRO: r = 0.80f; g = 0.72f; b = 0.46f; break;
+        case BLOCK_LEAVES_PARKINSONIA:      r = 0.36f; g = 0.56f; b = 0.20f; break;
+        case BLOCK_PLANKS_PARKINSONIA:      r = 0.78f; g = 0.66f; b = 0.40f; break;
+        case BLOCK_WOOD_GUAYACAN:           r = 0.44f; g = 0.38f; b = 0.30f; break;
+        case BLOCK_WOOD_GUAYACAN_DENTRO:    r = 0.46f; g = 0.36f; b = 0.16f; break;
+        case BLOCK_LEAVES_GUAYACAN:         r = 0.18f; g = 0.42f; b = 0.18f; break;
+        case BLOCK_PLANKS_GUAYACAN:         r = 0.42f; g = 0.32f; b = 0.16f; break;
+        case BLOCK_BASALTO:                 r = 0.20f; g = 0.20f; b = 0.22f; break;
+        case BLOCK_PLANKS_MEZQUITE:        r = 0.62f; g = 0.30f; b = 0.14f; break;
+        case BLOCK_WOOD_DALBERGIA:         r = 0.42f; g = 0.26f; b = 0.20f; break;
+        case BLOCK_WOOD_DALBERGIA_DENTRO:  r = 0.74f; g = 0.30f; b = 0.28f; break;
+        case BLOCK_LEAVES_DALBERGIA:       r = 0.26f; g = 0.48f; b = 0.16f; break;
+        case BLOCK_PLANKS_DALBERGIA:       r = 0.62f; g = 0.20f; b = 0.16f; break;
+        case BLOCK_WOOD_CAMPECHE:          r = 0.40f; g = 0.28f; b = 0.24f; break;
+        case BLOCK_WOOD_CAMPECHE_DENTRO:   r = 0.26f; g = 0.30f; b = 0.56f; break;
+        case BLOCK_LEAVES_CAMPECHE:        r = 0.24f; g = 0.46f; b = 0.14f; break;
+        case BLOCK_PLANKS_CAMPECHE:        r = 0.36f; g = 0.14f; b = 0.26f; break;
+        case BLOCK_WOOD_MEZQUITE:        r = 0.36f; g = 0.24f; b = 0.17f; break;
+        case BLOCK_WOOD_MEZQUITE_DENTRO: r = 0.72f; g = 0.42f; b = 0.20f; break;
+        case BLOCK_LEAVES_MEZQUITE:      r = 0.24f; g = 0.42f; b = 0.18f; break;
         case BLOCK_WOOD_PATULA:        r = 0.45f; g = 0.24f; b = 0.15f; break;
         case BLOCK_WOOD_PATULA_DENTRO: r = 0.76f; g = 0.58f; b = 0.34f; break;
         case BLOCK_LEAVES_PATULA:      r = 0.22f; g = 0.46f; b = 0.26f; break;
@@ -650,7 +829,13 @@ bool isNopalSolido(BlockType type) {
 
 bool isRama(BlockType type);   // definida mas abajo
 
+static bool isCrossSpriteCalculo(BlockType type);
+// Con memoria: es pura y el mallador la llama por celda y vecino (ver MemoBloque).
 bool isCrossSprite(BlockType type) {
+    static MemoBloque::Tabla m;
+    return m((int)type, [type] { return isCrossSpriteCalculo(type); });
+}
+static bool isCrossSpriteCalculo(BlockType type) {
     type = plantaSeca(type);
     // Las ramas tienen su propia geometria en el mesher, pero comparten con
     // los sprites que NO llenan el voxel: no tapan las caras del vecino y se
@@ -658,6 +843,8 @@ bool isCrossSprite(BlockType type) {
     if (isRama(type) || esRaiz(type)) return true;
     // Una flor no llena su celda ni frena a nadie.
     if (Compuesto::Flor::esFlor(type)) return true;
+    // Un cristal de mineral tampoco: sobresale de la roca en una casilla de aire.
+    if (Mineral::esCristal(type)) return true;
     // Hierba corta, CLADODIO y FRUTO del nopal. Las bases y el tallo del
     // nopal son bloques completos, no sprites. BLOCK_ORANGE_FLOWER se retiró.
     // ⭐ LAS ACICULAS DEL OCOTE, LAS DOS ESPECIES.
@@ -764,6 +951,9 @@ bool esSueloParaNopal(BlockType type) {
         case BLOCK_WOOD_OCOTE_DENTRO:
         case BLOCK_LEAVES_OCOTE:
         case BLOCK_PLANKS_OCOTE:
+        case BLOCK_PLANKS_PATULA: case BLOCK_PLANKS_PINONERO: case BLOCK_PLANKS_ALTURAS:
+        case BLOCK_PLANKS_PSEUDOSTROBUS: case BLOCK_PLANKS_MEZQUITE: case BLOCK_PLANKS_DALBERGIA:
+        case BLOCK_PLANKS_CAMPECHE: case BLOCK_PLANKS_PARKINSONIA: case BLOCK_PLANKS_GUAYACAN:
         case BLOCK_BRICKS:
         case BLOCK_GLASS:
             return false;
@@ -820,6 +1010,11 @@ struct NopalForma {
 
     // Progreso de la caida: 0 = de pie, 1 = tumbada del todo, -1 = quieta.
     float cayendo;
+
+    // ⭐ CUBO TOTAL. PEDIDO: "cambia que los nopales de Castilla sean cubos
+    // totales con espinas realistas". Las piezas de la PLANTA (cladodios y
+    // pencas) llenan su casilla entera; ver nopalEsCuboTotal.
+    bool cuboTotal;
 
     // ========================================================================
     // VARIACION DE SILUETA: CADA PENCA CON SU PROPIA FORMA
@@ -951,6 +1146,11 @@ int g_barraDistancia = 8;
 // Las opciones del menu de pausa. Se guardan aparte de los mundos, en
 // %LOCALAPPDATA%\VoxelWorld\opciones.txt (la distancia no: va con cada mundo).
 Opciones::Valores g_opciones;
+// Atajos para leer una opcion donde se usa: un porcentaje como factor (100 %
+// = 1), un SI/NO como bool y un numero tal cual.
+inline float opF(int id) { return Opciones::f(g_opciones, id); }
+inline bool opSi(int id) { return Opciones::si(g_opciones, id); }
+inline int opN(int id) { return g_opciones[id]; }
 inline std::string rutaOpciones() {
     const char* base = getenv("LOCALAPPDATA");
     return (base && *base) ? std::string(base) + "\\VoxelWorld\\opciones.txt"
@@ -1051,6 +1251,60 @@ inline double horaDelMundo() {
 // fraccion de milimetro. No hay estructura que corromper porque son escalares,
 // no punteros ni contenedores.
 float g_hojaTiempo = 0.0f;                     // reloj de la oscilacion, en s
+bool  g_aguaAlFinal = false;   // el agua se dibuja tras items y cuerpo (World::pasadasAgua)
+// La mata de pasto que se aparta (TerrenoGL.h, uEmpuje): quien la empuja este
+// cuadro (x,y,z = pies, w = radio). Lo rellena main antes de world.render().
+float g_empujeMata[24 * 4] = {};   // hasta 24 (el terreno usa los 16 primeros: los mas cercanos)
+// La hitbox del cuerpo para la vegetacion: una esfera por hueso (x,y,z,radio),
+// del esqueleto que se dibujo el ultimo cuadro. Ver "LA HITBOX CON LA FORMA".
+float  g_cuerpoEsferas[12 * 4] = {};
+int    g_nCuerpoEsferas = 0;
+double g_cuerpoEsferasT = -1.0;
+int   g_nEmpujeMata = 0;
+// ⭐ LA FORMA DE CADA EMPUJE (el cesped denso): (medio ancho, medio alto, medio
+// largo, cos del giro; el signo del medio alto es el del seno) si es una CAJA;
+// x = 0 si no (esfera o cilindro).
+float g_formaMata[24 * 4] = {};
+float g_tiempoMata = 0.0f;
+int   g_cespedBloquesCuadro = 0;   // bloques de cesped denso dibujados este cuadro (para el registro)
+// El cesped denso funciona (shader enlazado y sin VW_SIN_CESPED): el mallador
+// deja entonces las briznas del anillo cercano a la GPU.
+std::atomic<bool> g_cespedActivo{false};
+// ⭐ Sube cuando cambia la textura de un bloque (el cesped horneado sustituye a
+// los PNG de pasto): las caches por hilo de getBlockTextureCache se vacian.
+std::atomic<unsigned> g_generacionTexturas{0};
+// ⭐ LA NIEBLA DE GL, PARA LOS SHADERS PROPIOS (cesped y musgo). Se lee el
+// estado de GL_FOG como hace el terreno (dibujarTerrenoConShader): asi el pasto
+// lleva la MISMA niebla que los bloques, y bajo el agua, su filtro azul.
+struct NieblaShader {
+    GLint color = -1, ini = -1, fin = -1, modo = -1, dens = -1;
+    void cargar(GLuint p) {
+        color = Render::pglGetUniformLocation(p, "uNieblaColor");
+        ini   = Render::pglGetUniformLocation(p, "uNieblaIni");
+        fin   = Render::pglGetUniformLocation(p, "uNieblaFin");
+        modo  = Render::pglGetUniformLocation(p, "uNieblaModo");
+        dens  = Render::pglGetUniformLocation(p, "uNieblaDensidad");
+    }
+    void poner() const {
+        GLfloat c[4] = { 0.5f, 0.7f, 1.0f, 1.0f };
+        GLfloat a = 0.0f, b = 1.0f, d = 0.0f;
+        GLint m = GL_LINEAR;
+        glGetFloatv(GL_FOG_COLOR, c); glGetFloatv(GL_FOG_START, &a);
+        glGetFloatv(GL_FOG_END, &b);  glGetFloatv(GL_FOG_DENSITY, &d);
+        glGetIntegerv(GL_FOG_MODE, &m);
+        int k = 3;
+        if (glIsEnabled(GL_FOG)) k = m == GL_LINEAR ? 0 : (m == GL_EXP ? 1 : (m == GL_EXP2 ? 2 : 3));
+        Render::pglUniform3f(color, c[0], c[1], c[2]);
+        Render::pglUniform1f(ini, a); Render::pglUniform1f(fin, b);
+        Render::pglUniform1f(dens, d); Render::pglUniform1i(modo, k);
+    }
+};
+
+// ⭐ La calidad adaptativa del cesped y el musgo (render/CalidadAdaptativa.h), y
+// una version que sube cada vez que algun chunk cambia su cesped: mientras no
+// cambie y la camara no se mueva, la lista de instancias de la GPU se reutiliza.
+CalidadAdaptativa::Control g_calidadCesped;
+std::atomic<unsigned> g_cespedVersion{0};
 float g_hojaJugadorX = 0.0f;                   // donde esta el jugador...
 float g_hojaJugadorY = 0.0f;
 float g_hojaJugadorZ = 0.0f;
@@ -1108,6 +1362,10 @@ struct ClimaFrame {
     float sombraNube = 1.0f;      // 0..1: cuanta nube hay encima (la luz)
 };
 ClimaFrame g_clima;
+// ⭐ Lo mojado por la lluvia (ver Charcos.h): de 0 a 1, y el paso con el que
+// se dibuja. El dibujo de los chunks lee el paso; lo actualiza el juego.
+float g_mojadoLluvia = 0.0f;
+int g_mojadoPaso = 0;
 
 // ============================================================================
 // EL CORAZON Y LA TEMPERATURA DEL JUGADOR (ver player/Corazon.h y
@@ -1560,7 +1818,8 @@ int  g_recargaAtrapadosAntes = 0;
 int  g_recargaFrames = 0;
 
 // Un minuto de juego.
-constexpr double PASTO_MUERE_SEG = 60.0;
+constexpr double PASTO_MUERE_SEG_FABRICA = 60.0;
+double PASTO_MUERE_SEG = PASTO_MUERE_SEG_FABRICA;   // OPCIONES lo ajusta
 
 // ============================================================================
 // LAS HOJAS SEPARADAS DEL ARBOL SE PUDREN
@@ -1610,8 +1869,10 @@ constexpr int HOJA_ALCANCE = 4;
 
 // Reparto del plazo, en segundos de juego. La copa tarda unos 4 segundos en
 // deshacerse del todo: se ve caer, sin que el jugador tenga que esperar.
-constexpr double HOJA_PUDRIR_MIN = 1.0;
-constexpr double HOJA_PUDRIR_MAX = 4.0;
+constexpr double HOJA_PUDRIR_MIN_FABRICA = 1.0;
+double HOJA_PUDRIR_MIN = HOJA_PUDRIR_MIN_FABRICA;   // OPCIONES lo ajusta
+constexpr double HOJA_PUDRIR_MAX_FABRICA = 4.0;
+double HOJA_PUDRIR_MAX = HOJA_PUDRIR_MAX_FABRICA;   // OPCIONES lo ajusta
 
 // Tope de hojas en cola. Un arbol grande ronda las 300; con 4096 caben varios
 // arboles talados a la vez y aun asi la lista no puede dispararse si alguien
@@ -1636,7 +1897,8 @@ inline bool ahogaAlPasto(BlockType encima) {
 }
 
 // Cuanto tarda el desbabado, en segundos.
-constexpr double TIRAS_DESBABAR_SEG = 10.0;
+constexpr double TIRAS_DESBABAR_SEG_FABRICA = 10.0;
+double TIRAS_DESBABAR_SEG = TIRAS_DESBABAR_SEG_FABRICA;   // OPCIONES lo ajusta
 
 // ============================================================================
 // LA PENCA LIMPIA SE SECA
@@ -1653,7 +1915,8 @@ struct PencaSecandose {
     double t0;
 };
 std::vector<PencaSecandose> g_pencasSecandose;
-constexpr double PENCA_SECAR_SEG = 20.0;
+constexpr double PENCA_SECAR_SEG_FABRICA = 20.0;
+double PENCA_SECAR_SEG = PENCA_SECAR_SEG_FABRICA;   // OPCIONES lo ajusta
 
 // ============================================================================
 // ⭐ LA PENCA PLANTADA CRECE HASTA SER UN NOPAL ADULTO
@@ -1672,6 +1935,64 @@ constexpr double PENCA_SECAR_SEG = 20.0;
 struct CeldaNopal { int x, y, z; BlockType b; };
 struct NopalCreciendo { int x, y, z; double t0; };
 std::vector<NopalCreciendo> g_nopalesCreciendo;
+
+// ============================================================================
+// ⭐ LOS HORNOS DEL MUNDO
+// ============================================================================
+// Lo que hay DENTRO de cada horno (ingredientes, combustible, productos y el
+// fuego) no cabe en el bloque: se lleva aqui, por posicion, y se guarda en
+// hornos.dat con el mundo. Las reglas estan en Horno.h. Un horno vacio y
+// apagado no ocupa entrada.
+//
+// g_hornosQuitados: World::setBlock apunta aqui cada horno que deja de serlo
+// (lo pican, se derrumba...) y actualizarHornos() tira al suelo lo que tenia.
+std::map<Vec3i, Horno::Estado> g_hornos;
+std::vector<Vec3i> g_hornosQuitados;
+std::mutex g_hornosQuitadosMutex;
+// Lo mismo para los cristales de mineral: cada casilla que pasa a ser aire se
+// apunta, y actualizarCristales() suelta los que estaban agarrados a ella
+// ("si [rompes la piedra] te da todos los cristales").
+std::vector<Vec3i> g_rocaQuitada;
+// Medidas de la pasada de minerales (para el banco de fotos).
+std::atomic<long long> g_minMicros{0}, g_minCristales{0}, g_minChunks{0};
+std::atomic<long long> g_minSinTextura{0}, g_minExcepciones{0}, g_minDibujados{0};
+std::atomic<int> g_minEspecieSinTextura{-1};
+// Los tramos de World::updateChunks, para saber cual pesa (banco de fotos):
+// 0 integrar y costuras, 1 escanear y encolar generacion, 2 descargar,
+// 3 lista de remallado y recoger, 4 subir a GPU, 5 encolar mallado.
+struct TramoStream {
+    double ms[6] = { 0, 0, 0, 0, 0, 0 };
+    double peor[6] = { 0, 0, 0, 0, 0, 0 };
+    long long n = 0;
+    std::chrono::high_resolution_clock::time_point t;
+    void empezar() { t = std::chrono::high_resolution_clock::now(); ++n; }
+    void corte(int k) {
+        const auto ahora = std::chrono::high_resolution_clock::now();
+        const double d = std::chrono::duration<double, std::milli>(ahora - t).count();
+        ms[k] += d;
+        if (d > peor[k]) peor[k] = d;
+        t = ahora;
+    }
+};
+TramoStream g_tramoStream;
+// Y lo que se dibuja DESPUES del mundo (no entra en render_ms): 1 hasta la fauna,
+// 2 fauna, 3 cuerpo e items, 4 juntos, lluvia y selector, 5 HUD.
+TramoStream g_tramoDibujo;
+long long g_malladosPorDistancia[5] = { 0, 0, 0, 0, 0 };
+long long g_encargosEvitados = 0;       // fotos del borde que ya no se hacen en balde
+long long g_malladosAplazados = 0;      // los que esperaron a un vecino en camino
+// Lo que cuesta dibujar la lluvia y la nieve (va fuera de los tramos medidos).
+long long g_usPrecipitacion = 0, g_nPrecipitacion = 0;
+struct HornoUI { bool abierto = false; Vec3i pos; };
+HornoUI g_hornoUI;
+// El catalogo del creativo (CatalogoCreativo.h): lo que hay, y por donde va el jugador.
+struct CatalogoUI {
+    Catalogo::Datos datos;
+    Catalogo::Indice indice;
+    bool indexado = false;
+    Catalogo::Estado e;
+};
+CatalogoUI g_catalogo;
 constexpr double NOPAL_CRECER_SEG = 3.0 * SEGUNDOS_POR_DIA;
 
 // ============================================================================
@@ -1686,7 +2007,8 @@ struct MagueyManando {
     double t0;          // cuando se corto (o cuando se recogio la ultima vez)
 };
 std::vector<MagueyManando> g_magueyesManando;
-constexpr double AGUAMIEL_SEG = 600.0;   // 10 minutos
+constexpr double AGUAMIEL_SEG_FABRICA = 600.0;
+double AGUAMIEL_SEG = AGUAMIEL_SEG_FABRICA;   // OPCIONES lo ajusta   // 10 minutos
 
 // ⭐ CADA CUANTO CRECE UNA BIZNAGA
 //
@@ -1968,6 +2290,19 @@ constexpr int NOPAL_FORMAS        = NOPAL_PATRONES * NOPAL_ORIENTACIONES;
 //   5   -> achatada   : algo mas gruesa en los tres ejes
 // Si hay vecinos, mandan ellos: la penca se alinea con la direccion en la que
 // la planta continua, que es lo que hace que las piezas encajen.
+// ⭐ QUE PIEZAS DEL NOPAL SON UN CUBO ENTERO.
+// PEDIDO: "cambia que los nopales de Castilla sean cubos totales con espinas
+// realistas". Las piezas de la planta viva: el cladodio (en todas sus
+// variantes) y la penca. No lo son la penca que el jugador deja en el suelo
+// (esa conserva su forma de hoja caida; lo decide calcularFormaNopalCon), ni
+// la mojada, ni las tunas.
+inline bool nopalEsCuboTotal(BlockType t) {
+    return esCladodio(t) || t == BLOCK_NOPAL_FRUTO;
+}
+
+// Cuanto ha crecido la tuna de esa casilla, de 0 (recien brotada) a 1 (hecha).
+float tunaCrecimiento(int fx, int fy, int fz);
+
 template <typename TGet>
 NopalForma calcularFormaNopalCon(TGet get, int wx, int wy, int wz,
                                  BlockType tipo = BLOCK_NOPAL_CLADODIO) {
@@ -2654,6 +2989,17 @@ NopalForma calcularFormaNopalCon(TGet get, int wx, int wy, int wz,
         f.anguloY = rumbo + desvio;
     }
 
+    // ⭐ CUBO TOTAL: la pieza de la planta llena su casilla. Va al final para
+    // que mande sobre todo lo anterior (losa, giro, inclinacion): la caja es
+    // la del voxel, y es la misma para dibujar, chocar y seleccionar.
+    if (nopalEsCuboTotal(tipo) && !pencaCaida) {
+        f.cuboTotal = true;
+        f.minX = f.minY = f.minZ = 0.0f;
+        f.maxX = f.maxY = f.maxZ = 1.0f;
+        f.inclina = 0.0f;
+        f.anguloY = 0.0f;
+    }
+
     return f;
 }
 
@@ -2766,12 +3112,20 @@ void tunasDelCladodio(int wx, int wy, int wz,
 // en false, porque una caja que se sale del voxel no se detecta desde la celda
 // vecina (el motor recorre el mundo celda a celda) y el jugador la
 // atravesaria justo por donde sobresale.
+// ⭐ `crecida` (0..1): LA TUNA CRECE. PEDIDO: "que las tunas crezcan mejor".
+// Antes el fruto media lo mismo desde que brotaba hasta que maduraba; solo
+// cambiaba de color. Ahora nace como un boton (la mitad de ancho y menos de la
+// mitad de largo) y engorda hasta su tamano, siempre pegado a la penca.
 template <typename TGet>
 void tunaCajaCon(TGet get,
                  float& minX, float& minY, float& minZ,
                  float& maxX, float& maxY, float& maxZ,
-                 bool empotrar = false) {
+                 bool empotrar = false, float crecida = 1.0f) {
     constexpr float EPS = 0.0005f;
+    if (crecida < 0.0f) crecida = 0.0f;
+    if (crecida > 1.0f) crecida = 1.0f;
+    const float TUNA_ALTO  = ::TUNA_ALTO  * (0.42f + 0.58f * crecida);
+    const float TUNA_ANCHO = ::TUNA_ANCHO * (0.50f + 0.50f * crecida);
     const float a0 = 0.5f - TUNA_ANCHO * 0.5f;
     const float a1 = 0.5f + TUNA_ANCHO * 0.5f;
 
@@ -2785,7 +3139,21 @@ void tunaCajaCon(TGet get,
     //   apoyo debajo  -> de pie, creciendo hacia arriba (lo normal)
     //   apoyo encima  -> colgando hacia abajo
     //   apoyo al lado -> saliendo en horizontal de esa pared
+    // ⭐ PRIMERO, EL NOPAL. La tuna nace de una penca, y es ESA la que decide
+    // hacia donde apunta. Antes se miraba "cualquier bloque", empezando por el
+    // de debajo: una tuna que salia del costado de una penca, con tierra o
+    // con otra cosa debajo, se dibujaba de pie sobre eso y separada de su
+    // penca -- un fruto suelto en el aire junto a la planta. Solo si no hay
+    // nopal en ninguna cara (una tuna que puso el jugador) se usa lo que haya.
+    auto esDeNopal = [&](int dx, int dy, int dz) {
+        const BlockType b = get(dx, dy, dz);
+        // (BLOCK_NOPAL_TALLO: la pieza de un nopal plantado que esta creciendo.)
+        return esCladodio(b) || esNopalDeCastilla(b) || b == BLOCK_NOPAL_TALLO;
+    };
+    const bool hayNopal = esDeNopal(0, -1, 0) || esDeNopal(0, 1, 0) || esDeNopal(-1, 0, 0) ||
+                          esDeNopal(1, 0, 0) || esDeNopal(0, 0, -1) || esDeNopal(0, 0, 1);
     auto sostiene = [&](int dx, int dy, int dz) {
+        if (hayNopal) return esDeNopal(dx, dy, dz);
         const BlockType b = get(dx, dy, dz);
         return b != BLOCK_AIR && b != BLOCK_WATER && b != BLOCK_LAVA &&
                !esTuna(b);
@@ -2858,6 +3226,7 @@ void tunaCajaCon(TGet get,
     (void)empotrar;   // ya no hace falta distinguir dibujar de seleccionar
 
     if      (sostenido(0, -1, 0)) minY = EPS;            // nace del suelo
+    else if (sostenido(-1, 0, 0) && sostiene(-1, 0, 0) && !sostiene(0, 1, 0)) minX = EPS;
     else if (sostenido(0,  1, 0)) maxY = 1.0f - EPS;     // cuelga del techo
     else if (sostenido(-1, 0, 0)) minX = EPS;            // sale al oeste
     else if (sostenido( 1, 0, 0)) maxX = 1.0f - EPS;     // sale al este
@@ -3035,7 +3404,8 @@ bool nopalHitboxCon(BlockType type, TGet get, int wx, int wy, int wz,
     // Se calcula igual aqui y en el mesher (esta funcion la usan los dos), de
     // forma que lo que se ve y lo que se toca coinciden siempre.
     if (esTuna(type)) {
-        tunaCajaCon(get, minX, minY, minZ, maxX, maxY, maxZ);
+        tunaCajaCon(get, minX, minY, minZ, maxX, maxY, maxZ,
+                    /*empotrar=*/false, tunaCrecimiento(wx, wy, wz));
         return true;
     }
 
@@ -3352,6 +3722,16 @@ bool nopalHitboxCon(BlockType type, TGet get, int wx, int wy, int wz,
             minX = 0.5f - c.radio;  maxX = 0.5f + c.radio;
             minY = 0.0f;            maxY = c.alto;
             minZ = 0.5f - c.radio;  maxZ = 0.5f + c.radio;
+            return true;
+        }
+
+        // ⭐ UN CRISTAL DE MINERAL: su caja, pegada a la cara de roca que lo
+        // sostiene y del tamano del cristal. Es lo que se apunta y se pica.
+        if (Mineral::esCristal(type)) {
+            const Mineral::Caja cm = Mineral::cajaDe(type);
+            minX = cm.x0; maxX = cm.x1;
+            minY = cm.y0; maxY = cm.y1;
+            minZ = cm.z0; maxZ = cm.z1;
             return true;
         }
 
@@ -3788,6 +4168,7 @@ bool raizEncadena(BlockType b) {
            b == BLOCK_CLAY_SAND || b == BLOCK_STONE;
 }
 
+inline bool seDejaComoCubo(BlockType t);   // definida mas abajo, junto a isPlaceableItem
 bool isBlockSolid(BlockType type) {
     // La HIERBA no tiene colision: es una brizna, el jugador la atraviesa.
     // Las ramas y el nopal SI frenan: son madera y carne de planta. Su caja
@@ -3811,6 +4192,8 @@ bool isBlockSolid(BlockType type) {
     // ⭐ LAS FLORES SE ATRAVIESAN, como la hierba alta. Van ANTES de la regla
     // de los compuestos por lo mismo que el agua: viven en su rango.
     if (Compuesto::Flor::esFlor(type)) return false;
+    // Los cristales de mineral, igual: se pican, no frenan.
+    if (Mineral::esCristal(type)) return false;
 
     // ⭐ EL MAGUEY COMPUESTO: SOLIDO, pero solo donde hay planta.
     //
@@ -3843,7 +4226,13 @@ bool sueloDeFlor(BlockType b) {
     return isBlockSolid(b) && !isCrossSprite(b);
 }
 
+static bool isBlockOpaqueCalculo(BlockType type);
+// Con memoria: pura, y la piden el mallador, la luz y la fisica (ver MemoBloque).
 bool isBlockOpaque(BlockType type) {
+    static MemoBloque::Tabla m;
+    return m((int)type, [type] { return isBlockOpaqueCalculo(type); });
+}
+static bool isBlockOpaqueCalculo(BlockType type) {
     // Un nivel parcial deja hueco por arriba, asi que no puede tapar la cara
     // del bloque de al lado: si lo hiciera, se verian agujeros.
     if (esNivelParcial(type)) return false;
@@ -4025,6 +4414,7 @@ float getBlockBreakTime(BlockType type) {
     // roca, asi que se corta rapido. Sin esto caeria al default y se
     // comportaria como un bloque cualquiera.
     if (Compuesto::Flor::esFlor(type)) return 0.0f;        // una flor se arranca al instante
+    if (Mineral::esCristal(type)) return Mineral::dureza(type);   // mas cuanto mas grande
     if (Compuesto::esCompuesto(type)) return 0.6f;
     // La tierra empapada cuesta lo mismo que la seca: mojarse no la endurece.
     if (estaMojado(type)) type = versionSeca(type);
@@ -4111,7 +4501,27 @@ float getBlockBreakTime(BlockType type) {
         case BLOCK_LEAVES_PATULA:
         case BLOCK_LEAVES_PINONERO:
         case BLOCK_LEAVES_ALTURAS:
+        case BLOCK_LEAVES_MEZQUITE:
+        case BLOCK_LEAVES_DALBERGIA:
+        case BLOCK_LEAVES_CAMPECHE:
+        case BLOCK_LEAVES_PARKINSONIA:
+        case BLOCK_LEAVES_GUAYACAN:
         case BLOCK_LEAVES_PSEUDOSTROBUS: return 0.2f;
+        // La parkinsonia es madera ligera; el guayacan, de las mas duras que hay.
+        case BLOCK_WOOD_PARKINSONIA:
+        case BLOCK_WOOD_PARKINSONIA_DENTRO: return 1.8f;
+        case BLOCK_WOOD_GUAYACAN:
+        case BLOCK_WOOD_GUAYACAN_DENTRO: return 3.2f;
+        // El basalto, mas duro que la piedra comun.
+        case BLOCK_BASALTO: return 2.2f;
+        // El mezquite es madera dura de verdad: algo mas que el pino. Y la
+        // dalbergia y el campeche, maderas densas de tierra caliente, igual.
+        case BLOCK_WOOD_DALBERGIA:
+        case BLOCK_WOOD_DALBERGIA_DENTRO:
+        case BLOCK_WOOD_CAMPECHE:
+        case BLOCK_WOOD_CAMPECHE_DENTRO:
+        case BLOCK_WOOD_MEZQUITE:
+        case BLOCK_WOOD_MEZQUITE_DENTRO: return 2.6f;
         case BLOCK_WOOD:      return 2.0f;   // Madera - medio (ver nota abajo)
         case BLOCK_WOOD_ENCINO:   return 2.0f;
         case BLOCK_WOOD_OYAMEL:   return 2.0f;
@@ -4150,6 +4560,12 @@ float getBlockBreakTime(BlockType type) {
         case BLOCK_PLANKS_ENCINO: return 2.0f;
         case BLOCK_PLANKS_OYAMEL:
         case BLOCK_PLANKS_OCOTE:  return 2.0f;
+        // Los tablones de las demas maderas no estaban: caian al `default` y
+        // se rompian como un bloque cualquiera.
+        case BLOCK_PLANKS_PATULA: case BLOCK_PLANKS_PINONERO: case BLOCK_PLANKS_ALTURAS:
+        case BLOCK_PLANKS_PSEUDOSTROBUS: case BLOCK_PLANKS_MEZQUITE: case BLOCK_PLANKS_DALBERGIA:
+        case BLOCK_PLANKS_CAMPECHE: case BLOCK_PLANKS_PARKINSONIA: case BLOCK_PLANKS_GUAYACAN:
+            return 2.0f;
         case BLOCK_LIMESTONE: return 1.6f;   // caliza - mas blanda que la piedra
         case BLOCK_CLAY_DIRT: return 0.65f;  // tierra arcillosa - como la arcilla
         case BLOCK_CLAY_SAND: return 0.55f;  // arena arcillosa - blanda
@@ -4162,6 +4578,9 @@ float getBlockBreakTime(BlockType type) {
         case BLOCK_HORNO:            return 2.0f;
         case BLOCK_MESA_REFINERIA:   return 2.0f;
         case BLOCK_HORNO_ENCENDIDO:  return 2.0f;
+        case BLOCK_HORNO_ESTE: case BLOCK_HORNO_SUR: case BLOCK_HORNO_OESTE:
+        case BLOCK_HORNO_ENCENDIDO_ESTE: case BLOCK_HORNO_ENCENDIDO_SUR: case BLOCK_HORNO_ENCENDIDO_OESTE:
+            return 2.0f;
         // La punta del maguey maduro: dura y fibrosa. El tiempo real lo
         // decide getBlockBreakTimeForMode segun la herramienta (13 minutos
         // sin el hacha de pedernal); esto es solo el valor base.
@@ -4252,6 +4671,7 @@ float getBlockBreakTimeForMode(BlockType type, int gameMode,
                                BlockType herramienta) {
     type = plantaSeca(type);
     if (Formas::esPieza(type)) type = Formas::materialBloque(type);   // como su material
+    if (Quimica::enRango(type)) type = BLOCK_STONE;                   // los bloques de la quimica, como la piedra
     // gameMode: 0 = Survival, 1 = Creative, 2 = Adventure
     const bool isSurvival = (gameMode != 1);
 
@@ -4302,6 +4722,10 @@ float getBlockBreakTimeForMode(BlockType type, int gameMode,
     // la parte y el martillo la desclava. Con cualquier otra cosa (la mano,
     // el pico, una lasca) cuesta 13 minutos, como toda herramienta mal usada:
     // no es irrompible, es inviable. Vale para las ocho maderas y sus niveles.
+    // ⭐ LOS CRISTALES DE MINERAL: CON PICO (de piedra, pedernal, cobre o
+    // hierro) cuestan su dureza; sin pico, Mineral::SIN_PICO veces mas.
+    if (Mineral::esCristal(type))
+        return esPico(herramienta) ? Mineral::dureza(type) : Mineral::dureza(type) * Mineral::SIN_PICO;
     if (esTablon(type)) {
         return (esHacha(herramienta) || esMartillo(herramienta))
                    ? TABLON_HERRAMIENTA_BREAK_TIME
@@ -4318,7 +4742,7 @@ float getBlockBreakTimeForMode(BlockType type, int gameMode,
     // mal usada: no es irrompible, es inviable, y el jugador entiende solo
     // que necesita el hacha buena.
     if (isSurvival && type == BLOCK_MAGUEY_PUNTA) {
-        if (herramienta == BLOCK_HACHA_PEDERNAL) return HACHA_ORGANICO_BREAK_TIME;
+        if (esHachaFina(herramienta)) return HACHA_ORGANICO_BREAK_TIME;
 
         // La lasca de piedra tambien la corta. Es la punta mas dura de la
         // planta, asi que cuesta mas que la hoja -- pero sigue siendo posible
@@ -4351,7 +4775,7 @@ float getBlockBreakTimeForMode(BlockType type, int gameMode,
 
         // De adulto en adelante la fibra ya es dura: hace falta un filo.
         // La de pedernal va fina; la de piedra tambien sirve, pero cuesta.
-        if (herramienta == BLOCK_HACHA_PEDERNAL) return HACHA_ORGANICO_BREAK_TIME;
+        if (esHachaFina(herramienta))            return HACHA_ORGANICO_BREAK_TIME;
         if (esHacha(herramienta))                return HACHA_ORGANICO_BREAK_TIME * 2.0f;
 
         // ⭐ UN PEDAZO DE PIEDRA TAMBIEN CORTA, AUNQUE CUESTE.
@@ -4389,7 +4813,7 @@ float getBlockBreakTimeForMode(BlockType type, int gameMode,
                                       : HERRAMIENTA_MAL_USADA_BREAK_TIME;
     }
     if (isSurvival && esPico(herramienta)) {
-        return esRocaParaPico(type) ? PICO_ROCA_BREAK_TIME
+        return (esRocaParaPico(type) || Mineral::esCristal(type)) ? PICO_ROCA_BREAK_TIME
                                     : HERRAMIENTA_MAL_USADA_BREAK_TIME;
     }
 
@@ -4883,11 +5307,8 @@ public:
             soundName = "footstep_stone";
         }
         // Madera
-        else if (blockType == BLOCK_WOOD || blockType == BLOCK_PLANKS ||
-                 blockType == BLOCK_WOOD_ENCINO || blockType == BLOCK_WOOD_OYAMEL ||
-                 blockType == BLOCK_PLANKS_ENCINO || blockType == BLOCK_PLANKS_OYAMEL ||
-                 blockType == BLOCK_WOOD_OCOTE || blockType == BLOCK_WOOD_OCOTE_DENTRO ||
-                 blockType == BLOCK_PLANKS_OCOTE) {
+        // (Cualquier tablon y cualquier tronco: antes solo cuatro especies.)
+        else if (esTablon(blockType) || esTroncoDeArbol(blockType)) {
             soundName = "footstep_wood";
         }
         // Arena
@@ -4974,6 +5395,7 @@ SoundManager* g_soundManager = nullptr;
 // Los datos biologicos salen de AI simulator/Mamiferos/, con cada numero
 // marcado MEDIDO / DERIVADO / INFERIDO / ESTIMADO.
 #include "fauna/PecariMundo.h"
+#include "fauna/Colibri.h"          // el colibri: la primera criatura que vuela (generador + IA)
 
 // ============================================================================
 // PerlinNoise (LEGACY)
@@ -6299,7 +6721,29 @@ FIN GENERADOR ANTIGUO */
 // Horas de juego en las que una tuna pasa de brote verde a fruto maduro. Las
 // maduraciones se reparten por ese rango, asi que la penca no cambia de golpe:
 // unos frutos maduran antes que otros, como en una planta real.
-constexpr float TUNA_HORAS_MADURAR = 3.0f;
+constexpr float TUNA_HORAS_MADURAR_FABRICA = 3.0f;
+float TUNA_HORAS_MADURAR = TUNA_HORAS_MADURAR_FABRICA;   // OPCIONES lo ajusta
+
+// ⭐ CUANTO HA CRECIDO UNA TUNA (0..1), EN CUATRO ESCALONES.
+// El mismo reparto que usa la madurez (TextureManager::getTexturaTuna): un
+// tercio nacen hechas, y las demas tienen cada una su fecha, repartidas a lo
+// largo de TUNA_HORAS_MADURAR. Aqui no se pregunta "¿ya?" sino "¿cuanto
+// lleva?": el fruto engorda mientras llega su fecha y, al llegar, cambia de
+// color. En escalones (y no continuo) porque el tamano solo se ve al remallar
+// el chunk: con cuatro pasos basta un remallado de vez en cuando.
+float tunaCrecimiento(int fx, int fy, int fz) {
+    unsigned hf = (unsigned)(fx * 374761393) ^ (unsigned)(fy * 668265263)
+                ^ (unsigned)(fz * 2246822519u);
+    hf ^= hf >> 15; hf *= 2654435761u; hf ^= hf >> 13;
+    constexpr float YA_MADURAS = 0.33f;
+    const float r = (float)(hf % 1000u) / 1000.0f;
+    if (r < YA_MADURAS) return 1.0f;
+    const float plazo = (r - YA_MADURAS) / (1.0f - YA_MADURAS) * TUNA_HORAS_MADURAR;
+    const float horas = (float)(g_tiempoJugadoSegundos / 3600.0);
+    if (plazo <= 1e-4f || horas >= plazo) return 1.0f;
+    const float f = horas / plazo;
+    return floorf(f * 4.0f) / 4.0f;
+}
 
 // ============================================================================
 // SISTEMA DE TEXTURAS - TextureManager
@@ -6373,10 +6817,13 @@ public:
     // aqui lo que se les pidio y vuelven. Luego se cargan poco a poco, unas
     // cuantas por cuadro, con el menu ya en pantalla (ver CargaDeArranque).
     std::vector<std::string>* colaDiferida = nullptr;
+    // La ruta en disco de una textura de bloque (para Predecod).
+    std::string rutaCompleta(const std::string& archivo) const { return resourcePath + archivo; }
     void cargarLoApuntado(const std::string& que) {
         if (que == "#agua") loadWaterAnimation();
         else if (que == "#carga") loadCargaAnimation();
         else if (que == "#horno") loadHornoAnimation();
+        else if (que == "#mata") cargarMataPasto();
         else if (que == "#grietas") loadDestroyStageTextures();
         else loadTexture(que);
     }
@@ -6519,7 +6966,7 @@ public:
     // Copia una textura recien creada a su capa. Solo entran las de 16x16:
     // las demas (UI, iconos grandes) no las dibuja nunca el mesher.
     void registrarCapa(GLuint handle, int w, int h, int channels,
-                       const unsigned char* data) {
+                       const unsigned char* data, int capaDestino = -1) {
         // ⭐ LOS RECHAZOS SE DICEN, NO SE CALLAN.
         //
         // Este `return` mudo es lo que escondio durante mucho tiempo que las
@@ -6541,7 +6988,7 @@ public:
         if (w <= 0 || h <= 0) { rechazo("tamano invalido"); return; }
         if (handle == 0 || handle >= MAX_HANDLE) { rechazo("handle fuera de rango"); return; }
         if (capaPorHandle[handle] >= 0) return;         // ya tiene
-        if (capasUsadas >= MAX_CAPAS) { rechazo("array lleno"); return; }
+        if (capaDestino < 0 && capasUsadas >= MAX_CAPAS) { rechazo("array lleno"); return; }
 
         // ====================================================================
         // ⭐ CUALQUIER TAMANO ENTRA: SE REESCALA A LA RESOLUCION DEL ARRAY
@@ -6607,11 +7054,16 @@ public:
 
         glBindTexture(GL_TEXTURE_2D_ARRAY, arrayTex);
         Render::pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, 0,
-                                 0, 0, capasUsadas,
+                                 0, 0, (capaDestino >= 0 ? capaDestino : capasUsadas),
                                  LADO_CAPA, LADO_CAPA, 1,
                                  GL_RGBA, GL_UNSIGNED_BYTE, escalada.data());
         glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
 
+        if (capaDestino >= 0) {   // hereda una capa ya contada: solo sus mipmaps
+            capaPorHandle[handle] = capaDestino;
+            rehacerMipmapsDelArray();
+            return;
+        }
         capaPorHandle[handle] = capasUsadas++;
 
         // ⭐ REHACER LOS MIPMAPS DEL ARRAY.
@@ -6623,7 +7075,29 @@ public:
         // porque solo ocurre al CARGAR una textura: son ~130 veces en toda la
         // partida, casi todas en el arranque. Hacerlo por capa suelta no es
         // posible con glGenerateMipmap, que trabaja sobre el objeto completo.
-        if (Render::pglGenerateMipmap) {
+        //
+        // ⭐ ...SALVO EN EL ARRANQUE, QUE SE HACE POR TANDAS.
+        //
+        // MEDIDO (arranque.log, HD 4000): cada textura de bloque tardaba de 80
+        // a 150 ms en cargarse, y casi todo era esto: rehacer los mipmaps del
+        // array ENTERO, que cuesta mas cuantas mas capas tiene. Con ~170
+        // texturas eran mas de doce segundos de menu a tirones (el arranque
+        // carga con el menu ya abierto). Mientras `mipmapsPorTandas` esta
+        // puesto, se rehacen cada MIPMAPS_CADA capas y una ultima vez al
+        // acabar (rehacerMipmapsDelArray): la imagen final es la misma.
+        if (mipmapsPorTandas && (capasUsadas % MIPMAPS_CADA) != 0) {
+            mipmapsPendientes = true;
+            return;
+        }
+        rehacerMipmapsDelArray();
+    }
+    // Rehace los mipmaps del array de texturas (ver la nota de arriba).
+    bool mipmapsPorTandas = false;
+    bool mipmapsPendientes = false;
+    static constexpr int MIPMAPS_CADA = 32;
+    void rehacerMipmapsDelArray() {
+        mipmapsPendientes = false;
+        if (Render::pglGenerateMipmap && arrayTex != 0) {
             glBindTexture(GL_TEXTURE_2D_ARRAY, arrayTex);
             Render::pglGenerateMipmap(GL_TEXTURE_2D_ARRAY);
             if (glGetError() == GL_NO_ERROR) {
@@ -6675,6 +7149,71 @@ public:
         textures.clear();
     }
 
+    // ⭐ HEREDAR LA CAPA DE OTRA TEXTURA. El array tiene 256 capas (la capa va en
+    // un byte del vertice) y esta lleno: el cesped horneado ocupa la capa del PNG
+    // al que sustituye. MEDIDO: "[ARRAY] textura 299 (128x128) fuera del array:
+    // array lleno", y una textura sin capa tira cada chunk con pasto al camino
+    // lento (de 3 rangos de dibujo a ~11).
+    void heredarCapa(GLuint nuevo, const std::string& viejo, int w, int h, const unsigned char* rgba) {
+        if (!arrayListo || nuevo == 0 || nuevo >= MAX_HANDLE || capaPorHandle[nuevo] >= 0) return;
+        const GLuint v = getTexture(viejo);
+        if (v == 0 || v >= MAX_HANDLE || capaPorHandle[v] < 0) return;
+        registrarCapa(nuevo, w, h, 4, rgba, capaPorHandle[v]);
+    }
+
+    // ⭐ UNA TEXTURA HECHA EN MEMORIA (RGBA, fila 0 = abajo, como OpenGL).
+    //
+    // Para las que se GENERAN en vez de leerse de un PNG (la mata de pasto,
+    // ver render/MataPasto.h). Queda registrada con `nombre` en el mismo mapa
+    // que las de archivo, asi que getTexture(nombre) la encuentra y el mesher
+    // la trata como cualquier otra: mipmaps, anisotropia, capa del array.
+    // Solo en el hilo principal (hace llamadas GL); fuera devuelve 0.
+    GLuint loadTexturePixels(const std::string& nombre, int w, int h,
+                             const unsigned char* rgba) {
+        {
+            std::shared_lock<std::shared_mutex> lock(texturasMutex);
+            auto it = textures.find(nombre);
+            if (it != textures.end() && it->second != 0) return it->second;
+        }
+        if (!puedeCargar() || !rgba || w <= 0 || h <= 0) return 0;
+        while (glGetError() != GL_NO_ERROR) {}
+        GLuint id = 0;
+        glGenTextures(1, &id);
+        if (id == 0) return 0;
+        glBindTexture(GL_TEXTURE_2D, id);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+        registrarCapa(id, w, h, 4, rgba);
+        bool conMipmaps = false;
+        if (Render::pglGenerateMipmap) {
+            Render::pglGenerateMipmap(GL_TEXTURE_2D);
+            conMipmaps = (glGetError() == GL_NO_ERROR);
+        }
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                        conMipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST);
+        if (conMipmaps) aplicarAnisotropia(GL_TEXTURE_2D);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* GL_CLAMP_TO_EDGE (GL 1.2; gl.h de Windows es 1.1) */);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /* GL_CLAMP_TO_EDGE (GL 1.2; gl.h de Windows es 1.1) */);
+        lastBoundTexture = id;
+        std::cout << "Textura generada: " << nombre << " (" << w << "x" << h << ")" << std::endl;
+        std::unique_lock<std::shared_mutex> lock(texturasMutex);
+        textures[nombre] = id;
+        return id;
+    }
+
+    // La textura GENERADA de la mata de pasto (render/MataPasto.h). Respeta la
+    // cola diferida como las demas: asi entra cuando el array de capas ya existe.
+    void cargarMataPasto() {
+        if (colaDiferida) { colaDiferida->push_back("#mata"); return; }
+        std::vector<unsigned char> px;
+        MataPasto::generar(px);
+        loadTexturePixels(MataPasto::NOMBRE_TEXTURA, MataPasto::ANCHO, MataPasto::ALTO, px.data());
+        // Y la de las briznas 3D: opaca (va en el programa macizo, sin recorte).
+        std::vector<unsigned char> hoja;
+        MataPasto::generarHoja(hoja);
+        loadTexturePixels(MataPasto::NOMBRE_HOJA, MataPasto::LADO_HOJA, MataPasto::LADO_HOJA, hoja.data());
+    }
+
     // Cargar textura desde archivo PNG
     GLuint loadTexture(const std::string& filename) {
         // Si ya está cargada, retornarla (lectura compartida: ver texturasMutex)
@@ -6701,7 +7240,7 @@ public:
 
         int width, height, channels;
         stbi_set_flip_vertically_on_load(true); // Voltear verticalmente para OpenGL (PNG origin = top-left, OpenGL origin = bottom-left)
-        unsigned char* data = stbi_load(fullPath.c_str(), &width, &height, &channels, STBI_rgb_alpha);
+        unsigned char* data = Predecod::cargar(fullPath.c_str(), &width, &height, &channels);
 
         // ====================================================================
         // ⭐⭐ `channels` ES DEL ARCHIVO; EL BUFFER SIEMPRE TIENE 4
@@ -7235,7 +7774,7 @@ public:
         currentHornoFrame = 0;
         hornoAnimTimer = 0.0;
 
-        hornoFrames = recortarTira("Horno encendido-sprite.png", 4);
+        hornoFrames = recortarTira("Horno encendido-sprite.png", 8);     // 8 cuadros del GIF de ChatGPT (tools/preparar_horno_fuego.py)
     }
 
     void updateHornoAnimation(double deltaTime) {
@@ -7524,17 +8063,18 @@ public:
         loadTexture("Bloque de Pasto UP.png"); // BLOCK_GRASS top
         // Variante florida del pasto: no es un bloque, solo otra textura para
         // la cara de arriba (ver getTexturaPastoFlores).
-        loadTexture("Bloque de Pasto Up v1.png");
+        // (La variante florida "Bloque de Pasto Up v1.png" ya no se carga: eliminada.)
         loadTexture("Bloque de pasto.png");    // BLOCK_GRASS side
         // Y el costado florido, que va con la de arriba: un bloque que
         // florece lo hace entero (ver getTexturaPastoFlores).
-        loadTexture("Bloque de Pasto v1.png");
+        // (Ni su costado, "Bloque de Pasto v1.png": dos capas del array libres.)
 
         // Texturas de hojas
         loadTexture("Hojas de Pino.png");      // BLOCK_LEAVES
 
         // Texturas de vegetación
-        loadTexture("Pasto corto.png");        // BLOCK_TALLGRASS
+        loadTexture("Pasto corto.png");        // BLOCK_TALLGRASS (retirado del mundo; queda el icono)
+        cargarMataPasto();                     // ⭐ la mata 3D del pasto (textura generada)
 
         // Texturas de agua y lava
         loadTexture("Agua.gif");               // BLOCK_WATER
@@ -7566,6 +8106,7 @@ public:
         // (la que forma el cuerpo del nopal), y
         // las pieles de la penca limpia, mojada y seca.
         loadTexture("Penca de Nopal de Castilla.png");
+        loadTexture("Espina de nopal.png");      // la piel de las espinas del cubo (color paja)
         loadTexture("Penca de nopal de castilla mojado sin espinas.png");
         loadTexture("Penca de nopal de castilla seco sin espinas.png");
         // La marca de union (la cicatriz por donde una penca nace de otra) hoy
@@ -7635,6 +8176,28 @@ public:
         loadTexture("Magnetita.png");
         loadTexture("Hematita.png");
         loadTexture("Siderita.png");
+        // Las de los cristales de mineral que faltaban (ver Minerales.h).
+        loadTexture("Limonita.png");
+        loadTexture("Cristal de carbon.png");
+        loadTexture("Mineral de Pirita 3D.png");
+        loadTexture("Cristal.png");
+        loadTexture("Quimica metal.png");
+        loadTexture("Quimica cristal.png");
+        loadTexture("Quimica terron.png");
+        loadTexture("Quimica roca.png");
+        for (int e = Mineral::COBRE; e < (int)Mineral::N_ESPECIES; ++e) loadTexture(Mineral::texturaDe((uint16_t)e));
+        // El mezquite.
+        loadTexture("Tronco de Mezquite.png");
+        loadTexture("Tronco de Mezquite por dentro.png");
+        loadTexture("Hojas de Mezquite.png");
+        loadTexture("Tablones de Madera de Mezquite.png");
+        loadTexture("Basalto.png");
+        for (const char* arbol : { "Dalbergia", "Campeche", "Parkinsonia", "Guayacan" }) {
+            loadTexture(std::string("Tronco de ") + arbol + ".png");
+            loadTexture(std::string("Tronco de ") + arbol + " por dentro.png");
+            loadTexture(std::string("Hojas de ") + arbol + ".png");
+            loadTexture(std::string("Tablones de Madera de ") + arbol + ".png");
+        }
 
         std::cout << "=== " << textures.size() << " texturas cargadas ===" << std::endl;
 
@@ -7645,16 +8208,14 @@ public:
         // El horno: la cara apagada y sus partes (lados y tapa)
         loadTexture("Horno de Barro.png");
         loadTexture("partes del horno.png");
-        // Las SIETE del horno de barro. Se precargan porque el horno se mira de
-        // cerca y una textura que llegue tarde deja la cara en blanco hasta el
-        // siguiente remallado (ver la nota de texSegura).
+        // Las CUATRO del horno de barro (frente, arriba, abajo y lados). Se
+        // precargan porque el horno se mira de cerca y una textura que llegue
+        // tarde deja la cara en blanco hasta el siguiente remallado (ver la
+        // nota de texSegura).
         loadTexture("Horno de Barro.png");
         loadTexture("Horno de Barro por arriba.png");
         loadTexture("Horno de Barro por abajo.png");
         loadTexture("Horno de Barro por lados.png");
-        loadTexture("Horno de barro en pasto.png");
-        loadTexture("Horno de Barro por abajo con pasto.png");
-        loadTexture("Horno de Barro por lados en pasto.png");
 
         // Cargar el fuego del horno (tira de 4 cuadros)
         loadHornoAnimation();
@@ -8202,6 +8763,11 @@ public:
     // La decision de SI florece es la misma para las dos caras (mismo hash,
     // misma posicion), asi que un bloque florido lo es por completo.
     GLuint getTexturaPastoFlores(int wx, int wy, int wz, int cara = 0) {
+        // ⭐ ELIMINADO (2026-12-06, PEDIDO: "elimina esta textura" -- Bloque de Pasto
+        // Up v1 / Bloque de Pasto v1, el pasto florido). Ninguna cara de pasto usa
+        // ya los PNG: lo que se ve es el cesped 3D. Se devuelve 0 = "sin variante".
+        (void)wx; (void)wy; (void)wz; (void)cara;
+        if (true) return 0;
         unsigned h = (unsigned)(wx * 374761393) ^ (unsigned)(wy * 668265263)
                    ^ (unsigned)(wz * 2246822519u);
         h ^= h >> 15; h *= 2654435761u; h ^= h >> 13;
@@ -8321,10 +8887,14 @@ public:
     // texturas solo crece), asi que no hay nada que invalidar.
     GLuint getBlockTextureCache(BlockType type, int face) {
         if (type == BLOCK_WATER || Compuesto::Agua::esAgua(type) ||
-            type == BLOCK_HORNO_ENCENDIDO) {
+            esHornoEncendido(type)) {
             return getBlockTexture(type, face);
         }
         static thread_local std::unordered_map<uint64_t, GLuint> cache;
+        static thread_local unsigned generacion = 0;
+        if (generacion != g_generacionTexturas.load(std::memory_order_relaxed)) {
+            cache.clear(); generacion = g_generacionTexturas.load(std::memory_order_relaxed);
+        }
         const uint64_t clave = ((uint64_t)type << 3) | (uint64_t)(face & 7);
         auto it = cache.find(clave);
         if (it != cache.end()) return it->second;
@@ -8368,6 +8938,9 @@ public:
         if (Compuesto::Agua::esAgua(type)) {
             type = BLOCK_WATER;
         }
+        // ⭐ LOS BLOQUES DE LA QUIMICA: una de cuatro texturas grises, que el
+        // mesher tine con el color del compuesto (ver Quimica::colorDe).
+        if (Quimica::enRango(type)) return getTexture(Quimica::texturaDeBloque(type));
 
         // ⭐ LA TIERRA MOJADA usa la textura de la tierra SECA.
         //
@@ -8439,11 +9012,19 @@ public:
         // El fourcroydes y el americana: igual, la hoja de su tabla.
         if (Compuesto::esCompuesto(type) &&
             (Compuesto::familiaDe(type) == Compuesto::FAM_AGAVE_FOURCROYDES ||
-             Compuesto::familiaDe(type) == Compuesto::FAM_AGAVE_AMERICANA))
+             Compuesto::familiaDe(type) == Compuesto::FAM_AGAVE_AMERICANA ||
+             Compuesto::familiaDe(type) == Compuesto::FAM_MAGUEY_TOBAZICHE))
             return getBlockTexture(Compuesto::AgaveRigido::formaDe(Compuesto::familiaDe(type)).penca, face);
         // Las flores: la imagen de la planta entera, la misma del item.
         if (Compuesto::Flor::esFlor(type))
             return getBlockTexture(itemDeFlor((int)Compuesto::Flor::especieDe(type)), face);
+        // Un cristal de mineral: la roca de su especie. (Un modelo traido de
+        // Magnific lleva el color en cada cara y usa la textura clara comun.)
+        if (Mineral::esCristal(type)) {
+            const int esp = (int)Mineral::especieDe(type);
+            if (CristalModelo::DE_MAGNIFIC[Mineral::modeloDe((uint16_t)esp)]) return getTexture("Cristal.png");
+            return getTexture(Mineral::texturaDe((uint16_t)esp));
+        }
         if (Compuesto::esCompuesto(type) &&
             Compuesto::familiaDe(type) == Compuesto::FAM_AGAVE_ALBOMARGINATA)
             return getTexture("Agave albomarginata penca.png");
@@ -8560,6 +9141,7 @@ public:
             case BLOCK_MAGUEY_SISAL_PENCA:      return getTexture("maguey sisal.png");
             case BLOCK_AGAVE_FOURCROYDES_PENCA: return getTexture("Agave fourcroydes.png");
             case BLOCK_AGAVE_AMERICANA_PENCA:   return getTexture("Agave Americana.png");
+            case BLOCK_MAGUEY_TOBAZICHE_PENCA:  return getTexture("Agave Tobaziche.png");
             case BLOCK_FLOR_CEMPASUCHIL:        return getTexture("../Items/Cempasuchil.png");
             case BLOCK_FLOR_NOCHEBUENA:         return getTexture("../Items/Nochebuena.png");
             case BLOCK_FLOR_COSMOS:             return getTexture("../Items/Cosmos.png");
@@ -8605,22 +9187,35 @@ public:
                 if (face == 1) return getTexture("mesa de refineria de abajo.png");
                 return getTexture("mesa de refineria de lado.png");
 
+            // ⭐ LA BOCA VA EN LA CARA HACIA LA QUE MIRA ESTE HORNO (caraDeLaBoca):
+            // la que daba al jugador cuando lo coloco. PEDIDO: "que se vea la
+            // textura [de la boca] en la cara que siempre mira al jugador al
+            // colocar, como en minecraft".
             case BLOCK_HORNO:
+            case BLOCK_HORNO_ESTE: case BLOCK_HORNO_SUR: case BLOCK_HORNO_OESTE:
                 if (face == 0) return getTexture("Horno de Barro por arriba.png");
                 if (face == 1) return getTexture("Horno de Barro por abajo.png");
-                if (face == 2) return getTexture("Horno de Barro.png");
+                if (face == caraDeLaBoca(type)) return getTexture("Horno de Barro.png");
                 return getTexture("Horno de Barro por lados.png");
 
+            case BLOCK_HORNO_ENCENDIDO_ESTE: case BLOCK_HORNO_ENCENDIDO_SUR: case BLOCK_HORNO_ENCENDIDO_OESTE:
             case BLOCK_HORNO_ENCENDIDO:
                 // Mismo reparto, salvo la BOCA: ahi va el cuadro de la
                 // animacion del fuego que toque ahora. Es lo que hace que se
                 // vea arder, y por eso no se cachea.
                 if (face == 0) return getTexture("Horno de Barro por arriba.png");
                 if (face == 1) return getTexture("Horno de Barro por abajo.png");
-                if (face == 2) return getCurrentHornoFrame();
+                if (face == caraDeLaBoca(type)) return getCurrentHornoFrame();
                 return getTexture("Horno de Barro por lados.png");
 
             case BLOCK_GRASS:
+            // ⭐ CON EL CESPED 3D, sus caras son la FOTO de las fibras (Cesped::
+            // hornearArriba \/ hornearCostado), no los PNG de pasto. PEDIDO: "que
+            // la textura de [...] ya no se vean y se remplazen por el pasto 3D".
+            if (face != 1 && g_cespedActivo.load()) {
+                const GLuint t = getTexture(face == 0 ? Cesped::NOMBRE_ARRIBA : Cesped::NOMBRE_COSTADO);
+                if (t) return t;
+            }
                 if (face == 0) return getTexture("Bloque de Pasto UP.png"); // Top
                 else if (face == 1) return getTexture("Bloque de Tierra.png");         // Bottom
                 else return getTexture("Bloque de pasto.png");               // Sides
@@ -8633,6 +9228,11 @@ public:
 
             case BLOCK_SAND:
                 return getTexture("Arena.png");
+
+            // Los palos caidos (SueltoEnSuelo.h): corteza de pino en todas sus
+            // caras; los cantos se reparten la imagen en trozos de 3x3.
+            case BLOCK_PALOS_SUELO:
+                return getTexture("Tronco de Pino corteza.png");
 
             case BLOCK_WOOD:
                 // Tronco: anillos en top/bottom, corteza en sides
@@ -8761,6 +9361,57 @@ public:
             //
             // El bloque …_DENTRO devuelve el corte por las SEIS caras: es la
             // madera ya labrada, el tocon que queda al talar.
+
+            // --- PARKINSONIA (palo verde), GUAYACAN y BASALTO ---
+            case BLOCK_WOOD_PARKINSONIA:
+                return getTexture(face == 0 || face == 1 ? "Tronco de Parkinsonia por dentro.png" : "Tronco de Parkinsonia.png");
+            case BLOCK_WOOD_PARKINSONIA_DENTRO:
+                return getTexture("Tronco de Parkinsonia por dentro.png");
+            case BLOCK_LEAVES_PARKINSONIA:
+                return getTexture("Hojas de Parkinsonia.png");
+            case BLOCK_PLANKS_PARKINSONIA:
+                return getTexture("Tablones de Madera de Parkinsonia.png");
+            case BLOCK_WOOD_GUAYACAN:
+                return getTexture(face == 0 || face == 1 ? "Tronco de Guayacan por dentro.png" : "Tronco de Guayacan.png");
+            case BLOCK_WOOD_GUAYACAN_DENTRO:
+                return getTexture("Tronco de Guayacan por dentro.png");
+            case BLOCK_LEAVES_GUAYACAN:
+                return getTexture("Hojas de Guayacan.png");
+            case BLOCK_PLANKS_GUAYACAN:
+                return getTexture("Tablones de Madera de Guayacan.png");
+            case BLOCK_BASALTO:
+                return getTexture("Basalto.png");
+
+            // --- DALBERGIA (granadillo) y CAMPECHE (palo de tinte) ---
+            case BLOCK_WOOD_DALBERGIA:
+                return getTexture(face == 0 || face == 1 ? "Tronco de Dalbergia por dentro.png" : "Tronco de Dalbergia.png");
+            case BLOCK_WOOD_DALBERGIA_DENTRO:
+                return getTexture("Tronco de Dalbergia por dentro.png");
+            case BLOCK_LEAVES_DALBERGIA:
+                return getTexture("Hojas de Dalbergia.png");
+            case BLOCK_PLANKS_DALBERGIA:
+                return getTexture("Tablones de Madera de Dalbergia.png");
+            case BLOCK_WOOD_CAMPECHE:
+                return getTexture(face == 0 || face == 1 ? "Tronco de Campeche por dentro.png" : "Tronco de Campeche.png");
+            case BLOCK_WOOD_CAMPECHE_DENTRO:
+                return getTexture("Tronco de Campeche por dentro.png");
+            case BLOCK_LEAVES_CAMPECHE:
+                return getTexture("Hojas de Campeche.png");
+            case BLOCK_PLANKS_CAMPECHE:
+                return getTexture("Tablones de Madera de Campeche.png");
+            case BLOCK_PLANKS_MEZQUITE:
+                return getTexture("Tablones de Madera de Mezquite.png");
+
+            // --- MEZQUITE (Prosopis) ---
+            case BLOCK_WOOD_MEZQUITE:
+                if (face == 0 || face == 1)
+                    return getTexture("Tronco de Mezquite por dentro.png");
+                else
+                    return getTexture("Tronco de Mezquite.png");
+            case BLOCK_WOOD_MEZQUITE_DENTRO:
+                return getTexture("Tronco de Mezquite por dentro.png");
+            case BLOCK_LEAVES_MEZQUITE:
+                return getTexture("Hojas de Mezquite.png");
 
             // --- PINO PATULA (Pinus patula) ---
             case BLOCK_WOOD_PATULA:
@@ -9131,6 +9782,13 @@ public:
             case BLOCK_SAND_MOJADA:
                 return getTexture("Arena.png");
             case BLOCK_GRASS_MOJADA:
+            // ⭐ CON EL CESPED 3D, sus caras son la FOTO de las fibras (Cesped::
+            // hornearArriba \/ hornearCostado), no los PNG de pasto. PEDIDO: "que
+            // la textura de [...] ya no se vean y se remplazen por el pasto 3D".
+            if (face != 1 && g_cespedActivo.load()) {
+                const GLuint t = getTexture(face == 0 ? Cesped::NOMBRE_ARRIBA : Cesped::NOMBRE_COSTADO);
+                if (t) return t;
+            }
                 if (face == 0) return getTexture("Bloque de Pasto UP.png");
                 if (face == 1) return getTexture("Bloque de Tierra.png");
                 return getTexture("Bloque de pasto.png");
@@ -9201,14 +9859,15 @@ public:
                 return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/polvo de tierra.png"));
 
             case BLOCK_STICK:
-            case BLOCK_HOE:
                 return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/palo.png"));
+            case BLOCK_HOE:
+                return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/Hoz.png"));
 
             case BLOCK_COAL_ITEM:
                 return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/carbon.png"));
 
             case BLOCK_RAW_ZINC:
-                return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/zinc crudo.png"));
+                return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/Mineral de Zink.png"));
 
             case BLOCK_RAW_COPPER:
                 return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/cobre crudo.png"));
@@ -9258,7 +9917,7 @@ public:
                 return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/carbon.png"));
 
             case BLOCK_RAW_ZINC:
-                return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/zinc crudo.png"));
+                return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/Mineral de Zink.png"));
 
             case BLOCK_RAW_COPPER:
                 return loadTextureFromPath(gamePath("resourcepacks/Textures/Items/cobre crudo.png"));
@@ -9297,7 +9956,7 @@ private:
 
         int width, height, channels;
         stbi_set_flip_vertically_on_load(true);
-        unsigned char* data = stbi_load(fullPath.c_str(), &width, &height, &channels, STBI_rgb_alpha);
+        unsigned char* data = Predecod::cargar(fullPath.c_str(), &width, &height, &channels);
 
         if (!data) {
             std::cerr << "ERROR: No se pudo cargar textura: " << fullPath << std::endl;
@@ -9528,6 +10187,9 @@ TextureManager* g_textureManager = nullptr;
 // El programa de terreno (array de texturas + shader). Invalido = el motor
 // dibuja por el camino de siempre. Ver render/TerrenoGL.h.
 Render::ProgramaTerreno g_progTerreno;
+// Los dos programas reales (TerrenoGL.h, crearPrograma): g_progTerreno es una
+// COPIA del que este en uso. Macizo = sin discard (conserva el early-Z).
+Render::ProgramaTerreno g_progMacizo, g_progConRecorte;
 
 // ============================================================================
 // SISTEMA DE TEXTURAS DE ITEMS (UI)
@@ -9812,6 +10474,10 @@ struct Chunk {
     }
 
     bool needsRebuild;
+    // VHFE: el agua de este chunk cambio de volumen y todavia no se ha pedido
+    // el remallado (se pide espaciado: ver World::updateWaterFlow).
+    bool aguaSucia = false;
+    double aguaRemalladaEn = 0.0;
     bool isGenerated;
     bool needsLightUpdate;
     std::atomic<bool> isUpdatingMesh;  // ⭐ Flag para prevenir renderizado durante actualización
@@ -10003,6 +10669,27 @@ struct Chunk {
     // mundo normal son casi todos. Sin esto, andar por el desierto remallaria
     // nueve chunks por paso para no cambiar ni un vertice.
     bool tieneAciculas;
+    // ⭐ LA HIERBA 3D (MataPasto.h): con que anillo de detalle se hizo la malla
+    // (-1 = sin mallar) y si tiene alguna mata. World::actualizarDetalleMata
+    // rehace el chunk cuando el jugador lo cambia de anillo.
+    std::atomic<int> nivelMata{-1};
+    bool tieneMata = false;
+    // ⭐ EL CESPED DENSO (render/CespedDenso.h): los bloques de pasto del
+    // anillo cercano, 8 floats cada uno (x, y de la cara de arriba, z, lados al aire, y el
+    // color con la luz ya puesta). Lo escribe el mallador (otro hilo) y lo lee
+    // el render: por eso el candado.
+    std::mutex cespedMutex;
+    std::vector<float> cesped;
+    // ⭐ EL MUSGO Y LAS ENREDADERAS (render/MusgoGPU.h): una instancia de 12 floats
+    // por cara cubierta. Mismo candado que el cesped.
+    std::vector<float> musgo;
+    // ⭐ 2026-12-06, PEDIDO: "que se actualice a la misma velocidad de un bloque en un
+    // chunk". El mallador deja aqui lo nuevo y subirMallaAGPU lo pasa a `cesped` y
+    // `musgo` en el MISMO instante en que cambia la malla: el pasto aparece, se va o
+    // cambia con su bloque, sin un cuadro de adelanto ni de retraso.
+    std::vector<float> cespedNuevo, musgoNuevo;
+    bool cespedPendiente = false;
+    double cespedNace = -1.0;   // cuando aparecio su cesped (crece desde el suelo, sin golpe)
 
     Chunk(Vec3i pos) : position(pos),
                        needsRebuild(true), isGenerated(false), needsLightUpdate(false),
@@ -10060,6 +10747,15 @@ struct Chunk {
         subchunks[subchunkIndex].setBlock(x, localY, z, type);
 
         needsRebuild = true;  // Rebuild porque cambió
+    }
+
+    // VHFE: agua que cambia de volumen. Se escribe SIN pedir el remallado: un
+    // liquido que corre cambia en cada paso y remallar el chunk cada vez era
+    // lo mas caro. Quien llama apunta el chunk y el mundo lo remalla espaciado.
+    void ponerAguaSinRemallar(int x, int y, int z, BlockType type) {
+        if (x < 0 || x >= CHUNK_SIZE || y < 0 || y >= CHUNK_HEIGHT || z < 0 || z >= CHUNK_SIZE) return;
+        subchunks[y / SUBCHUNK_HEIGHT].setBlock(x, y % SUBCHUNK_HEIGHT, z, type);
+        aguaSucia = true;
     }
 
     // ⭐ VOLCADO CRUDO PARA GUARDAR/CARGAR
@@ -10136,7 +10832,7 @@ struct Chunk {
 
         return b == BLOCK_AIR || b == BLOCK_WATER ||
                b == BLOCK_TALLGRASS || b == BLOCK_ORANGE_FLOWER ||
-               Compuesto::Flor::esFlor(b) ||
+               Compuesto::Flor::esFlor(b) || Mineral::esCristal(b) ||
                // El tallo de ixtle NO: es macizo y corta el sol como
                // cualquier bloque de suelo.
                esIxtleHoja(b) || b == BLOCK_IXTLE_PUNTA ||
@@ -10998,6 +11694,10 @@ struct ItemEntity {
     // cae, se posa y se amontona con los demas, y se recoge con F. Su
     // `position.y` es su BASE (lo que toca el suelo), no su centro.
     bool tirado = false;
+    // Solo el barro dejado (ver BarroAlSol.h): cuanto lo han aplastado (0..1)
+    // y los segundos que lleva secandose al sol.
+    float aplastado = 0.0f;
+    float secado = 0.0f;
     float giro = 0.0f;       // grados, para que no queden todos iguales
 
     ItemEntity(Vec3 pos, BlockType type, int vida = 0)
@@ -11086,7 +11786,7 @@ struct Particle {
 
     void update(float deltaTime) {
         life -= deltaTime;
-        velocity.y -= 9.8f * deltaTime; // Gravedad
+        velocity.y -= 9.8f * opF(Opciones::PART_GRAVEDAD) * deltaTime; // Gravedad
         position = position + velocity * deltaTime;
     }
 
@@ -11104,8 +11804,8 @@ public:
         float r, g, b;
         getBlockColor(blockType, r, g, b);
 
-        // Generar 2-4 partículas pequeñas
-        int count = 2 + (rand() % 3);
+        // Generar 2-4 partículas pequeñas (por PARTICULAS > AL PICAR)
+        int count = (int)std::lround((2 + (rand() % 3)) * opF(Opciones::PART_MINAR));
         for (int i = 0; i < count; i++) {
             Vec3 pos = blockPos + Vec3(
                 0.3f + (rand() % 100) / 250.0f,
@@ -11121,8 +11821,21 @@ public:
 
             // Variación de color
             float colorVar = 0.8f + (rand() % 40) / 100.0f;
-            particles.push_back(Particle(pos, vel, r * colorVar, g * colorVar, b * colorVar, 0.3f + (rand() % 20) / 100.0f));
+            echar(pos, vel, r, g, b, colorVar, 0.3f + (rand() % 20) / 100.0f);
         }
+    }
+
+    // Una particula con las opciones de PARTICULAS: el impulso, la variedad
+    // de color, la duracion y el maximo a la vez.
+    void echar(Vec3 pos, Vec3 vel, float r, float g, float b, float colorVar, float vida) {
+        const size_t maximo = Opciones::maxParticulas(g_opciones);
+        if (maximo && particles.size() >= maximo) return;
+        colorVar = 1.0f + (colorVar - 1.0f) * opF(Opciones::PART_COLOR);
+        if (colorVar < 0.0f) colorVar = 0.0f;
+        const float imp = opF(Opciones::PART_IMPULSO);
+        particles.push_back(Particle(pos, Vec3(vel.x * imp, vel.y * imp, vel.z * imp),
+                                     (std::min)(1.0f, r * colorVar), (std::min)(1.0f, g * colorVar),
+                                     (std::min)(1.0f, b * colorVar), vida * opF(Opciones::PART_VIDA)));
     }
 
     // Partículas finales cuando se rompe el bloque (explosión)
@@ -11130,8 +11843,8 @@ public:
         float r, g, b;
         getBlockColor(blockType, r, g, b);
 
-        // Generar 30-45 partículas (explosión final)
-        int count = 30 + (rand() % 16);
+        // Generar 30-45 partículas (explosión final; por PARTICULAS > AL ROMPER)
+        int count = (int)std::lround((30 + (rand() % 16)) * opF(Opciones::PART_ROMPER));
         for (int i = 0; i < count; i++) {
             Vec3 pos = blockPos + Vec3(
                 0.3f + (rand() % 100) / 250.0f,
@@ -11147,7 +11860,7 @@ public:
 
             // Variación de color
             float colorVar = 0.8f + (rand() % 40) / 100.0f;
-            particles.push_back(Particle(pos, vel, r * colorVar, g * colorVar, b * colorVar, 0.25f + (rand() % 25) / 100.0f));
+            echar(pos, vel, r, g, b, colorVar, 0.25f + (rand() % 25) / 100.0f);
         }
     }
 
@@ -11167,7 +11880,10 @@ public:
     void render() {
         if (particles.empty()) return;
 
-        glPointSize(4.0f);
+        glPointSize(4.0f * opF(Opciones::PART_TAMANO));
+        // RENDER > PARTICULAS REDONDAS: puntos suavizados en vez de cuadrados.
+        const bool redondas = opSi(Opciones::PARTICULAS_SUAVES);
+        if (redondas) glEnable(GL_POINT_SMOOTH);
         glBegin(GL_POINTS);
 
         for (const auto& p : particles) {
@@ -11177,6 +11893,8 @@ public:
         }
 
         glEnd();
+        if (redondas) glDisable(GL_POINT_SMOOTH);
+        glPointSize(1.0f);
     }
 };
 
@@ -11402,12 +12120,19 @@ public:
         // cualquier tablon, los dos del mismo tipo. Las herramientas no se
         // consumen: se gastan un uso, como en las demas recetas.
         {
-            const BlockType HACHAS[] = { BLOCK_HACHA_PIEDRA, BLOCK_HACHA_PEDERNAL };
-            const BlockType PICOS[] = { BLOCK_PICO_PIEDRA, BLOCK_PICO_PEDERNAL };
-            const BlockType MARTILLOS[] = { BLOCK_MARTILLO_PIEDRA, BLOCK_MARTILLO_PEDERNAL };
+            const BlockType HACHAS[] = { BLOCK_HACHA_PIEDRA, BLOCK_HACHA_PEDERNAL, BLOCK_HACHA_COBRE };
+            const BlockType PICOS[] = { BLOCK_PICO_PIEDRA, BLOCK_PICO_PEDERNAL, BLOCK_PICO_COBRE, BLOCK_PICO_HIERRO };
+            const BlockType MARTILLOS[] = { BLOCK_MARTILLO_PIEDRA, BLOCK_MARTILLO_PEDERNAL, BLOCK_MARTILLO_COBRE };
+            // ⭐ PEDIDO: "que las maderas y arboles nuevos den lo mismo que
+            // [los] demas [...] sea posible ponerlo en la mesa de refineria".
+            // Faltaban seis: el pino de las alturas y las cinco maderas nuevas
+            // (mezquite, dalbergia, campeche, parkinsonia y guayacan). Con sus
+            // tablones no se podia fabricar la mesa.
             const BlockType TABLONES[] = { BLOCK_PLANKS, BLOCK_PLANKS_ENCINO, BLOCK_PLANKS_OYAMEL,
                                            BLOCK_PLANKS_OCOTE, BLOCK_PLANKS_PATULA,
-                                           BLOCK_PLANKS_PINONERO, BLOCK_PLANKS_PSEUDOSTROBUS };
+                                           BLOCK_PLANKS_PINONERO, BLOCK_PLANKS_ALTURAS, BLOCK_PLANKS_PSEUDOSTROBUS,
+                                           BLOCK_PLANKS_MEZQUITE, BLOCK_PLANKS_DALBERGIA, BLOCK_PLANKS_CAMPECHE,
+                                           BLOCK_PLANKS_PARKINSONIA, BLOCK_PLANKS_GUAYACAN };
             for (BlockType h : HACHAS) for (BlockType k : PICOS)
                 for (BlockType m : MARTILLOS) for (BlockType t : TABLONES) {
                     CraftingRecipe recipe(BLOCK_MESA_REFINERIA, 1, false);
@@ -11422,6 +12147,26 @@ public:
                     recipe.pattern[8] = BLOCK_PEDAZO_PIEDRA;
                     recipes.push_back(recipe);
                 }
+            // ⭐ EL HORNO DE BARRO. PEDIDO: "que este sea el crafteo del horno
+            // [siete ladrillos alrededor, una piedra en el centro y un tablon
+            // abajo en medio] y que se pueda con todos los tipos de tablones".
+            //
+            //     L  L  L      L = ladrillo de barro (el barro secado al sol)
+            //     L  S  L      S = pedazo de piedra
+            //     L  T  L      T = tablones, de la madera que sea
+            const BlockType TABLONES_HORNO[] = { BLOCK_PLANKS, BLOCK_PLANKS_ENCINO, BLOCK_PLANKS_OYAMEL,
+                                                 BLOCK_PLANKS_OCOTE, BLOCK_PLANKS_PATULA, BLOCK_PLANKS_PINONERO,
+                                                 BLOCK_PLANKS_ALTURAS, BLOCK_PLANKS_PSEUDOSTROBUS,
+                                                 BLOCK_PLANKS_MEZQUITE, BLOCK_PLANKS_DALBERGIA,
+                                                 BLOCK_PLANKS_CAMPECHE, BLOCK_PLANKS_PARKINSONIA,
+                                                 BLOCK_PLANKS_GUAYACAN };
+            for (BlockType t : TABLONES_HORNO) {
+                CraftingRecipe recipe(BLOCK_HORNO, 1, false);
+                for (int i = 0; i < 9; ++i) recipe.pattern[i] = BLOCK_LADRILLO_BARRO;
+                recipe.pattern[4] = BLOCK_PEDAZO_PIEDRA;
+                recipe.pattern[7] = t;
+                recipes.push_back(recipe);
+            }
         }
 
         // ⭐ PICO DE PEDERNAL: el mismo montaje, mejores puntas.
@@ -11559,7 +12304,7 @@ public:
         // segunda, el martillo MEJOR no serviria para el trabajo del peor,
         // que es justo al reves de lo que uno espera.
         for (BlockType martillo : { BLOCK_MARTILLO_PIEDRA,
-                                    BLOCK_MARTILLO_PEDERNAL }) {
+                                    BLOCK_MARTILLO_PEDERNAL, BLOCK_MARTILLO_COBRE }) {
             CraftingRecipe recipe(BLOCK_PEDAZO_PIEDRA, 5, true);
             recipe.pattern[0] = martillo;
             recipe.pattern[1] = BLOCK_COBBLESTONE;
@@ -11723,6 +12468,13 @@ public:
                   BLOCK_PLANKS_ALTURAS },
                 { BLOCK_WOOD_PSEUDOSTROBUS, BLOCK_WOOD_PSEUDOSTROBUS_DENTRO,
                   BLOCK_PLANKS_PSEUDOSTROBUS },
+                // El mezquite, la dalbergia y el campeche: cada uno sus tablones.
+                { BLOCK_WOOD_MEZQUITE,  BLOCK_WOOD_MEZQUITE_DENTRO,  BLOCK_PLANKS_MEZQUITE },
+                { BLOCK_WOOD_DALBERGIA, BLOCK_WOOD_DALBERGIA_DENTRO, BLOCK_PLANKS_DALBERGIA },
+                { BLOCK_WOOD_CAMPECHE,  BLOCK_WOOD_CAMPECHE_DENTRO,  BLOCK_PLANKS_CAMPECHE },
+                // Y la parkinsonia y el guayacan.
+                { BLOCK_WOOD_PARKINSONIA, BLOCK_WOOD_PARKINSONIA_DENTRO, BLOCK_PLANKS_PARKINSONIA },
+                { BLOCK_WOOD_GUAYACAN,    BLOCK_WOOD_GUAYACAN_DENTRO,    BLOCK_PLANKS_GUAYACAN },
             };
             for (const ParMadera& m : MADERAS) {
                 for (BlockType t : { m.tronco, m.dentro }) {
@@ -11730,18 +12482,14 @@ public:
                     recipe.pattern[0] = t;
                     recipes.push_back(recipe);
                 }
-                // Y sus tablones dan palos y hoz, igual que los demas: sin
-                // esto la madera nueva no serviria para fabricar nada.
+                // Y sus tablones dan palos, igual que los demas: sin esto la
+                // madera nueva no serviria para fabricar nada.
+                // (PEDIDO: "elimina el Hoz". La hoz ya no se fabrica con
+                // ninguna madera; ver RECETAS SIN HOZ mas abajo.)
                 {
                     CraftingRecipe recipe(BLOCK_STICK, 8, false);
                     recipe.pattern[1] = m.tablon;
                     recipe.pattern[4] = m.tablon;
-                    recipes.push_back(recipe);
-                }
-                {
-                    CraftingRecipe recipe(BLOCK_HOE, 1, false);
-                    recipe.pattern[0] = m.tablon;
-                    recipe.pattern[3] = m.tablon;
                     recipes.push_back(recipe);
                 }
             }
@@ -11754,6 +12502,75 @@ public:
         {
             CraftingRecipe recipe(BLOCK_NOPAL_TIRAS, 4, true);
             recipe.pattern[0] = BLOCK_NOPAL_MOJADO;
+            recipes.push_back(recipe);
+        }
+
+        // ====================================================================
+        // ⭐ LAS HERRAMIENTAS DE COBRE
+        // ====================================================================
+        // PEDIDO: "actualice y anadi mas cosas, agregalas" (hacha, pico y
+        // martillo de cobre). La misma forma que las de pedernal, con un
+        // LINGOTE DE COBRE (del horno) donde iba el pedernal afilado:
+        //
+        //   HACHA       .  H  C        PICO     C  H  C       MARTILLO   .  C  .
+        //               .  M  .                 .  M  .                  .  H  .
+        //               .  .  .                 .  M  .                  .  M  .
+        //
+        //   C = lingote de cobre, H = hilo de ixtle, M = palo.
+        // Cortan y pican un 30 % mas deprisa y aguantan mucho mas (650 y 900
+        // bloques, 420 golpes de taller).
+        {
+            CraftingRecipe recipe(BLOCK_HACHA_COBRE, 1, false);
+            recipe.pattern[1] = BLOCK_HILO_IXTLE;
+            recipe.pattern[2] = BLOCK_LINGOTE_COBRE;
+            recipe.pattern[4] = BLOCK_STICK;
+            recipes.push_back(recipe);
+        }
+        {
+            CraftingRecipe recipe(BLOCK_PICO_COBRE, 1, false);
+            recipe.pattern[0] = BLOCK_LINGOTE_COBRE;
+            recipe.pattern[1] = BLOCK_HILO_IXTLE;
+            recipe.pattern[2] = BLOCK_LINGOTE_COBRE;
+            recipe.pattern[4] = BLOCK_STICK;
+            recipe.pattern[7] = BLOCK_STICK;
+            recipes.push_back(recipe);
+        }
+        {
+            CraftingRecipe recipe(BLOCK_MARTILLO_COBRE, 1, false);
+            recipe.pattern[1] = BLOCK_LINGOTE_COBRE;
+            recipe.pattern[4] = BLOCK_HILO_IXTLE;
+            recipe.pattern[7] = BLOCK_STICK;
+            recipes.push_back(recipe);
+        }
+        // ⭐ EL PICO DE HIERRO: la misma forma, con dos lingotes de hierro.
+        {
+            CraftingRecipe recipe(BLOCK_PICO_HIERRO, 1, false);
+            recipe.pattern[0] = BLOCK_LINGOTE_HIERRO;
+            recipe.pattern[1] = BLOCK_HILO_IXTLE;
+            recipe.pattern[2] = BLOCK_LINGOTE_HIERRO;
+            recipe.pattern[4] = BLOCK_STICK;
+            recipe.pattern[7] = BLOCK_STICK;
+            recipes.push_back(recipe);
+        }
+        // El martillo de cobre afila el pedernal y la obsidiana, como los otros.
+        {
+            CraftingRecipe recipe(BLOCK_PEDERNAL_AFILADO, 1, true);
+            recipe.pattern[0] = BLOCK_MARTILLO_COBRE;
+            recipe.pattern[1] = BLOCK_PEDAZO_PEDERNAL;
+            recipes.push_back(recipe);
+        }
+        {
+            CraftingRecipe recipe(BLOCK_OBSIDIANA_AFILADA, 1, true);
+            recipe.pattern[0] = BLOCK_MARTILLO_COBRE;
+            recipe.pattern[1] = BLOCK_PEDAZO_OBSIDIANA;
+            recipes.push_back(recipe);
+        }
+
+        // ⭐ EL BLOQUE DE ARCILLA SE DESHACE EN CUATRO PEDAZOS, que se pueden
+        // dejar en el suelo (PEDIDO: "que sea colocable el barro y arcilla").
+        {
+            CraftingRecipe recipe(BLOCK_PEDAZO_ARCILLA, 4, true);
+            recipe.pattern[0] = BLOCK_CLAY;
             recipes.push_back(recipe);
         }
 
@@ -11772,13 +12589,12 @@ public:
             recipes.push_back(recipe);
         }
 
-        // 2 Planks (vertical izquierda) = 1 Hoz ⭐ NUEVA HERRAMIENTA
-        {
-            CraftingRecipe recipe(BLOCK_HOE, 1, false);
-            recipe.pattern[0] = BLOCK_PLANKS;
-            recipe.pattern[3] = BLOCK_PLANKS;
-            recipes.push_back(recipe);
-        }
+        // ⭐ RECETAS SIN HOZ. PEDIDO: "elimina el Hoz". Aqui estaba su receta
+        // (dos tablones en vertical a la izquierda), y otra igual por cada
+        // madera. Se quitaron todas: la hoz ya no se puede fabricar, no esta
+        // en el catalogo creativo y las que hubiera en un inventario guardado
+        // se retiran al entrar al mundo (retirarHoces). El ID del bloque se
+        // conserva en el enum solo para no mover los demas.
 
         // ========================================================================
         // LA RAIZ DA PALOS
@@ -11812,22 +12628,14 @@ public:
         }
 
         // Los tablones de encino y oyamel sirven igual que los de pino para
-        // palos y hoz. Las recetas comparan el bloque exacto, asi que cada
-        // especie necesita su propia entrada.
+        // palos. Las recetas comparan el bloque exacto, asi que cada especie
+        // necesita su propia entrada.
         for (BlockType tablon : { BLOCK_PLANKS_ENCINO, BLOCK_PLANKS_OYAMEL,
                                   BLOCK_PLANKS_OCOTE }) {
-            {
-                CraftingRecipe recipe(BLOCK_STICK, 8, false);
-                recipe.pattern[1] = tablon;
-                recipe.pattern[4] = tablon;
-                recipes.push_back(recipe);
-            }
-            {
-                CraftingRecipe recipe(BLOCK_HOE, 1, false);
-                recipe.pattern[0] = tablon;
-                recipe.pattern[3] = tablon;
-                recipes.push_back(recipe);
-            }
+            CraftingRecipe recipe(BLOCK_STICK, 8, false);
+            recipe.pattern[1] = tablon;
+            recipe.pattern[4] = tablon;
+            recipes.push_back(recipe);
         }
 
         // ========================================================================
@@ -11852,7 +12660,9 @@ public:
         {
             for (int k = 0; k < NUM_JUEGOS_DE_TAZON; ++k) {
                 const BlockType t = juegoDeTazon(k).agua;      // el de cualquier madera
-                CraftingRecipe recipe(BLOCK_PEDAZO_BARRO, 1, true);
+                // PEDIDO: "cuando lo combinas con polvo de tierra, te da 2 de
+                // barro y se queda en el crafteo el tazon vacio".
+                CraftingRecipe recipe(BLOCK_PEDAZO_BARRO, 2, true);
                 recipe.pattern[0] = t;
                 recipe.pattern[1] = BLOCK_DIRT_POWDER;
                 recipes.push_back(recipe);
@@ -12022,7 +12832,10 @@ static std::atomic<long long> g_diagWorkerDentro{0};    // ahora mismo dentro de
 // permite que el vigilante actue solo, sin que nadie lea el log.
 static constexpr int MAX_WORKERS_MALLA = 8;   // tope duro de hilos de mallado
 
-struct BalizaWorker {
+// ⭐ alignas(64): UNA LINEA DE CACHE POR WORKER. Eran ~56 bytes seguidos en un
+// array, asi que dos workers compartian linea y cada uno la escribia por celda:
+// la linea rebotaba de nucleo a nucleo en cada escritura (false sharing).
+struct alignas(64) BalizaWorker {
     std::atomic<int>       fase{0};       // 0=fuera 1=bucle 2=greedy 3=empaquetando
     std::atomic<long long> ticks{0};      // una por columna x del chunk
     std::atomic<long long> celdas{0};     // celdas procesadas
@@ -12066,6 +12879,8 @@ static size_t g_bytesSubidosEsteFrame = 0;
 
 static long long g_usRenderCull = 0, g_usRenderOrden = 0,
                  g_usRenderPase1 = 0, g_usRenderPase2 = 0;
+long long g_usRenderPasto = 0;   // MEDIDO: el cesped y el musgo, dentro de "opaco"
+long long g_usPastoLista = 0, g_nPastoRehecho = 0;   // MEDIDO: armar la lista de bloques con pasto
 static long long g_nRenderFrames = 0;
 
 static std::atomic<long long> g_usMallaCeldas{0};
@@ -13175,9 +13990,9 @@ public:
     // Apunta o borra el chunk de la lista según lo que se acabe de colocar.
     // Lo llama setBlock, que es por donde pasan todos los cambios de bloque.
     void anotarHorno(const Vec3i& chunkPos, BlockType puesto, BlockType habia) {
-        if (puesto == BLOCK_HORNO_ENCENDIDO) {
+        if (esHornoEncendido(puesto)) {
             chunksConHorno.insert(chunkPos);
-        } else if (habia == BLOCK_HORNO_ENCENDIDO) {
+        } else if (esHornoEncendido(habia)) {
             // Se quitó uno: puede que el chunk ya no tenga ninguno, pero
             // comprobarlo exigiría recorrerlo entero. Se deja en la lista y
             // ya se depura sola en el siguiente tick (ver marcarChunksConHorno),
@@ -13206,7 +14021,7 @@ public:
             for (int x = 0; x < CHUNK_SIZE && !tiene; ++x)
                 for (int z = 0; z < CHUNK_SIZE && !tiene; ++z)
                     for (int y = 0; y < CHUNK_HEIGHT; ++y)
-                        if (c->getBlock(x, y, z) == BLOCK_HORNO_ENCENDIDO) {
+                        if (esHornoEncendido(c->getBlock(x, y, z))) {
                             tiene = true; break;
                         }
 
@@ -13311,6 +14126,624 @@ public:
     //
     // Y la brisa se refresca a un ritmo suelto (INTERVALO_BRISA) para que el
     // follaje no se quede congelado del todo estando parado.
+    // ⭐ EL DETALLE DE LA HIERBA 3D SIGUE AL JUGADOR (MataPasto.h, nivelPorDistancia).
+    // Cada chunk se mallo con un anillo de detalle; cuando el jugador se acerca
+    // o se aleja lo bastante, se pide rehacerlo. Con histeresis (4 bloques para
+    // subir, 8 para bajar) para que pasear por un borde no lo rehaga en bucle.
+    // Solo se mira cada 2 bloques andados: parado cuesta cero.
+    float mataUltimaX = 1e9f, mataUltimaZ = 1e9f;
+    // ⭐ LO QUE VE LA CAMARA: los 6 planos del frustum, sacados de las matrices
+    // fijas de GL (proyeccion x vista). Un bloque cuya esfera cae entera fuera
+    // de alguno no se manda a la GPU. (Antes solo se quitaba lo de DETRAS:
+    // los lados de la pantalla se dibujaban igual. MEDIDO en el resumen.)
+    struct VistaGL {
+        float p[6][4];
+        void tomar() {
+            float pr[16], mv[16], m[16];
+            glGetFloatv(GL_PROJECTION_MATRIX, pr);
+            glGetFloatv(GL_MODELVIEW_MATRIX, mv);
+            for (int c = 0; c < 4; ++c)
+                for (int r = 0; r < 4; ++r) {
+                    float s = 0.0f;
+                    for (int k = 0; k < 4; ++k) s += pr[k * 4 + r] * mv[c * 4 + k];
+                    m[c * 4 + r] = s;
+                }
+            auto fila = [&](int r, float* o) { o[0] = m[r]; o[1] = m[4 + r]; o[2] = m[8 + r]; o[3] = m[12 + r]; };
+            float f0[4], f1[4], f2[4], f3[4];
+            fila(0, f0); fila(1, f1); fila(2, f2); fila(3, f3);
+            for (int i = 0; i < 4; ++i) {
+                p[0][i] = f3[i] + f0[i]; p[1][i] = f3[i] - f0[i];
+                p[2][i] = f3[i] + f1[i]; p[3][i] = f3[i] - f1[i];
+                p[4][i] = f3[i] + f2[i]; p[5][i] = f3[i] - f2[i];
+            }
+            for (int k = 0; k < 6; ++k) {
+                const float l = std::sqrt(p[k][0] * p[k][0] + p[k][1] * p[k][1] + p[k][2] * p[k][2]);
+                if (l > 1e-6f) for (int i = 0; i < 4; ++i) p[k][i] /= l;
+            }
+        }
+        bool ve(float x, float y, float z, float r) const {
+            for (int k = 0; k < 6; ++k)
+                if (p[k][0] * x + p[k][1] * y + p[k][2] * z + p[k][3] < -r) return false;
+            return true;
+        }
+    };
+
+    // ⭐ CADA ANILLO, SOLO LOS EMPUJES QUE LE LLEGAN. Todos los vertices de todas
+    // las fibras recorrian los 24 empujes; un anillo a 20 m no puede tocar el
+    // pie del jugador. Se copian a `out` los que alcanzan la banda [lo, hi] (en
+    // metros desde los ojos, en planta) y se devuelve cuantos.
+    static int empujesDeBanda(float lo, float hi, float px, float pz, float* out, float* forma = nullptr) {
+        int n = 0;
+        const int total = (std::min)(g_nEmpujeMata, 24);
+        for (int i = 0; i < total; ++i) {
+            const float* e = &g_empujeMata[i * 4];
+            const float r = std::fabs(e[3]) + 1.0f;     // + lo que mide la fibra mas larga
+            const float dx = e[0] - px, dz = e[2] - pz;
+            const float d = std::sqrt(dx * dx + dz * dz);
+            if (d + r < lo || d - r > hi) continue;
+            for (int k = 0; k < 4; ++k) out[n * 4 + k] = e[k];
+            if (forma) for (int k = 0; k < 4; ++k) forma[n * 4 + k] = g_formaMata[i * 4 + k];
+            ++n;
+        }
+        return n;
+    }
+
+    // ⭐⭐ EL CESPED DENSO (render/CespedDenso.h): 100 000 fibras arriba y 1000 en
+    // cada pared al aire, nacidas de los pixeles verdes de la textura del pasto,
+    // en todo el pasto hasta 40 m. Un VBO con el parche, subido una vez, y otro
+    // con las INSTANCIAS de este cuadro (8 floats por bloque); dos llamadas por
+    // anillo de distancia (arriba y paredes). Sin instancing en el driver, una
+    // llamada por bloque (los mas cercanos) con la instancia como atributo
+    // constante. Va tras el pase opaco del terreno, con su profundidad escrita.
+    // VW_SIN_CESPED=1 lo apaga (A/B de rendimiento en la misma build).
+    void dibujarCespedDenso() {
+        static const bool apagado = getenv("VW_SIN_CESPED") != nullptr;
+        if (apagado || g_opciones[Opciones::DETALLE] == 0) return;
+        if (!Render::pglUseProgram || !glGenBuffers) return;
+
+        typedef void (APIENTRY *PFN_DrawInst)(GLenum, GLint, GLsizei, GLsizei);
+        typedef void (APIENTRY *PFN_Divisor)(GLuint, GLuint);
+        typedef void (APIENTRY *PFN_Attrib4f)(GLuint, GLfloat, GLfloat, GLfloat, GLfloat);
+        struct Estado { bool listo = false, roto = false; GLuint prog = 0, vbo = 0, vboInst = 0;
+                        GLint uTiempo = -1, uAncho = -1, uNum = -1, uEmp = -1;
+                        GLint uForma = -1;
+                        GLint uCara = -1;
+                        NieblaShader niebla;
+                        PFN_DrawInst dibujar = nullptr; PFN_Divisor divisor = nullptr;
+                        PFN_Attrib4f attrib4f = nullptr; };
+        static Estado e;
+        if (e.roto) return;
+        enum { A_POS = 0, A_DATOS = 1, A_LADO = 2, A_COLOR = 3, A_INST0 = 4, A_INST1 = 5 };
+        if (!e.listo) {
+            e.roto = true;   // si algo falla abajo, no se reintenta cada cuadro
+            auto get = [](const char* n) { return (void*)wglGetProcAddress(n); };
+            e.dibujar  = (PFN_DrawInst)get("glDrawArraysInstanced");
+            if (!e.dibujar) e.dibujar = (PFN_DrawInst)get("glDrawArraysInstancedARB");
+            e.divisor  = (PFN_Divisor)get("glVertexAttribDivisor");
+            if (!e.divisor) e.divisor = (PFN_Divisor)get("glVertexAttribDivisorARB");
+            e.attrib4f = (PFN_Attrib4f)get("glVertexAttrib4f");
+            if (!e.attrib4f) return;
+            const GLuint vs = Render::compilar(GL_VERTEX_SHADER, Cesped::VERTEX_SHADER, "cesped (vertices)");
+            const GLuint fs = vs ? Render::compilar(GL_FRAGMENT_SHADER, Cesped::FRAGMENT_SHADER, "cesped (fragmentos)") : 0;
+            if (!vs || !fs) return;
+            e.prog = Render::pglCreateProgram();
+            Render::pglAttachShader(e.prog, vs);
+            Render::pglAttachShader(e.prog, fs);
+            Render::pglBindAttribLocation(e.prog, A_POS,   "aPos");
+            Render::pglBindAttribLocation(e.prog, A_DATOS, "aDatos");
+            Render::pglBindAttribLocation(e.prog, A_LADO,  "aLado");
+            Render::pglBindAttribLocation(e.prog, A_COLOR, "aColor");
+            Render::pglBindAttribLocation(e.prog, A_INST0, "aInst0");
+            Render::pglBindAttribLocation(e.prog, A_INST1, "aInst1");
+            Render::pglLinkProgram(e.prog);
+            Render::pglDeleteShader(vs);
+            Render::pglDeleteShader(fs);
+            GLint ok = 0;
+            Render::pglGetProgramiv(e.prog, GL_LINK_STATUS, &ok);
+            if (!ok) { std::cout << "[CESPED] No enlaza el programa" << std::endl; return; }
+            e.niebla.cargar(e.prog);
+            e.uTiempo = Render::pglGetUniformLocation(e.prog, "uTiempo");
+            e.uAncho  = Render::pglGetUniformLocation(e.prog, "uAncho");
+            e.uNum    = Render::pglGetUniformLocation(e.prog, "uNumEmpuje");
+            e.uEmp    = Render::pglGetUniformLocation(e.prog, "uEmpuje");
+            e.uForma  = Render::pglGetUniformLocation(e.prog, "uForma");
+            e.uCara   = Render::pglGetUniformLocation(e.prog, "uCara");
+
+            // Las texturas de las que nacen las fibras, al derecho (fila 0 =
+            // arriba): el volteo de OpenGL se apaga solo para este hilo y se
+            // devuelve como estaba.
+            stbi_set_flip_vertically_on_load_thread(0);
+            Cesped::Imagen arriba, costado;
+            int c = 0;
+            unsigned char* pxArriba = stbi_load(gamePath("resourcepacks/Textures/Blocks/Bloque de Pasto UP.png").c_str(),
+                                                &arriba.w, &arriba.h, &c, STBI_rgb_alpha);
+            unsigned char* pxCostado = stbi_load(gamePath("resourcepacks/Textures/Blocks/Bloque de pasto.png").c_str(),
+                                                 &costado.w, &costado.h, &c, STBI_rgb_alpha);
+            stbi_set_flip_vertically_on_load_thread(1);
+            arriba.pixels = pxArriba;
+            costado.pixels = pxCostado;
+            const auto t0 = std::chrono::steady_clock::now();
+            const std::vector<Cesped::Vtx> parche = Cesped::construirParche(arriba, costado);
+            const double msParche = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+            const float verdeArriba = Cesped::fraccionVerde(arriba), verdeCostado = Cesped::fraccionVerde(costado);
+            // ⭐ EL SUELO, HORNEADO DESDE LAS FIBRAS (Cesped::hornearArriba): las
+            // caras del bloque de pasto dejan de mostrar los PNG y muestran la
+            // foto del cesped 3D sobre la tierra. Se lee la tierra al derecho.
+            Cesped::Imagen tierra;
+            stbi_set_flip_vertically_on_load_thread(0);
+            unsigned char* pxTierra = stbi_load(gamePath("resourcepacks/Textures/Blocks/Bloque de Tierra.png").c_str(),
+                                                &tierra.w, &tierra.h, &c, STBI_rgb_alpha);
+            stbi_set_flip_vertically_on_load_thread(1);
+            tierra.pixels = pxTierra;
+            float cubArriba = 0.0f, cubCostado = 0.0f;
+            const auto tH = std::chrono::steady_clock::now();
+            const std::vector<uint8_t> hArriba = Cesped::hornearArriba(parche, tierra, Cesped::HORNEO_N, 24000, &cubArriba);
+            const std::vector<uint8_t> hCostado = Cesped::hornearCostado(parche, tierra, Cesped::HORNEO_N, &cubCostado);
+            const double msHorneo = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tH).count();
+            if (pxTierra) stbi_image_free(pxTierra);
+            bool horneado = false;
+            if (g_textureManager) {
+                const GLuint ta = g_textureManager->loadTexturePixels(Cesped::NOMBRE_ARRIBA, Cesped::HORNEO_N, Cesped::HORNEO_N, hArriba.data());
+                const GLuint tc = g_textureManager->loadTexturePixels(Cesped::NOMBRE_COSTADO, Cesped::HORNEO_N, Cesped::HORNEO_N, hCostado.data());
+                g_textureManager->heredarCapa(ta, "Bloque de Pasto UP.png", Cesped::HORNEO_N, Cesped::HORNEO_N, hArriba.data());
+                g_textureManager->heredarCapa(tc, "Bloque de pasto.png", Cesped::HORNEO_N, Cesped::HORNEO_N, hCostado.data());
+                for (GLuint t : { ta, tc }) {   // se repiten en las caras fusionadas del greedy
+                    if (!t) continue;
+                    glBindTexture(GL_TEXTURE_2D, t);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+                }
+                glBindTexture(GL_TEXTURE_2D, tc);   // la ultima atada, como cree la cache de binds
+                horneado = ta && tc;
+            }
+            std::cout << "[CESPED] Suelo horneado desde las fibras en " << (int)msHorneo << " ms: arriba "
+                      << (int)(cubArriba * 100) << "% cubierto, costado " << (int)(cubCostado * 100) << "%"
+                      << (horneado ? "" : " (NO se pudo registrar: quedan los PNG)") << std::endl;
+            if (pxArriba) stbi_image_free(pxArriba);
+            if (pxCostado) stbi_image_free(pxCostado);
+
+            glGenBuffers(1, &e.vbo);
+            glBindBuffer(GL_ARRAY_BUFFER, e.vbo);
+            glBufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(parche.size() * sizeof(Cesped::Vtx)),
+                         parche.data(), GL_STATIC_DRAW);
+            glGenBuffers(1, &e.vboInst);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            e.roto = false; e.listo = true;
+            g_cespedActivo.store(true);
+            g_generacionTexturas.fetch_add(1);   // las caches de textura por bloque, de nuevo
+            // Los chunks ya mallados llevan aun la cara verde del bloque de pasto y
+            // las briznas del mallador: se rehacen una vez, ya como tierra.
+            for (auto& kv : chunks) if (kv.second && kv.second->isGenerated) kv.second->needsRebuild = true;
+            std::cout << "[CESPED] Listo: " << Cesped::FIBRAS << " fibras arriba + " << Cesped::FIBRAS_PARED
+                      << " por pared; verde arriba " << (int)(verdeArriba * 100) << "%, costado "
+                      << (int)(verdeCostado * 100) << "%; parche en " << (int)msParche << " ms, "
+                      << ((e.dibujar && e.divisor) ? "con instancing" : "SIN instancing (una llamada por bloque)")
+                      << std::endl;
+        }
+
+        // ---- Las instancias de este cuadro, repartidas por anillo ----
+        // Se miran los chunks que pueden tener pasto a menos de RADIO, y de cada
+        // bloque: distancia y si cae delante de la camara (un cono generoso:
+        // lo de detras no se manda a la GPU). Los bloques con alguna pared al
+        // aire van ademas a la lista de paredes: un bloque de llano no gasta ni
+        // un vertice en ellas.
+        // ⭐ LA CALIDAD ADAPTATIVA: un cuadro mas para el control (objetivo, el
+        // FPS MINIMO de las opciones). Ver render/CalidadAdaptativa.h.
+        {
+            static double tAnt = -1.0;
+            const double t = glfwGetTime();
+            if (tAnt > 0.0) g_calidadCesped.cuadro((float)(t - tAnt), (float)Opciones::fpsMinimo(g_opciones));
+            tAnt = t;
+            static double tLog = 0.0;
+            if (t - tLog > 5.0) {
+                tLog = t;
+                std::cout << "[CESPED] calidad " << (int)(g_calidadCesped.q * 100.0f) << "% (cuadro medio "
+                          << g_calidadCesped.msMedio << " ms, objetivo " << Opciones::fpsMinimo(g_opciones) << " FPS)" << std::endl;
+            }
+        }
+        const float px = g_hojaJugadorX, py = g_hojaJugadorY, pz = g_hojaJugadorZ;   // los ojos
+        // Las paredes, por anillo Y por lado: cada lado se dibuja aparte, solo con
+        // los bloques que lo tienen al aire y de cara a la camara.
+        static std::vector<float> anillo[Cesped::NUM_ANILLOS], pared[Cesped::NUM_ANILLOS][4];
+        // DETALLE MEDIO: cada bloque, con el detalle del anillo siguiente.
+        const int bajar = g_opciones[Opciones::DETALLE] >= 2 ? 0 : 1;
+
+        // ⭐ LA LISTA NO SE REHACE CADA CUADRO. Recorrer miles de bloques, ordenarlos
+        // por anillo y subirlos a la GPU solo hace falta si cambio algo: el jugador
+        // se movio 30 cm, la camara giro ~5 grados, algun chunk cambio su cesped, o
+        // hay pasto creciendo. Si no, se dibuja lo que ya esta en la GPU. Para que
+        // un giro pequeno no deje huecos en los bordes de la pantalla, el recorte
+        // por camara lleva margen (crece con la distancia: 5 grados a d metros).
+        float mvC[16];
+        glGetFloatv(GL_MODELVIEW_MATRIX, mvC);
+        const float vfx = -mvC[2], vfy = -mvC[6], vfz = -mvC[10];
+        static float cPx = 1e9f, cPy = 0.0f, cPz = 0.0f, cFx = 0.0f, cFy = 0.0f, cFz = 0.0f;
+        static unsigned cVer = ~0u;
+        static int cBajar = -1;
+        static bool hayCreciendo = false;
+        // MEDIDO (2026-12-08, "que valla a 1000 fps"): mientras un chunk recien
+        // cargado hacia crecer su pasto, la lista ENTERA (todo el pasto hasta 40 m)
+        // se rehacia y se subia a la GPU cada cuadro. El crecimiento dura un par de
+        // segundos: con rehacerla 10 veces por segundo se ve igual de suave.
+        static double tCrecio = 0.0;
+        const bool tocaCrecer = hayCreciendo && glfwGetTime() - tCrecio > 0.1;
+        if (tocaCrecer) tCrecio = glfwGetTime();
+        const unsigned ver = g_cespedVersion.load();
+        const bool rehacer = tocaCrecer || ver != cVer || bajar != cBajar ||
+            (px - cPx) * (px - cPx) + (py - cPy) * (py - cPy) + (pz - cPz) * (pz - cPz) > 0.09f ||
+            vfx * cFx + vfy * cFy + vfz * cFz < 0.996f;
+        const auto tListaIni = std::chrono::steady_clock::now();
+        if (rehacer) {
+        cPx = px; cPy = py; cPz = pz; cFx = vfx; cFy = vfy; cFz = vfz; cVer = ver; cBajar = bajar;
+        hayCreciendo = false;
+        const double ahoraC = glfwGetTime();
+        VistaGL fr; fr.tomar();
+        for (auto& a : anillo) a.clear();
+        for (auto& a : pared) for (auto& l : a) l.clear();
+        const int R = (int)std::ceil(Cesped::RADIO / (float)CHUNK_SIZE) + 1;
+        const int ccx = (int)std::floor(px / (float)CHUNK_SIZE), ccz = (int)std::floor(pz / (float)CHUNK_SIZE);
+        const float R2 = Cesped::RADIO * Cesped::RADIO;
+        for (int dx = -R; dx <= R; ++dx)
+            for (int dz = -R; dz <= R; ++dz) {
+                // El chunk entero fuera del radio: ni se abre.
+                const float bx0 = (float)((ccx + dx) * CHUNK_SIZE), bz0 = (float)((ccz + dz) * CHUNK_SIZE);
+                const float qx = (std::max)(bx0, (std::min)(px, bx0 + CHUNK_SIZE)) - px;
+                const float qz = (std::max)(bz0, (std::min)(pz, bz0 + CHUNK_SIZE)) - pz;
+                if (qx * qx + qz * qz > R2) continue;
+                Chunk* c = getChunk(Vec3i(ccx + dx, 0, ccz + dz));
+                if (!c) continue;
+                std::lock_guard<std::mutex> l(c->cespedMutex);
+                const std::vector<float>& v = c->cesped;
+                // Pasto recien llegado: crece desde el suelo (no aparece de golpe).
+                const float crece = c->cespedNace < 0.0 ? 1.0f
+                    : CalidadAdaptativa::crecimiento((float)(ahoraC - c->cespedNace));
+                if (crece < 1.0f) hayCreciendo = true;
+                for (size_t i = 0; i + 7 < v.size(); i += 8) {
+                    const float ax = v[i] + 0.5f - px, ay = v[i + 1] - py, az = v[i + 2] + 0.5f - pz;
+                    const float d2 = ax * ax + az * az;
+                    if (d2 > R2) continue;
+                    const float d = std::sqrt(d2 + ay * ay);
+                    // Fuera de la pantalla: ni se manda (esfera del bloque con su pasto).
+                    if (d > 1.5f && !fr.ve(v[i] + 0.5f, v[i + 1] + 0.3f, v[i + 2] + 0.5f, 1.3f + 0.09f * d)) continue;
+                    int a = Cesped::anilloDe(d);
+                    if (a < 0) continue;
+                    a = (std::min)(a + bajar, Cesped::NUM_ANILLOS - 1);
+                    anillo[a].insert(anillo[a].end(), v.begin() + i, v.begin() + i + 8);
+                    if (crece < 1.0f) anillo[a].back() *= (std::max)(0.02f, crece);
+                    if (v[i + 3] > 0.5f) {
+                        // Solo las paredes que dan hacia la camara (con 0.3 de margen:
+                        // la fibra sale de la pared y se asoma por arriba).
+                        int vis = 0;
+                        if (px < v[i] + 0.3f)     vis |= Cesped::LADO_XMENOS;
+                        if (px > v[i] + 0.7f)     vis |= Cesped::LADO_XMAS;
+                        if (pz < v[i + 2] + 0.3f) vis |= Cesped::LADO_ZMENOS;
+                        if (pz > v[i + 2] + 0.7f) vis |= Cesped::LADO_ZMAS;
+                        const int lados = (int)v[i + 3] & vis;
+                        for (int l = 0; l < 4; ++l)
+                            if (lados & (1 << l)) {
+                                pared[a][l].insert(pared[a][l].end(), v.begin() + i, v.begin() + i + 8);
+                                if (crece < 1.0f) pared[a][l].back() *= (std::max)(0.02f, crece);
+                            }
+                    }
+                }
+            }
+        }   // if (rehacer)
+        g_usPastoLista += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tListaIni).count();
+        if (rehacer) ++g_nPastoRehecho;
+
+        const GLboolean cullAntes = glIsEnabled(GL_CULL_FACE);
+        if (cullAntes) glDisable(GL_CULL_FACE);   // la fibra se ve por las dos caras
+        // Los arreglos fijos que el terreno deja encendidos chocan con el atributo
+        // generico 0 en algunos drivers: fuera mientras dure, y se devuelven.
+        const GLboolean arrV = glIsEnabled(GL_VERTEX_ARRAY), arrC = glIsEnabled(GL_COLOR_ARRAY),
+                        arrT = glIsEnabled(GL_TEXTURE_COORD_ARRAY);
+        glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        Render::pglUseProgram(e.prog);
+        Render::pglUniform1f(e.uTiempo, g_tiempoMata);
+        e.niebla.poner();
+        // Los empujes van por anillo (empujesDeBanda): ver `tramo`.
+        float empAnillo[24 * 4];
+        auto empujesAnillo = [&](int a) {
+            const float lo = a == 0 ? 0.0f : Cesped::ANILLOS[a - 1].hasta, hi = Cesped::ANILLOS[a].hasta;
+            float formaAnillo[24 * 4];
+            const int n = Render::pglUniform4fv ? empujesDeBanda(lo, hi, px, pz, empAnillo, formaAnillo) : 0;
+            Render::pglUniform1i(e.uNum, n);
+            if (n > 0) { Render::pglUniform4fv(e.uEmp, n, empAnillo); Render::pglUniform4fv(e.uForma, n, formaAnillo); }
+        };
+
+        glBindBuffer(GL_ARRAY_BUFFER, e.vbo);
+        const GLsizei paso = sizeof(Cesped::Vtx);
+        Render::pglEnableVertexAttribArray(A_POS);
+        Render::pglEnableVertexAttribArray(A_DATOS);
+        Render::pglEnableVertexAttribArray(A_LADO);
+        Render::pglEnableVertexAttribArray(A_COLOR);
+        Render::pglVertexAttribPointer(A_POS,   3, GL_FLOAT, GL_FALSE, paso, (const void*)0);
+        Render::pglVertexAttribPointer(A_DATOS, 2, GL_FLOAT, GL_FALSE, paso, (const void*)(3 * sizeof(float)));
+        Render::pglVertexAttribPointer(A_LADO,  3, GL_FLOAT, GL_FALSE, paso, (const void*)(5 * sizeof(float)));
+        Render::pglVertexAttribPointer(A_COLOR, 4, GL_FLOAT, GL_FALSE, paso, (const void*)(8 * sizeof(float)));
+
+        const bool conInstancias = e.dibujar && e.divisor;
+        int bloquesDibujados = 0;
+        if (conInstancias) {
+            // Todas las instancias en un solo envio; cada tramo apunta a lo suyo. Solo
+            // se rehace y se sube cuando la lista cambio (ver `rehacer`).
+            static std::vector<float> todo;
+            static size_t inicio[Cesped::NUM_ANILLOS], inicioP[Cesped::NUM_ANILLOS][4];
+            if (rehacer) {
+            todo.clear();
+            for (int a = 0; a < Cesped::NUM_ANILLOS; ++a) {
+                inicio[a] = todo.size();  todo.insert(todo.end(), anillo[a].begin(), anillo[a].end());
+                for (int l = 0; l < 4; ++l) {
+                    inicioP[a][l] = todo.size(); todo.insert(todo.end(), pared[a][l].begin(), pared[a][l].end());
+                }
+            }
+            if (!todo.empty()) {
+                glBindBuffer(GL_ARRAY_BUFFER, e.vboInst);
+                glBufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(todo.size() * sizeof(float)), nullptr, 0x88E8 /* GL_DYNAMIC_DRAW */);
+                glBufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(todo.size() * sizeof(float)), todo.data(), 0x88E8 /* GL_DYNAMIC_DRAW */);
+            }
+            }   // if (rehacer)
+            if (!todo.empty()) {
+                glBindBuffer(GL_ARRAY_BUFFER, e.vboInst);
+                Render::pglEnableVertexAttribArray(A_INST0);
+                Render::pglEnableVertexAttribArray(A_INST1);
+                e.divisor(A_INST0, 1);
+                e.divisor(A_INST1, 1);
+                const GLsizei pasoI = Cesped::FLOATS_INSTANCIA * sizeof(float);
+                auto tramo = [&](size_t ini, size_t floats, GLint primero, GLsizei vertices, float ancho) {
+                    const GLsizei n = (GLsizei)(floats / Cesped::FLOATS_INSTANCIA);
+                    if (n == 0 || vertices == 0) return;
+                    const size_t off = ini * sizeof(float);
+                    Render::pglVertexAttribPointer(A_INST0, 4, GL_FLOAT, GL_FALSE, pasoI, (const void*)off);
+                    Render::pglVertexAttribPointer(A_INST1, 4, GL_FLOAT, GL_FALSE, pasoI, (const void*)(off + 4 * sizeof(float)));
+                    Render::pglUniform1f(e.uAncho, ancho);
+                    e.dibujar(GL_TRIANGLES, primero, vertices, n);
+                };
+                for (int a = 0; a < Cesped::NUM_ANILLOS; ++a) {
+                    const Cesped::Anillo& an = Cesped::ANILLOS[a];
+                    if (!anillo[a].empty()) empujesAnillo(a);
+                    // A/B de rendimiento: VW_CESPED_PRUEBA=1 sin paredes, =2 sin arriba.
+                    static const int prueba = getenv("VW_CESPED_PRUEBA") ? atoi(getenv("VW_CESPED_PRUEBA")) : 0;
+                    // La calidad adaptativa: menos fibras y mas anchas, misma cobertura.
+                    const int nA = g_calidadCesped.fibras(an.fibras), nP = g_calidadCesped.fibras(an.pared);
+                    if (!(prueba & 2)) tramo(inicio[a],  anillo[a].size(), 0, nA * 3, an.ancho * g_calidadCesped.ancho(an.fibras, nA));
+                    if (!(prueba & 1)) for (int l = 0; l < 4; ++l)
+                        if (!pared[a][l].empty()) { Render::pglUniform1f(e.uCara, (float)(l + 1));
+                        tramo(inicioP[a][l], pared[a][l].size(), Cesped::primeroDePared(l + 1), nP * 3,
+                              an.ancho * g_calidadCesped.ancho(an.pared, nP)); }
+                    bloquesDibujados += (int)(anillo[a].size() / Cesped::FLOATS_INSTANCIA);
+                }
+                e.divisor(A_INST0, 0);
+                e.divisor(A_INST1, 0);
+                Render::pglDisableVertexAttribArray(A_INST0);
+                Render::pglDisableVertexAttribArray(A_INST1);
+            }
+        } else {
+            // Sin instancing: hasta 16 m, un bloque por llamada y como mucho con
+            // el detalle del anillo 2 (100 000 fibras por bloque sin instancing
+            // serian demasiado por llamada).
+            for (int a = 0; a < 5; ++a) {
+                const Cesped::Anillo& an = Cesped::ANILLOS[(std::max)(a, 2)];
+                empujesAnillo(a);
+                Render::pglUniform1f(e.uAncho, an.ancho);
+                const std::vector<float>& v = anillo[a];
+                for (size_t i = 0; i + 7 < v.size(); i += 8) {
+                    e.attrib4f(A_INST0, v[i], v[i + 1], v[i + 2], v[i + 3]);
+                    e.attrib4f(A_INST1, v[i + 4], v[i + 5], v[i + 6], v[i + 7]);
+                    glDrawArrays(GL_TRIANGLES, 0, an.fibras * 3);
+                    for (int l = 0; l < 4; ++l)
+                        if ((int)v[i + 3] & (1 << l)) { Render::pglUniform1f(e.uCara, (float)(l + 1)); glDrawArrays(GL_TRIANGLES, Cesped::primeroDePared(l + 1), an.pared * 3); }
+                    ++bloquesDibujados;
+                }
+            }
+        }
+        g_cespedBloquesCuadro = bloquesDibujados;
+
+        Render::pglDisableVertexAttribArray(A_POS);
+        Render::pglDisableVertexAttribArray(A_DATOS);
+        Render::pglDisableVertexAttribArray(A_LADO);
+        Render::pglDisableVertexAttribArray(A_COLOR);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        Render::pglUseProgram(0);
+        if (arrV) glEnableClientState(GL_VERTEX_ARRAY);
+        if (arrC) glEnableClientState(GL_COLOR_ARRAY);
+        if (arrT) glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        if (cullAntes) glEnable(GL_CULL_FACE);
+    }
+
+    // ⭐⭐ EL MUSGO Y LAS ENREDADERAS (render/MusgoGPU.h): 9000 fibras por cara,
+    // forma y crecimiento en el shader. Igual que el cesped: un parche fijo en
+    // la GPU, una instancia por cara cubierta, por anillos de distancia.
+    void dibujarMusgoGPU() {
+        static const bool apagado = getenv("VW_SIN_MUSGO") != nullptr;
+        if (apagado || !g_cespedActivo.load() || g_opciones[Opciones::DETALLE] == 0) return;
+        typedef void (APIENTRY *PFN_DrawInst)(GLenum, GLint, GLsizei, GLsizei);
+        typedef void (APIENTRY *PFN_Divisor)(GLuint, GLuint);
+        struct Estado { bool listo = false, roto = false; GLuint prog = 0, vbo = 0, vboInst = 0;
+                        GLint uTiempo = -1, uDias = -1, uAncho = -1, uNum = -1, uEmp = -1;
+                        NieblaShader niebla;
+                        PFN_DrawInst dibujar = nullptr; PFN_Divisor divisor = nullptr; };
+        static Estado e;
+        if (e.roto) return;
+        enum { A_CARA = 0, A_AZAR = 1, A_I0 = 2, A_I1 = 3, A_I2 = 4 };
+        if (!e.listo) {
+            e.roto = true;
+            auto get = [](const char* n) { return (void*)wglGetProcAddress(n); };
+            e.dibujar = (PFN_DrawInst)get("glDrawArraysInstanced");
+            if (!e.dibujar) e.dibujar = (PFN_DrawInst)get("glDrawArraysInstancedARB");
+            e.divisor = (PFN_Divisor)get("glVertexAttribDivisor");
+            if (!e.divisor) e.divisor = (PFN_Divisor)get("glVertexAttribDivisorARB");
+            if (!e.dibujar || !e.divisor) { std::cout << "[MUSGO] Sin instancing: se queda el musgo del mallador" << std::endl; return; }
+            const GLuint vs = Render::compilar(GL_VERTEX_SHADER, MusgoGPU::VERTEX_SHADER, "musgo (vertices)");
+            const GLuint fs = vs ? Render::compilar(GL_FRAGMENT_SHADER, MusgoGPU::FRAGMENT_SHADER, "musgo (fragmentos)") : 0;
+            if (!vs || !fs) return;
+            e.prog = Render::pglCreateProgram();
+            Render::pglAttachShader(e.prog, vs);
+            Render::pglAttachShader(e.prog, fs);
+            Render::pglBindAttribLocation(e.prog, A_CARA, "aCara");
+            Render::pglBindAttribLocation(e.prog, A_AZAR, "aAzar");
+            Render::pglBindAttribLocation(e.prog, A_I0, "aInst0");
+            Render::pglBindAttribLocation(e.prog, A_I1, "aInst1");
+            Render::pglBindAttribLocation(e.prog, A_I2, "aInst2");
+            Render::pglLinkProgram(e.prog);
+            Render::pglDeleteShader(vs);
+            Render::pglDeleteShader(fs);
+            GLint ok = 0;
+            Render::pglGetProgramiv(e.prog, GL_LINK_STATUS, &ok);
+            if (!ok) { std::cout << "[MUSGO] No enlaza el programa" << std::endl; return; }
+            e.niebla.cargar(e.prog);
+            e.uTiempo = Render::pglGetUniformLocation(e.prog, "uTiempo");
+            e.uDias   = Render::pglGetUniformLocation(e.prog, "uDias");
+            e.uAncho  = Render::pglGetUniformLocation(e.prog, "uAncho");
+            e.uNum    = Render::pglGetUniformLocation(e.prog, "uNumEmpuje");
+            e.uEmp    = Render::pglGetUniformLocation(e.prog, "uEmpuje");
+            const std::vector<MusgoGPU::Vtx> parche = MusgoGPU::construirParche();
+            glGenBuffers(1, &e.vbo);
+            glBindBuffer(GL_ARRAY_BUFFER, e.vbo);
+            glBufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(parche.size() * sizeof(MusgoGPU::Vtx)), parche.data(), GL_STATIC_DRAW);
+            glGenBuffers(1, &e.vboInst);
+            glBindBuffer(GL_ARRAY_BUFFER, 0);
+            e.roto = false; e.listo = true;
+            std::cout << "[MUSGO] Listo: " << MusgoGPU::FIBRAS << " fibras por cara, formas y crecimiento en el shader" << std::endl;
+        }
+
+        const float px = g_hojaJugadorX, py = g_hojaJugadorY, pz = g_hojaJugadorZ;
+        static std::vector<float> anillo[MusgoGPU::NUM_ANILLOS];
+        const int bajar = g_opciones[Opciones::DETALLE] >= 2 ? 0 : 1;
+        const int F = MusgoGPU::FLOATS_INSTANCIA;
+        // ⭐ LA LISTA DEL MUSGO SE GUARDA. MEDIDO (2026-12-08, PEDIDO: "optimizalo
+        // tanto que valla a 1000 fps"): cada cuadro se recorria TODO el musgo del
+        // radio, con su prueba de vista una por una, y se volvia a subir a la GPU,
+        // aunque nada se hubiera movido. Como el cesped: solo se rehace si el
+        // jugador anda 30 cm, gira la vista o cambia el musgo de algun chunk.
+        float mvM[16];
+        glGetFloatv(GL_MODELVIEW_MATRIX, mvM);
+        const float mfx = -mvM[2], mfy = -mvM[6], mfz = -mvM[10];
+        static float mPx = 1e9f, mPy = 0.0f, mPz = 0.0f, mFx = 0.0f, mFy = 0.0f, mFz = 0.0f;
+        static unsigned mVer = ~0u;
+        static int mBajar = -1;
+        const unsigned verM = g_cespedVersion.load();
+        const bool rehacerM = verM != mVer || bajar != mBajar ||
+            (px - mPx) * (px - mPx) + (py - mPy) * (py - mPy) + (pz - mPz) * (pz - mPz) > 0.09f ||
+            mfx * mFx + mfy * mFy + mfz * mFz < 0.996f;
+        static std::vector<float> todo;
+        static size_t inicio[MusgoGPU::NUM_ANILLOS];
+        if (rehacerM) {
+        mPx = px; mPy = py; mPz = pz; mFx = mfx; mFy = mfy; mFz = mfz; mVer = verM; mBajar = bajar;
+        VistaGL fr; fr.tomar();
+        for (auto& a : anillo) a.clear();
+        const int R = (int)std::ceil(MusgoGPU::RADIO / (float)CHUNK_SIZE) + 1;
+        const int ccx = (int)std::floor(px / (float)CHUNK_SIZE), ccz = (int)std::floor(pz / (float)CHUNK_SIZE);
+        const float R2 = MusgoGPU::RADIO * MusgoGPU::RADIO;
+        for (int dx = -R; dx <= R; ++dx)
+            for (int dz = -R; dz <= R; ++dz) {
+                const float bx0 = (float)((ccx + dx) * CHUNK_SIZE), bz0 = (float)((ccz + dz) * CHUNK_SIZE);
+                const float qx = (std::max)(bx0, (std::min)(px, bx0 + CHUNK_SIZE)) - px;
+                const float qz = (std::max)(bz0, (std::min)(pz, bz0 + CHUNK_SIZE)) - pz;
+                if (qx * qx + qz * qz > R2) continue;
+                Chunk* c = getChunk(Vec3i(ccx + dx, 0, ccz + dz));
+                if (!c) continue;
+                std::lock_guard<std::mutex> l(c->cespedMutex);
+                const std::vector<float>& v = c->musgo;
+                for (size_t i = 0; i + F - 1 < v.size(); i += F) {
+                    const float ax = v[i] + 0.5f - px, ay = v[i + 1] + 0.5f - py, az = v[i + 2] + 0.5f - pz;
+                    const float d2 = ax * ax + ay * ay + az * az;
+                    if (d2 > R2) continue;
+                    const float d = std::sqrt(d2);
+                    // La cara de espaldas a la camara no se ve: fuera (la mitad, de media).
+                    { const int cara = (int)v[i + 3];
+                      if ((cara == 1 && px > v[i] + 0.15f) || (cara == 2 && px < v[i] + 0.85f) ||
+                          (cara == 3 && pz > v[i + 2] + 0.15f) || (cara == 4 && pz < v[i + 2] + 0.85f)) continue; }
+                    if (d > 1.5f && !fr.ve(v[i] + 0.5f, v[i + 1] + 0.5f, v[i + 2] + 0.5f, 1.0f)) continue;
+                    int a = MusgoGPU::anilloDe(d);
+                    if (a < 0) continue;
+                    a = (std::min)(a + bajar, MusgoGPU::NUM_ANILLOS - 1);
+                    anillo[a].insert(anillo[a].end(), v.begin() + i, v.begin() + i + F);
+                }
+            }
+        todo.clear();
+        for (int a = 0; a < MusgoGPU::NUM_ANILLOS; ++a) { inicio[a] = todo.size(); todo.insert(todo.end(), anillo[a].begin(), anillo[a].end()); }
+        }   // if (rehacerM)
+        if (todo.empty()) return;
+
+        const GLboolean cullAntes = glIsEnabled(GL_CULL_FACE);
+        if (cullAntes) glDisable(GL_CULL_FACE);
+        const GLboolean arrV = glIsEnabled(GL_VERTEX_ARRAY), arrC = glIsEnabled(GL_COLOR_ARRAY),
+                        arrT = glIsEnabled(GL_TEXTURE_COORD_ARRAY);
+        glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        Render::pglUseProgram(e.prog);
+        Render::pglUniform1f(e.uTiempo, g_tiempoMata);
+        e.niebla.poner();
+        Render::pglUniform1f(e.uDias, (float)(g_horaDelMundoSegundos / SEGUNDOS_POR_DIA));
+
+        glBindBuffer(GL_ARRAY_BUFFER, e.vbo);
+        const GLsizei paso = sizeof(MusgoGPU::Vtx);
+        Render::pglEnableVertexAttribArray(A_CARA);
+        Render::pglEnableVertexAttribArray(A_AZAR);
+        Render::pglVertexAttribPointer(A_CARA, 3, GL_FLOAT, GL_FALSE, paso, (const void*)0);
+        Render::pglVertexAttribPointer(A_AZAR, 3, GL_FLOAT, GL_FALSE, paso, (const void*)(3 * sizeof(float)));
+
+        glBindBuffer(GL_ARRAY_BUFFER, e.vboInst);
+        if (rehacerM) {   // solo se sube cuando cambia
+        glBufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(todo.size() * sizeof(float)), nullptr, 0x88E0 /* GL_STREAM_DRAW */);
+        glBufferData(GL_ARRAY_BUFFER, (ptrdiff_t)(todo.size() * sizeof(float)), todo.data(), 0x88E0);
+        }
+        Render::pglEnableVertexAttribArray(A_I0);
+        Render::pglEnableVertexAttribArray(A_I1);
+        Render::pglEnableVertexAttribArray(A_I2);
+        e.divisor(A_I0, 1); e.divisor(A_I1, 1); e.divisor(A_I2, 1);
+        const GLsizei pasoI = F * sizeof(float);
+        float empAnillo[24 * 4];
+        static const float ANCHO[MusgoGPU::NUM_ANILLOS] = { 1.0f, 1.5f, 2.2f, 3.4f, 5.5f, 9.0f };
+        for (int a = 0; a < MusgoGPU::NUM_ANILLOS; ++a) {
+            const GLsizei n = (GLsizei)(anillo[a].size() / F);
+            if (n == 0) continue;
+            const float lo = a == 0 ? 0.0f : MusgoGPU::ANILLOS[a - 1].hasta;
+            const int ne = Render::pglUniform4fv ? empujesDeBanda(lo, MusgoGPU::ANILLOS[a].hasta, px, pz, empAnillo) : 0;
+            Render::pglUniform1i(e.uNum, ne);
+            if (ne > 0) Render::pglUniform4fv(e.uEmp, ne, empAnillo);
+            const int nf = g_calidadCesped.fibras(MusgoGPU::ANILLOS[a].fibras);   // la calidad adaptativa
+            Render::pglUniform1f(e.uAncho, ANCHO[a] * g_calidadCesped.ancho(MusgoGPU::ANILLOS[a].fibras, nf));
+            const size_t off = inicio[a] * sizeof(float);
+            Render::pglVertexAttribPointer(A_I0, 4, GL_FLOAT, GL_FALSE, pasoI, (const void*)off);
+            Render::pglVertexAttribPointer(A_I1, 4, GL_FLOAT, GL_FALSE, pasoI, (const void*)(off + 4 * sizeof(float)));
+            Render::pglVertexAttribPointer(A_I2, 4, GL_FLOAT, GL_FALSE, pasoI, (const void*)(off + 8 * sizeof(float)));
+            e.dibujar(GL_TRIANGLES, 0, nf * 3, n);
+        }
+        e.divisor(A_I0, 0); e.divisor(A_I1, 0); e.divisor(A_I2, 0);
+        Render::pglDisableVertexAttribArray(A_I0);
+        Render::pglDisableVertexAttribArray(A_I1);
+        Render::pglDisableVertexAttribArray(A_I2);
+        Render::pglDisableVertexAttribArray(A_CARA);
+        Render::pglDisableVertexAttribArray(A_AZAR);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        Render::pglUseProgram(0);
+        if (arrV) glEnableClientState(GL_VERTEX_ARRAY);
+        if (arrC) glEnableClientState(GL_COLOR_ARRAY);
+        if (arrT) glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        if (cullAntes) glEnable(GL_CULL_FACE);
+    }
+
+    void actualizarDetalleMata(const Vec3& posJugador) {
+        const float mx = posJugador.x - mataUltimaX, mz = posJugador.z - mataUltimaZ;
+        if (mx * mx + mz * mz < 4.0f) return;
+        mataUltimaX = posJugador.x; mataUltimaZ = posJugador.z;
+        for (auto& par : chunks) {
+            Chunk* c = par.second;
+            if (!c || !c->isGenerated || c->needsRebuild || !c->tieneMata) continue;
+            const int hecho = c->nivelMata.load();
+            if (hecho < 0) continue;
+            const float dx = (float)(c->position.x * CHUNK_SIZE) + 8.0f - posJugador.x;
+            const float dz = (float)(c->position.z * CHUNK_SIZE) + 8.0f - posJugador.z;
+            const float d = std::sqrt(dx * dx + dz * dz);
+            if (MataPasto::nivelPorDistancia(d, -4.0f) > hecho ||
+                MataPasto::nivelPorDistancia(d, +8.0f) < hecho)
+                c->needsRebuild = true;
+        }
+    }
+
     void actualizarHojasQueSeMueven(const Vec3& posJugador) {
         // ⭐ INTERRUPTOR PARA MEDIR EL COSTE DEL EFECTO.
         //
@@ -13326,6 +14759,7 @@ public:
         }();
         if (!activo) return;
         if (g_opciones[Opciones::DETALLE] == 0) return;   // DETALLE BAJO: quieto
+        if (!opSi(Opciones::HOJAS_AL_ANDAR)) return;      // RENDER > HOJAS QUE SE MUEVEN
 
         // ====================================================================
         // ⚠️ EL PRESUPUESTO DE ESTO ES MINUSCULO, Y ESTA MEDIDO
@@ -13815,6 +15249,7 @@ public:
                 // (La baliza y los contadores los desarma el guard de arriba,
                 // tambien por este camino.)
                 res.ok = false;
+                ++g_minExcepciones;
             }
 
             {
@@ -14355,6 +15790,7 @@ private:
 
     // ⭐⭐⭐ AAA SAVE SYSTEM ⭐⭐⭐
     std::unique_ptr<WorldSaveManager> saveManager;
+    std::string saveManagerRuta;   // el mundo para el que se creo saveManager
     bool useAAASystem;  // Flag to use new save system
 
     // ⭐ ¿Este mundo se guardo con los IDs de bloque ANTIGUOS (antes de
@@ -14868,9 +16304,24 @@ public:
             }
         }
 
+        // ⭐ UN MUNDO NUEVO NO PUEDE HEREDAR EL GUARDADO DEL ANTERIOR.
+        // FALLO REAL (29-nov-2026): se jugo "Mundo 2", se salio al menu y se
+        // creo "Nuevo Mundo". Como el gestor de guardado de "Mundo 2" seguia
+        // vivo, la condicion de abajo (`!saveManager`) no creaba otro, y los
+        // chunks del mundo nuevo se escribieron DENTRO de saves/Mundo 2/regions.
+        // El mundo nuevo quedo sin regiones (al volver a entrar se regeneraba,
+        // perdiendo lo construido) y el viejo, con chunks ajenos encima.
+        // Si el gestor que hay es de otra ruta, se cierra (volcando lo que
+        // tuviera en cola, que es del mundo viejo) y se crea el de esta.
+        if (saveManager && saveManagerRuta != path) {
+            saveManager->shutdown();
+            saveManager.reset();
+        }
+
         // ⭐ Initialize AAA Save System
         if (useAAASystem && !saveManager) {
             std::string worldName = std::filesystem::path(path).filename().string();
+            saveManagerRuta = path;
             saveManager = std::make_unique<WorldSaveManager>(path, worldName, (uint64_t)seed);
             if (saveManager->initialize()) {
                 std::cout << "⭐⭐⭐ AAA Save System initialized successfully!" << std::endl;
@@ -15149,7 +16600,9 @@ public:
         // para que el chunk no llegue a existir en memoria con minerales
         // dentro: asi ni el mesher ni la fisica ni el guardado tienen que
         // saber que los minerales existieron.
-        for (auto& b : raw) b = BlockCompat::mineralAPiedra(b);
+        for (auto& b : raw) b = BlockCompat::sinHierbaAlta(BlockCompat::mineralAPiedra(b));
+        // Y las celdas del tronco que los magueyes ya no tienen, a aire.
+        for (auto& b : raw) b = Compuesto::sinCeldaDeTroncoDeMaguey(b);
 
         // ⭐ CHUNK CON TERRENO CORRUPTO
         // Hubo una version en la que el generador escribia bloques
@@ -15619,12 +17072,46 @@ public:
                         case TerrainGen::TREE_PINONERO:    tipoArbol = 12; break;
                         case TerrainGen::TREE_ALTURAS:     tipoArbol = 13; break;
                         case TerrainGen::TREE_PSEUDOSTROBUS: tipoArbol = 14; break;
+                        case TerrainGen::TREE_MEZQUITE:      tipoArbol = 15; break;
+                        case TerrainGen::TREE_DALBERGIA:     tipoArbol = 16; break;
+                        case TerrainGen::TREE_CAMPECHE:      tipoArbol = 17; break;
+                        case TerrainGen::TREE_PARKINSONIA:   tipoArbol = 18; break;
+                        case TerrainGen::TREE_GUAYACAN:      tipoArbol = 19; break;
                         default: break;
                     }
+
+                    // ⭐ EL CAMPECHE ES ARBOL DE ORILLA: junto al rio, en la
+                    // planicie y el bosque, la mitad de los arboles son suyos.
+                    if (tipoArbol >= 0 && (col.isRiverBed || col.riverStrength > 0.20f) &&
+                        (col.biome == TerrainGen::BIOME_PLAINS || col.biome == TerrainGen::BIOME_FOREST) &&
+                        (((uint32_t)worldX * 2654435761u ^ (uint32_t)worldZ * 40503u) >> 9) % 2u == 0u)
+                        tipoArbol = 17;
 
                     if (tipoArbol >= 0) {
                         generarArbol(worldX, surfaceY + 1, worldZ, tipoArbol);
                         continue; // No poner hierba donde hay tronco
+                    }
+                }
+
+                // ---- LOS MEZQUITES DEL DESIERTO ----
+                // PEDIDO: "anade este arbol: Mezquite". Es EL arbol del
+                // desierto, pero ese bioma tiene densidad de arboles 0 a
+                // proposito (no hay bosque en la arena). Asi que van aparte:
+                // muy ralos (una columna de cada 300, y nunca en la playa),
+                // sueltos sobre la arena, como en un mezquital de verdad.
+                if (col.biome == TerrainGen::BIOME_DESERT && ground == BLOCK_SAND && !col.isBeach &&
+                    chunk->getBlock(x, surfaceY + 1, z) == BLOCK_AIR) {
+                    uint32_t hm = (uint32_t)worldX * 0x9E3779B1u ^ (uint32_t)worldZ * 0x85EBCA77u ^ (uint32_t)seed * 0xC2B2AE3Du;
+                    hm ^= hm >> 15; hm *= 0x2C1B3C6Du; hm ^= hm >> 12;
+                    if (hm % 300u == 0u) {
+                        generarArbol(worldX, surfaceY + 1, worldZ, 15);
+                        continue;
+                    }
+                    // Y, igual de rala, la parkinsonia (el palo verde): el otro
+                    // arbol que aguanta en la arena.
+                    if (hm % 300u == 1u) {
+                        generarArbol(worldX, surfaceY + 1, worldZ, 18);
+                        continue;
                     }
                 }
 
@@ -15641,12 +17128,11 @@ public:
                 // verificaba que el hueco de arriba fuese aire, así que la
                 // hierba brotaba también sobre piedra, arena, grava o la
                 // orilla del agua.
-                if (ground == BLOCK_GRASS &&
-                    worldGen->ShouldPlaceTallGrass(worldX, worldZ, col)) {
-                    if (chunk->getBlock(x, surfaceY + 1, z) == BLOCK_AIR) {
-                        chunk->setBlock(x, surfaceY + 1, z, BLOCK_TALLGRASS);
-                    }
-                }
+                // ⭐ YA NO SE SIEMBRA HIERBA ALTA (2026-12-05). PEDIDO: "elimina este
+                // bloque [Pasto corto] y cambia que todo el pasto tenga estos
+                // modelos 3D". La mata la pone ahora el mesher sobre CADA bloque
+                // de pasto (render/MataPasto.h): no ocupa celda, no se guarda, y
+                // la celda de encima queda libre para flores, nopales o lo que sea.
 
                 // ---- FLORES: cempasuchil, nochebuena, cosmos y dalia ----
                 // PEDIDO: "que tengan la capacidad de crecer [...] en donde
@@ -15897,6 +17383,9 @@ public:
                         // El americana, el maguey de casi todas partes: llano y
                         // bosque abierto, en matas grandes y separadas.
                         { Compuesto::FAM_AGAVE_AMERICANA,     30, 3u, 0x629a292au, 3, 3, 9u, altiplano, 2 },
+                        // El tobaziche, karwinskii de valle seco como el cuishe:
+                        // alto y fino, en grupos ralos.
+                        { Compuesto::FAM_MAGUEY_TOBAZICHE,    32, 4u, 0x243f6a88u, 3, 3, 9u, valleSeco, 1 },
                     };
                     for (const Siembra& sb : SIEMBRAS) {
                         if (!sb.aqui) continue;
@@ -16345,8 +17834,11 @@ public:
                                           formaAqui == TerrainGen::MountainGenerator::VOLCAN;
                     const bool enCrater = formaAqui == TerrainGen::MountainGenerator::VOLCAN &&
                                           uRelieve < TerrainGen::MountainGenerator::U_CRATER;
-                    const unsigned cada = enCrater ? 9u
-                                        : (enMontana || enPlaya || enRio || enMonte) ? 22u : 60u;
+                    // ⭐ 2026-12-06: PEDIDO "has que las piedritas sean muy comunes".
+                    // De 60/22/9 a 14/7/4: unas 18 por chunk en terreno normal
+                    // (antes ~4). Y las piedras comunes pesan mas en el reparto.
+                    const unsigned cada = enCrater ? 4u
+                                        : (enMontana || enPlaya || enRio || enMonte) ? 7u : 14u;
 
                     if ((hpd % cada) == 0u) {
                         // ⭐ DE QUE ES EL GUIJARRO
@@ -16381,7 +17873,7 @@ public:
 
                         // La piedra y los terrones salen en todas partes:
                         // son lo que hay debajo de cualquier terreno.
-                        meter(BLOCK_PEDAZO_PIEDRA, 2);
+                        meter(BLOCK_PEDAZO_PIEDRA, 10);   // las piedritas: lo mas comun (2026-12-06)
                         meter(BLOCK_PEDAZO_TIERRA, 2);
 
                         // Grava: en su propio terreno y donde hay piedra.
@@ -16554,6 +18046,103 @@ public:
                 }
             }
         }
+        // --------------------------------------------------------------------
+        // ⭐ LOS MINERALES: CRISTALES AGARRADOS A LA ROCA
+        // --------------------------------------------------------------------
+        // PEDIDO: "cristales en 3D incrustados a la piedra aleatoriamente, pero
+        // estudia como en la vida real aparecen los minerales, en que terrenos
+        // aparecen mas o menos y a que profundidad". El estudio y las reglas
+        // estan en Minerales.h (Mineral::abundancia); aqui se aplican:
+        //   - en cada cara de piedra que da a un hueco (cueva, risco) puede
+        //     crecer un cristal, de la especie que toca a esa hondura y en
+        //     ese terreno;
+        //   - y, mucho mas rara, una BOLSADA: una piedra maciza que por dentro
+        //     es un hueco con su cristal, para quien pica roca viva.
+        // Va con el terreno y las cuevas ya hechos, y solo mira dentro de este
+        // chunk (una cara que da al chunk vecino se queda sin cristal).
+        {
+            static const int DM[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+            static const bool sinMinerales = getenv("VOXELWORLD_SIN_MINERALES") != nullptr;   // para medir
+            const auto tMin0 = std::chrono::high_resolution_clock::now();
+            long long puestos = 0;
+            for (int x = 0; x < CHUNK_SIZE && !sinMinerales; x++) {
+                for (int z = 0; z < CHUNK_SIZE; z++) {
+                    const TerrainGen::ColumnData& colM = columns[x][z];
+                    const int techo = (std::min)(colM.surfaceHeight, CHUNK_HEIGHT - 2);
+                    if (techo < 3) continue;
+                    Mineral::Terreno terr;
+                    terr.sierra = colM.slope > 0.55f || colM.surfaceHeight > 92 ||
+                                  colM.biome == TerrainGen::BIOME_MOUNTAINS ||
+                                  colM.biome == TerrainGen::BIOME_MOUNTAIN_PEAKS;
+                    terr.arido = colM.biome == TerrainGen::BIOME_DESERT;
+                    terr.humedo = colM.isRiverBed || colM.riverStrength > 0.25f ||
+                                  colM.biome == TerrainGen::BIOME_FOREST;
+                    terr.cuenca = colM.biome == TerrainGen::BIOME_PLAINS;
+                    const int wxM = chunk->position.x * CHUNK_SIZE + x;
+                    const int wzM = chunk->position.z * CHUNK_SIZE + z;
+                    // ⭐ EL BASALTO. PEDIDO: "anadi nuevos arboles y sus bloques"
+                    // (y el basalto). Es la roca del fondo: de la capa 1 a
+                    // la 6-9 (el borde, irregular) la piedra es basalto.
+                    {
+                        const int hasta = 6 + (int)(Mineral::dado(wxM, 0, wzM, (uint32_t)seed, 0xBA5A170u) % 4u);
+                        for (int y = 1; y <= hasta && y < techo; ++y)
+                            if (chunk->getBlock(x, y, z) == BLOCK_STONE) chunk->setBlock(x, y, z, BLOCK_BASALTO);
+                    }
+                    for (int y = 2; y <= techo; ++y) {
+                        if (chunk->getBlock(x, y, z) != BLOCK_STONE) continue;
+                        // La puerta (ver Minerales.h): solo una de cada ocho
+                        // piedras mira sus caras, y una de cada 64 si esconde
+                        // una bolsada. El resto no cuesta mas que este dado.
+                        const uint32_t puerta = Mineral::dado(wxM, y, wzM, (uint32_t)seed, 0xA11CEu);
+                        const bool miraCaras = (puerta % Mineral::PUERTA_CARAS) == 0u;
+                        const bool miraBolsada = ((puerta >> 8) % Mineral::PUERTA_BOLSADA) == 0u;
+                        if (!miraCaras && !miraBolsada) continue;
+                        const int hondura = colM.surfaceHeight - y;
+                        bool maciza = true;
+                        for (int d = 0; d < 6; ++d) {
+                            const int nx = x + DM[d][0], ny = y + DM[d][1], nz = z + DM[d][2];
+                            if (nx < 0 || nx >= CHUNK_SIZE || nz < 0 || nz >= CHUNK_SIZE) { maciza = false; continue; }
+                            const BlockType vec = chunk->getBlock(nx, ny, nz);
+                            if (vec != BLOCK_STONE) maciza = false;
+                            if (vec != BLOCK_AIR || !miraCaras) continue;
+                            const uint32_t az = Mineral::dado(wxM, y, wzM, (uint32_t)seed, 0x51u + (uint32_t)d * 977u);
+                            // A cielo abierto, menos: la roca a la vista no va forrada.
+                            const float dens = Mineral::POR_CARA * (float)Mineral::PUERTA_CARAS *
+                                               (ny > colM.surfaceHeight ? 0.4f : 1.0f);
+                            const uint16_t esp = Mineral::especieAqui(hondura, terr, az, dens);
+                            if (esp >= Mineral::N_ESPECIES) continue;
+                            ++puestos;
+                            chunk->setBlock(nx, ny, nz,
+                                            Mineral::crearCon(esp, Mineral::cantidadAlAzar(az >> 3),
+                                                           Mineral::agarreHacia(DM[d][0], DM[d][1], DM[d][2]),
+                                                           (uint16_t)(az >> 27)));
+                        }
+                        if (!miraBolsada || !maciza || chunk->getBlock(x, y - 1, z) != BLOCK_STONE) continue;
+                        // ⭐ LAS MENAS DE LA QUIMICA: una piedra maciza que es
+                        // un bloque de oxido, sulfuro, carbonato... (Quimica::menaAqui)
+                        {
+                            const BlockType mena = Quimica::menaAqui(
+                                hondura, Mineral::dado(wxM, y, wzM, (uint32_t)seed, 0x9A1A7Eu));
+                            if (mena != BLOCK_AIR) { chunk->setBlock(x, y, z, mena); continue; }
+                        }
+                        const uint32_t azB = Mineral::dado(wxM, y, wzM, (uint32_t)seed, 0xB015ADAu);
+                        const uint16_t espB = Mineral::especieAqui(hondura, terr, azB,
+                                                                   Mineral::POR_BOLSADA * (float)Mineral::PUERTA_BOLSADA);
+                        if (espB >= Mineral::N_ESPECIES) continue;
+                        // El hueco, con un cristal de los buenos en el suelo.
+                        chunk->setBlock(x, y, z, Mineral::crearCon(espB, 6 + (int)((azB >> 9) % 5u),      // las bolsadas, de las buenas: de 6 a 10
+
+                                                                Mineral::SUELO, (uint16_t)(azB >> 27)));
+                        ++puestos;
+                    }
+                }
+            }
+            g_minMicros += std::chrono::duration_cast<std::chrono::microseconds>(
+                               std::chrono::high_resolution_clock::now() - tMin0).count();
+            g_minCristales += puestos;
+            ++g_minChunks;
+        }
+
         // ⭐ PUBLICAR los bloques que este chunk dejó para sus vecinos y
         // RECOGER los que otros dejaron para él. Son troncos y hojas de
         // árboles cuya copa cruza el borde. Se aplican DESPUÉS del terreno,
@@ -16594,6 +18183,46 @@ public:
                     chunk->setBlock(pb.localX, pb.y, pb.localZ, pb.type);
                 }
                 pendingBlocks.erase(it);
+            }
+        }
+
+        // ⭐ PALOS CAIDOS AL PIE DE LOS ARBOLES (SueltoEnSuelo.h).
+        // PEDIDO: "añade los palos como modelo 3D tirado por el mundo, cerca de
+        // arboles sera comun verlos". Va aqui, con los arboles YA puestos
+        // (tambien los que llegan del chunk vecino): una columna de pasto o
+        // tierra con un tronco a 4 bloques o menos tiene 1 de 6 de llevar palos;
+        // sin arbol cerca, 1 de 400 (alguna rama que se llevo el viento).
+        {
+            static const bool sinPalos = getenv("VW_SIN_PALOS") != nullptr;   // A/B
+            for (int x = 0; x < CHUNK_SIZE && !sinPalos; ++x) {
+                for (int z = 0; z < CHUNK_SIZE; ++z) {
+                    const int wxP = chunk->position.x * CHUNK_SIZE + x;
+                    const int wzP = chunk->position.z * CHUNK_SIZE + z;
+                    uint32_t h = (uint32_t)(wxP * 1103515245) ^ (uint32_t)(wzP * 12345) ^ 0x7A105u;
+                    h ^= h >> 15; h *= 2246822519u; h ^= h >> 13;
+                    if ((h % 6u) != 0u) continue;            // ni se mira el 5/6 de columnas
+                    // El suelo: bajando desde arriba, se saltan aire, copa y
+                    // tronco hasta dar con pasto o tierra con aire encima.
+                    int ySuelo = -1;
+                    for (int y = CHUNK_HEIGHT - 2; y > 1; --y) {
+                        const BlockType b = chunk->getBlock(x, y, z);
+                        if (b == BLOCK_AIR || esHojaDeArbol(b) || isRama(b) || esTroncoDeArbol(b) || isCrossSprite(b)) continue;
+                        if ((b == BLOCK_GRASS || b == BLOCK_DIRT) && chunk->getBlock(x, y + 1, z) == BLOCK_AIR)
+                            ySuelo = y;
+                        break;
+                    }
+                    if (ySuelo < 0) continue;
+                    bool arbolCerca = false;
+                    for (int dx = -4; dx <= 4 && !arbolCerca; ++dx)
+                        for (int dz = -4; dz <= 4 && !arbolCerca; ++dz) {
+                            const int nx = x + dx, nz = z + dz;
+                            if (nx < 0 || nz < 0 || nx >= CHUNK_SIZE || nz >= CHUNK_SIZE) continue;
+                            for (int dy = 1; dy <= 3; ++dy)
+                                if (esTroncoDeArbol(chunk->getBlock(nx, ySuelo + dy, nz))) { arbolCerca = true; break; }
+                        }
+                    if (!arbolCerca && ((h >> 8) % 67u) != 0u) continue;   // 6 * 67 ~ 1 de 400
+                    chunk->setBlock(x, ySuelo + 1, z, BLOCK_PALOS_SUELO);
+                }
             }
         }
 
@@ -18649,404 +20278,166 @@ public:
         // Tiene un efecto secundario que conviene conocer y que es deseable:
         // la penca de enlace ENSANCHA la mata a esa altura, que es como se ve
         // una nopalera de verdad -- no una linea de un bloque de grosor.
-        const int dirs[4][2] = { {1,0}, {-1,0}, {0,1}, {0,-1} };
-
-        const int alturaEje = 3 + rnd(1, 4);        // 3..6 pencas de alto
-        int topeTallo = baseY;                       // ultimo nivel con planta
-        int ejeX = worldX, ejeZ = worldZ;            // el eje se desvia al subir
-
-        // ⭐ DONDE ESTA EL EJE EN CADA ALTURA, Y POR QUE HAY QUE GUARDARLO
+        // ====================================================================
+        // ⭐ LA FORMA: TALLO LARGO Y VERTICAL, CON RAMAS DE PENCAS A LOS LADOS
+        // ====================================================================
+        // PEDIDO: "haz la generacion del nopal de Castilla mas vertical y con
+        // como especie de ramas de pencas que crezcan de los lados pero se
+        // mantenga el tallo largo y vertical y a veces sea o muy pequeno o
+        // enorme y haz mas realista la forma del nopal".
         //
-        // Con el tronco recto, los brotes laterales podian salir de
-        // (worldX, y, worldZ) porque el eje estaba SIEMPRE en esa columna.
-        // Ahora el eje serpentea, asi que esa suposicion deja de valer: un
-        // brote lanzado desde la columna original en un piso desviado arranca
-        // EN EL AIRE, separado de la planta, y la regla de "cada bloque toca
-        // al anterior por una cara" se rompe en el primer paso.
+        // LO QUE HABIA. Un eje de 3 a 6 que se torcia al subir, brotes en seis
+        // formas (L, T, Y, espiral...) por los cuatro lados y desde el primer
+        // piso, y una pasada que RELLENABA los huecos entre piezas. El
+        // resultado era una mata maciza, casi tan ancha como alta, y todas del
+        // mismo tamano.
         //
-        // Por eso se anota el eje piso a piso. Es el mismo problema que ya
-        // documenta `brotarCladodio` con los pasos en diagonal, pero un nivel
-        // mas arriba: no basta con que el brote sea continuo, tiene que
-        // arrancar pegado al eje real.
+        // COMO ES UN NOPAL DE CASTILLA ADULTO (Opuntia ficus-indica): un
+        // arbol. Tiene un TRONCO derecho y lenoso -- las pencas viejas de
+        // abajo, ya sin forma de penca --, pelado en su parte baja, y de la
+        // mitad para arriba le salen los BRAZOS: cadenas de pencas que nacen
+        // de un costado, se apartan un paso y SUBEN, cada penca montada sobre
+        // el filo de la anterior, a veces abriendose en horquilla. Los brazos
+        // salen girando alrededor del tronco (no dos seguidos por el mismo
+        // lado). La planta joven es un tallo de una o dos pencas con un par de
+        // brotes; la vieja pasa de los cinco metros.
         //
-        // Se indexa por PISO (0..MAX_EJE-1), no por altura de mundo: son 7
-        // posiciones como maximo, y un array de CHUNK_HEIGHT serian 4 KB de
-        // pila por planta en un worker para usar siete.
-        constexpr int MAX_EJE = 7;                   // 3+4, el tope de alturaEje
-        int ejeXPorPiso[MAX_EJE], ejeZPorPiso[MAX_EJE];
-        for (int i = 0; i < MAX_EJE; ++i) {
-            ejeXPorPiso[i] = worldX; ejeZPorPiso[i] = worldZ;
-        }
+        // TALLA. La decide la posicion (como todo lo demas: sin guardar nada):
+        //     pequeno  22%   tallo de 1-2,  hasta 2 brazos de una o dos pencas
+        //     normal   52%   tallo de 3-5,  2-4 brazos
+        //     grande   20%   tallo de 6-8,  4-7 brazos, con horquillas
+        //     enorme    6%   tallo de 9-12, 6-10 brazos
+        //
+        // El tallo NO se desvia: sube recto por la columna de la base. Y ya no
+        // se rellenan huecos: entre brazo y brazo se ve el cielo.
+        const int dirs[4][2] = { {1,0}, {0,1}, {-1,0}, {0,-1} };    // en redondo
 
+        const int dadoTalla = rnd(1, 100);
+        int talla, alturaEje;
+        if (dadoTalla < 22)      { talla = 0; alturaEje = 1 + rnd(2, 2); }
+        else if (dadoTalla < 74) { talla = 1; alturaEje = 3 + rnd(2, 3); }
+        else if (dadoTalla < 94) { talla = 2; alturaEje = 6 + rnd(2, 3); }
+        else                     { talla = 3; alturaEje = 9 + rnd(2, 4); }
+
+        // --- EL TALLO ---
+        int topeTallo = baseY;                       // ultimo nivel con tallo
         for (int i = 1; i <= alturaEje; ++i) {
             const int y = baseY + i;
             if (y >= CHUNK_HEIGHT - 1) break;
-
-            // Desvio lateral: 1 de cada 3 pisos se corre un bloque. Se hace en
-            // DOS pasos -- enlace al lado y luego subir -- para que la cadena
-            // nunca avance en diagonal (ver la nota del desvio arriba).
-            int nx = ejeX, nz = ejeZ;
-            if (i > 1 && rnd(i * 613 + 29, 3) == 0) {
-                const int d = rnd(i * 811 + 43, 4);
-                const int lx = ejeX + dirs[d][0];
-                const int lz = ejeZ + dirs[d][1];
-                // El enlace va a la altura del eje ANTERIOR (y-1), pegado a el
-                // por el costado. Solo si cabe: si no, se sigue recto en vez
-                // de cortar la planta por la mitad.
-                if (leerN(lx, y - 1, lz) == BLOCK_AIR &&
-                    leerN(lx, y,     lz) == BLOCK_AIR) {
-                    ponerN(lx, y - 1, lz, BLOCK_NOPAL_CLADODIO);
-                    nx = lx; nz = lz;
-                }
-            }
-            if (leerN(nx, y, nz) != BLOCK_AIR) break;
-
-            ponerN(nx, y, nz, BLOCK_NOPAL_CLADODIO);
-            ejeX = nx; ejeZ = nz;
-            if (i - 1 < MAX_EJE) { ejeXPorPiso[i-1] = nx; ejeZPorPiso[i-1] = nz; }
+            if (leerN(worldX, y, worldZ) != BLOCK_AIR) break;      // tapado: hasta aqui llega
+            ponerN(worldX, y, worldZ, BLOCK_NOPAL_CLADODIO);
             topeTallo = y;
         }
-
-        // --- CLADODIOS ---
-        // Los brotes laterales arrancan justo encima de la base: sin tronco
-        // que "subir", la mata empieza a ensancharse desde abajo, que es la
-        // otra mitad de por que una nopalera se ve como un macizo y no como
-        // un arbol.
         const int primerBrote = baseY + 1;
+        const int altoReal = topeTallo - baseY;
 
-        // Coloca un cladodio si el hueco esta libre. Devuelve si lo puso.
+        // Poner una pieza si hay sitio. Nunca a mas de 4 del tallo (es lo que
+        // recorren las pasadas de pencas y tunas de mas abajo).
         auto poner = [&](int px, int py, int pz) {
             if (py < 1 || py >= CHUNK_HEIGHT - 1) return false;
+            if (std::abs(px - worldX) > 4 || std::abs(pz - worldZ) > 4) return false;
             if (leerN(px, py, pz) != BLOCK_AIR) return false;
             ponerN(px, py, pz, BLOCK_NOPAL_CLADODIO);
             return true;
         };
 
-        // Un cladodio con FORMA. `forma` elige el patron de crecimiento; el
-        // resultado son siempre bloques en la rejilla, pero la silueta cambia
-        // por completo de un ejemplar a otro.
-        auto brotarCladodio = [&](int cx, int cy, int cz, int dir, int forma) {
-            const int dx = dirs[dir][0], dz = dirs[dir][1];
-            // Perpendicular, para las formas que se abren de lado.
-            const int px_ = dirs[(dir + 2) % 4][0], pz_ = dirs[(dir + 2) % 4][1];
-            const int largo = 1 + rnd(cx * 31 + cz * 17 + forma, 3);   // 1..3
-            int x = cx, y = cy, z = cz, puestos = 0;
+        // ====================================================================
+        // ⭐ LA FORMA, SEGUN LOS NOPALES QUE CONSTRUYO EL JUGADOR
+        // ====================================================================
+        // PEDIDO: "analiza el nuevo mundo que cree para que te orientes de como
+        // quiero que se vean los nopales, revisa lo que hizo el jugador".
+        //
+        // En "Nuevo Mundo" (29-nov-2026) el jugador levanto dos nopales a mano,
+        // bloque a bloque. Leidos del guardado:
+        //   * EL GRANDE (10 de alto): tallo de UN bloque, recto. A media altura,
+        //     brazos HORIZONTALES de 1 a 3 pencas, por lados distintos y en
+        //     pisos distintos, alguno con una penca levantada en la punta. Y
+        //     arriba una COPA: tres pisos que se abren hacia arriba (radio ~1,
+        //     ~2, ~3.5) hasta un disco plano de ocho de ancho, con unas pocas
+        //     pencas sueltas encima.
+        //   * EL CHICO (6 de alto): el tallo y una CRUZ de brazos horizontales
+        //     de 1-2 pencas en tres pisos seguidos. Sin copa.
+        //   * TUNAS de los tres colores MEZCLADAS en la misma planta, en la
+        //     punta de los brazos, en el borde de la copa y sobre el tallo.
+        //
+        // Lo que habia (brazos que TREPABAN pegados al tallo) daba una columna
+        // gruesa; lo del jugador es un arbol: tallo fino, brazos tendidos y
+        // copa ancha. Eso es lo que se genera ahora.
 
-            // ================================================================
-            // CRECIMIENTO POR PASOS DE UNA SOLA CARA
-            // ================================================================
-            // REGLA: cada bloque nuevo toca al anterior POR UNA CARA. Nunca en
-            // diagonal.
-            //
-            // Antes varias formas hacian "x += dx; ++y;" en el mismo paso: eso
-            // mueve el bloque en diagonal, y dos cubos en diagonal NO se tocan
-            // por ninguna cara. El resultado eran pencas partidas, con huecos
-            // de aire entre ellas y sin conectar. Ahora un paso avanza EN UN
-            // SOLO EJE, asi que la planta siempre queda unida.
-            //
-            // `avanzar` coloca el bloque y devuelve si pudo; si algo estorba,
-            // el brote se detiene ahi en vez de saltarselo y dejar un hueco.
-            auto avanzar = [&](int ax, int ay, int az) -> bool {
-                x += ax; y += ay; z += az;
-                if (!poner(x, y, z)) return false;
+        // --- UN BRAZO: TENDIDO, EN HORIZONTAL ---
+        auto brazo = [&](int y0, int d, int largo, int sal) {
+            const int dx = dirs[d][0], dz = dirs[d][1];
+            int x = worldX, z = worldZ, puestos = 0;
+            for (int s = 0; s < largo; ++s) {
+                if (!poner(x + dx, y0, z + dz)) break;
+                x += dx; z += dz;
                 ++puestos;
-                return true;
-            };
-
-            switch (forma % 6) {
-                case 0:   // RECTA que sube en escalones
-                    for (int i = 0; i < largo; ++i) {
-                        if (!avanzar(dx, 0, dz)) return puestos;
-                        // El escalon es un paso VERTICAL aparte, no diagonal.
-                        if (i % 2 == 0 && !avanzar(0, 1, 0)) return puestos;
-                    }
-                    break;
-
-                case 1: { // EN L: sale recto y despues sube
-                    for (int i = 0; i < largo; ++i)
-                        if (!avanzar(dx, 0, dz)) return puestos;
-                    const int alto = 1 + rnd(cx + cz + 5, 2);
-                    for (int i = 0; i < alto; ++i)
-                        if (!avanzar(0, 1, 0)) return puestos;
-                    break;
-                }
-
-                case 2: { // EN T: sale recto y se abre a los dos lados
-                    for (int i = 0; i < largo; ++i) {
-                        if (!avanzar(dx, 0, dz)) return puestos;
-                        if (i % 2 == 0 && !avanzar(0, 1, 0)) return puestos;
-                    }
-                    // Los brazos salen del bloque actual: se tocan por una
-                    // cara, asi que la T queda unida.
-                    if (poner(x + px_, y, z + pz_)) ++puestos;
-                    if (poner(x - px_, y, z - pz_)) ++puestos;
-                    break;
-                }
-
-                case 3: { // EN Y: se bifurca en la punta
-                    for (int i = 0; i < largo; ++i) {
-                        if (!avanzar(dx, 0, dz)) return puestos;
-                        if (i % 2 == 0 && !avanzar(0, 1, 0)) return puestos;
-                    }
-                    // Cada brazo se apoya PRIMERO al lado y LUEGO sube, para
-                    // no quedar en diagonal respecto al tronco de la penca.
-                    if (poner(x + px_, y, z + pz_)) {
-                        ++puestos;
-                        if (poner(x + px_, y + 1, z + pz_)) ++puestos;
-                    }
-                    if (poner(x - px_, y, z - pz_)) {
-                        ++puestos;
-                        if (poner(x - px_, y + 1, z - pz_)) ++puestos;
-                    }
-                    break;
-                }
-
-                case 4: { // ENROLLADA: gira sobre si misma como una espiral
-                    int d = dir;
-                    for (int i = 0; i < largo + 2; ++i) {
-                        if (!avanzar(dirs[d][0], 0, dirs[d][1])) return puestos;
-                        if (i % 2 == 0 && !avanzar(0, 1, 0)) return puestos;
-                        if (i % 2 == 1) d = (d + 1) % 4;   // giro de 90 grados
-                    }
-                    break;
-                }
-
-                default: { // ESCALERA: un paso lateral y uno vertical
-                    for (int i = 0; i < largo; ++i) {
-                        if (!avanzar(dx, 0, dz)) return puestos;
-                        if (!avanzar(0, 1, 0))   return puestos;
-                    }
-                    // Remate lateral, pegado al ultimo bloque.
-                    if (poner(x + px_, y, z + pz_)) ++puestos;
-                    break;
-                }
             }
+            // La punta levantada: una penca montada sobre la ultima.
+            if (puestos == largo && largo >= 2 && rnd(sal, 100) < 35)
+                poner(x, y0 + 1, z);
             return puestos;
         };
 
-        // ====================================================================
-        // CUANTAS PENCAS Y POR DONDE BROTAN
-        // ====================================================================
-        // Datos de campo (INIFAP; FAO, El cultivo de Opuntia para produccion
-        // de forraje; SciELO MX 2014 'Rojo Pelon'):
-        //
-        //   - Una planta lleva 10.2 cladodios de media, con un rango medido de
-        //     1 a 18. El objetivo de 8-9 se queda corto: se sube a 7-13, que
-        //     cubre el grueso de ese rango sin llegar a los ejemplares record.
-        //
-        //   - LA REGLA DURA: la brotacion es UNICAMENTE PERIFERICA. Solo el
-        //     30% de las areolas de una penca brotan, y son las del contorno,
-        //     sobre todo el arco superior. Las caras planas NO brotan nunca.
-        //     Traducido: las pencas nuevas salen del BORDE de las anteriores,
-        //     no de su superficie, y con sesgo hacia arriba.
-        //
-        //   - La planta crece por PISOS: 1 nivel nuevo por temporada, hasta 3
-        //     en condiciones buenas. Por eso los brotes se reparten por altura
-        //     en vez de amontonarse.
-        //
-        //   - Los cladodios hijos no quedan en el plano del padre: la filotaxis
-        //     de areolas es helicoidal (~137 grados de divergencia), asi que
-        //     cada piso se gira respecto al anterior. Es lo que hace que la
-        //     mata se vea en volumen y no como una reja plana.
-        const int objetivo = 7 + rnd(77, 7);          // 7..13
-        const int posiciones = (topeTallo - primerBrote + 1) * 4;
-        int puestos = 0;
+        // ¿Lleva copa? Los grandes y enormes, siempre; los normales altos, a veces.
+        const bool conCopa = altoReal >= 5 && (talla >= 2 || rnd(57, 100) < 40);
+        const int radioCopa = !conCopa ? 0
+                            : talla == 3 ? 3 + rnd(61, 2)       // 3-4
+                            : talla == 2 ? 2 + rnd(61, 2)       // 2-3
+                                         : 2;
 
-        for (int pasada = 0; pasada < 2 && puestos < objetivo; ++pasada) {
-            for (int y = primerBrote; y <= topeTallo && puestos < objetivo; ++y) {
-                // GIRO HELICOIDAL POR PISO: 137 grados sobre 4 direcciones son
-                // 1.53 pasos, que se aproxima alternando 1 y 2. Ese desfase es
-                // justo lo que rompe la simetria de "cuatro pencas en cruz".
-                const int giro = ((y - primerBrote) * 3) / 2;
-
-                for (int k = 0; k < 4 && puestos < objetivo; ++k) {
-                    const int d = (k + giro) % 4;
-
-                    const int prob = (posiciones > 0)
-                                   ? (objetivo * 100) / posiciones : 100;
-                    if (pasada == 0 &&
-                        rnd(y * 41 + d * 97, 100) >= prob) continue;
-
-                    // Cada brote elige su propia forma: de ahi la variedad.
-                    const int forma = rnd(y * 137 + d * 211 + 7, 6);
-                    // Desde el EJE REAL de este piso, no desde la columna
-                    // original: el eje serpentea (ver "DONDE ESTA EL EJE").
-                    const int piso = y - baseY - 1;
-                    const int bx = (piso >= 0 && piso < MAX_EJE)
-                                 ? ejeXPorPiso[piso] : worldX;
-                    const int bz = (piso >= 0 && piso < MAX_EJE)
-                                 ? ejeZPorPiso[piso] : worldZ;
-                    puestos += brotarCladodio(bx, y, bz, d, forma);
+        // --- LOS BRAZOS ---
+        if (altoReal >= 2) {
+            // Abajo el tallo va pelado; arriba, lo que ocupe la copa.
+            const int desde = baseY + 1 + (altoReal >= 4 ? (altoReal * 3) / 10 : 1);
+            const int hasta = conCopa ? topeTallo - 3 : topeTallo - 1;
+            const int largoMax = talla == 0 ? 1 : talla == 1 ? 2 : 3;
+            int ultimoEn[4] = { -99, -99, -99, -99 };
+            int d = rnd(7, 4);
+            for (int y = desde; y <= hasta; ++y) {
+                // Un piso de cada tres queda sin brazos: se ve el tallo.
+                if (rnd(y * 41 + 3, 100) < 30) continue;
+                const int cuantos = 1 + rnd(y * 43 + 5, talla == 0 ? 2 : 3);     // 1-2 / 1-3
+                for (int k = 0; k < cuantos; ++k) {
+                    d = (d + 1 + rnd(y * 97 + k * 13, 2)) % 4;
+                    if (y - ultimoEn[d] < 2) continue;      // no dos pisos seguidos por el mismo lado
+                    const int largo = 1 + rnd(y * 29 + d, largoMax);
+                    if (brazo(y, d, largo, y * 131 + d * 17) > 0) ultimoEn[d] = y;
                 }
             }
         }
 
-        // --- PENCAS DOBLADAS ---
-        // Medido en Opuntia puberula: el 95% de los cladodios se inclinan
-        // menos de 50 grados respecto a la vertical, y el angulo baja cuanta
-        // menos luz reciben (Sortibran et al. 2005, Am. J. Bot. 92:700). O
-        // sea: una nopalera real no es un conjunto de placas verticales, tiene
-        // pencas dobladas por todas partes.
-        //
-        // Aqui una parte de las pencas ya colocadas se cambia por su version
-        // DIAGONAL. Se hace despues de generar, sobre las que quedaron sueltas
-        // (sin otra penca encima), que son las que en la planta real se
-        // vencen: las de dentro estan sujetas por las de alrededor.
-        for (int y = primerBrote; y <= topeTallo + 3; ++y) {
-            for (int dx = -4; dx <= 4; ++dx) {
-                for (int dz = -4; dz <= 4; ++dz) {
-                    const int cx = worldX + dx, cz = worldZ + dz;
-                    if (leerN(cx, y, cz) != BLOCK_NOPAL_CLADODIO) continue;
-                    // Solo las de la punta: si tiene penca encima, esta
-                    // sujeta y se queda recta.
-                    if (esCladodio(leerN(cx, y + 1, cz))) continue;
-                    // Un tercio se dobla: el resto sigue erecto, que es lo
-                    // predominante a pleno sol.
-                    if (rnd(cx * 53 + y * 31 + cz * 17, 100) >= 34) continue;
-                    ponerN(cx, y, cz, BLOCK_NOPAL_CLADODIO_DIAG);
-                }
-            }
-        }
-
-        // --- MATAS DE VARIAS PENCAS ---
-        // En una nopalera las pencas no van de una en una: se agolpan varias
-        // en el mismo sitio, superpuestas. Aqui algunas pencas del interior
-        // pasan a ser grupos de 2 o 3 en el mismo bloque.
-        //
-        // Solo las que tienen vecinos a los lados: son las del centro de la
-        // mata, donde de verdad se amontonan. Las del borde se quedan solas,
-        // que es como se ve la silueta de la planta.
-        for (int y = primerBrote; y <= topeTallo + 2; ++y) {
-            for (int dx = -4; dx <= 4; ++dx) {
-                for (int dz = -4; dz <= 4; ++dz) {
-                    const int cx = worldX + dx, cz = worldZ + dz;
-                    if (leerN(cx, y, cz) != BLOCK_NOPAL_CLADODIO) continue;
-
-                    // Cuantas pencas la rodean: mide si esta "dentro" de la mata.
-                    int vecinas = 0;
-                    if (esCladodio(leerN(cx - 1, y, cz))) ++vecinas;
-                    if (esCladodio(leerN(cx + 1, y, cz))) ++vecinas;
-                    if (esCladodio(leerN(cx, y, cz - 1))) ++vecinas;
-                    if (esCladodio(leerN(cx, y, cz + 1))) ++vecinas;
-                    if (vecinas < 2) continue;   // esta en el borde: se queda sola
-
-                    const int r = rnd(cx * 71 + y * 43 + cz * 29, 100);
-                    if (r >= 45) continue;       // menos de la mitad se agrupan
-
-                    // El eje sigue al vecino: si la mata se extiende en X, las
-                    // pencas se apilan en X, y asi el grupo queda alineado con
-                    // la planta en vez de cruzado.
-                    const bool enX = esCladodio(leerN(cx - 1, y, cz)) ||
-                                     esCladodio(leerN(cx + 1, y, cz));
-                    const bool tres = (r < 15);   // un tercio de los grupos, de 3
-                    ponerN(cx, y, cz,
-                             tres ? (enX ? BLOCK_NOPAL_CLADODIO_X3
-                                         : BLOCK_NOPAL_CLADODIO_Z3)
-                                  : (enX ? BLOCK_NOPAL_CLADODIO_X2
-                                         : BLOCK_NOPAL_CLADODIO_Z2));
-                }
-            }
-        }
-
-        // ====================================================================
-        // PENCAS QUE CRECEN ENTRE LAS OTRAS (RELLENO DE HUECOS)
-        // ====================================================================
-        // Los brotes salen del eje HACIA FUERA, asi que la mata queda con la
-        // estructura de un arbol: ramas que se separan y aire entre ellas. Una
-        // nopalera de verdad no se ve asi -- las pencas nuevas brotan tambien
-        // en los HUECOS que dejan las anteriores, encajandose entre ellas hasta
-        // que el conjunto se ve macizo y no se distinguen las "ramas".
-        //
-        // Es lo que hace la planta real: la brotacion es periferica, y el borde
-        // de una penca que mira a un hueco es tan valido como el que mira al
-        // exterior. Con el tiempo esos huecos se cierran.
-        //
-        // COMO SE DECIDE UN HUECO, Y POR QUE 2 VECINOS Y NO 3.
-        //
-        // Una celda de aire vale si esta arropada por 2 o mas pencas de sus 6
-        // caras. La primera version pedia 3, por miedo a macizar la planta, y
-        // el resultado fue que el relleno no se veia: +2% de pencas, 0.3 huecos
-        // por planta. La razon esta en el reparto real de la mata (medido sobre
-        // 285 plantas, contando los vecinos de cada celda de aire candidata):
-        //
-        //     0 vecinos  133.086      3 vecinos     176
-        //     1 vecino    10.058      4 vecinos      66
-        //     2 vecinos    3.162      5-6 vecinos    32
-        //
-        // Una mata de nopal es HUECA: las celdas con 3 caras ocupadas son el
-        // 5% de las que tienen 2. Pidiendo 3 se descartaban justo los
-        // intersticios que se querian cerrar.
-        //
-        // Con 2 el miedo resulta infundado, y tambien esta medido: la planta
-        // pasa de 16.9 a 21.9 pencas (+30%) y su caja envolvente sigue con un
-        // 76% de aire. Ni una de las 285 plantas queda macizada. Lo que cierra
-        // el relleno son los rincones; el contorno exterior tiene 0 o 1 vecino
-        // y no se toca nunca, que es lo que conserva la silueta.
-        //
-        // ⚠️ SE LEE EN UNA FOTO Y SE ESCRIBE DESPUES. Si se escribiera dentro
-        // del mismo bucle, una penca recien puesta contaria como vecina para la
-        // celda siguiente y el relleno se propagaria en cadena hasta macizar la
-        // planta entera -- el mismo efecto dominó que se queria evitar. Con dos
-        // fases, todas las decisiones se toman sobre el estado inicial.
-        {
-            struct Hueco { int x, y, z; };
-            Hueco pendientes[96];
-            int nPend = 0;
-
-            for (int y = primerBrote; y <= topeTallo + 2 && nPend < 96; ++y) {
-                for (int dx = -4; dx <= 4 && nPend < 96; ++dx) {
-                    for (int dz = -4; dz <= 4 && nPend < 96; ++dz) {
-                        const int cx = worldX + dx, cz = worldZ + dz;
-                        if (leerN(cx, y, cz) != BLOCK_AIR) continue;
-
-                        int alrededor = 0;
-                        if (esCladodio(leerN(cx - 1, y, cz))) ++alrededor;
-                        if (esCladodio(leerN(cx + 1, y, cz))) ++alrededor;
-                        if (esCladodio(leerN(cx, y, cz - 1))) ++alrededor;
-                        if (esCladodio(leerN(cx, y, cz + 1))) ++alrededor;
-                        if (esCladodio(leerN(cx, y - 1, cz))) ++alrededor;
-                        if (esCladodio(leerN(cx, y + 1, cz))) ++alrededor;
-
-                        // Con 0 o 1 vecino no es un hueco, es el exterior de la
-                        // planta: rellenarlo la hincharia y le comeria la
-                        // silueta.
-                        if (alrededor < 2) continue;
-
-                        // No todos los huecos se cierran: una mata con TODOS
-                        // los rincones rellenos vuelve a ser un bloque. Cuantos
-                        // mas vecinos, mas probable -- un hueco con 5 caras
-                        // ocupadas es casi seguro que se cierra, uno con 2 es
-                        // una posibilidad.
-                        const int prob = 40 + (alrededor - 2) * 18;   // 40..112
-                        if (rnd(cx * 97 + y * 59 + cz * 37, 100) >= prob) continue;
-
-                        pendientes[nPend].x = cx;
-                        pendientes[nPend].y = y;
-                        pendientes[nPend].z = cz;
-                        ++nPend;
+        // --- LA COPA ---
+        // Tres pisos que se abren hacia arriba y acaban en un disco plano a la
+        // altura de la punta del tallo. El borde no es un circulo perfecto: se
+        // le caen pencas al azar. Encima, unas pocas sueltas.
+        if (conCopa) {
+            for (int piso = 0; piso < 3; ++piso) {
+                const float r = (float)radioCopa - 1.3f * (float)(2 - piso) + 0.35f;
+                if (r < 0.9f) continue;
+                const int y = topeTallo - 2 + piso;
+                const int R = (int)r + 1;
+                for (int dx = -R; dx <= R; ++dx)
+                    for (int dz = -R; dz <= R; ++dz) {
+                        if (dx == 0 && dz == 0) continue;
+                        const float dist2 = (float)(dx * dx + dz * dz);
+                        if (dist2 > r * r) continue;
+                        const bool borde = dist2 > (r - 1.0f) * (r - 1.0f);
+                        if (borde && rnd(dx * 37 + dz * 91 + piso * 7 + 500, 100) < 22) continue;
+                        poner(worldX + dx, y, worldZ + dz);
                     }
+            }
+            for (int dx = -radioCopa + 1; dx <= radioCopa - 1; ++dx)
+                for (int dz = -radioCopa + 1; dz <= radioCopa - 1; ++dz) {
+                    if (rnd(dx * 53 + dz * 19 + 700, 100) >= 14) continue;
+                    if (!esCladodio(leerN(worldX + dx, topeTallo, worldZ + dz))) continue;
+                    poner(worldX + dx, topeTallo + 1, worldZ + dz);
                 }
-            }
-
-            for (int i = 0; i < nPend; ++i) {
-                const Hueco& hc = pendientes[i];
-                // Se vuelve a comprobar que sigue vacio: dos huecos de la lista
-                // no pueden solaparse, pero el aire pudo ocuparlo otra cosa.
-                if (leerN(hc.x, hc.y, hc.z) != BLOCK_AIR) continue;
-                ponerN(hc.x, hc.y, hc.z, BLOCK_NOPAL_CLADODIO);
-            }
-
-            // MEDIDO EN EL JUEGO (49 nopales de Mundo 1, con un diagnostico
-            // temporal que se retiro despues): la mata sale de 23.3 pencas de
-            // media (6 a 56), de las cuales 5.2 las pone este relleno (hasta
-            // 14), y ocupa 4.3 x 3.8 bloques en planta por 4.7 de alto.
-            //
-            // Es la cifra que importa para no pasarse: el objetivo de campo son
-            // 10.2 cladodios por planta con un rango de 1 a 18 (INIFAP; FAO), y
-            // aqui se cuentan tambien las pencas de enlace del eje y las del
-            // relleno, que en la planta real no son cladodios aparte sino parte
-            // del volumen de la mata.
+        } else if (altoReal >= 1 && rnd(19, 100) < 60) {
+            // Sin copa: el tallo acaba con un brote de lado, arriba del todo.
+            brazo(topeTallo, rnd(23, 4), 1, 991);
         }
+
 
         // --- PENCAS DE NOPAL DE CASTILLA ---
         // La penca es una pieza mas de la planta y SIEMPRE va pegada a un
@@ -19079,7 +20470,11 @@ public:
             // tres por planta la mayoria de los nopales se quedaban casi sin
             // fruto. Con este rango cada planta tiene donde fructificar sin
             // que la mata se llene de pencas.
-            const int maxPencas = 4 + rnd(919, 4);   // 4..7 por planta
+            // (Segun la talla: un nopal pequeno lleva un par de pencas; uno enorme, quince.)
+            const int maxPencas = talla == 0 ? 1 + rnd(919, 3)
+                                : talla == 1 ? 4 + rnd(919, 4)
+                                : talla == 2 ? 7 + rnd(919, 5)
+                                             : 10 + rnd(919, 6);
 
             for (int y = primerBrote; y <= topeTallo + 3 && pencas < maxPencas; ++y) {
                 for (int dx = -4; dx <= 4 && pencas < maxPencas; ++dx) {
@@ -19232,7 +20627,10 @@ public:
         // de arriba.
         {
             int tunas = 0;
-            const int maxTunas = 4 + rnd(613, 6);   // 4..9 por planta
+            const int maxTunas = talla == 0 ? 1 + rnd(613, 3)
+                               : talla == 1 ? 4 + rnd(613, 5)
+                               : talla == 2 ? 7 + rnd(613, 6)
+                                            : 10 + rnd(613, 8);
 
             // VARIEDAD DE LA PLANTA: un nopal da tunas de UN color, porque es
             // su variedad, no algo que cambie de fruto a fruto. Las tres se
@@ -19254,12 +20652,17 @@ public:
                 { 0,-1, 0},                       // debajo (el mas raro)
             };
 
-            for (int y = primerBrote; y <= topeTallo + 4 && tunas < maxTunas; ++y) {
+            // De arriba abajo: la copa y las puntas se llevan las primeras.
+            for (int y = topeTallo + 4; y >= primerBrote && tunas < maxTunas; --y) {
                 for (int dx = -4; dx <= 4 && tunas < maxTunas; ++dx) {
                     for (int dz = -4; dz <= 4 && tunas < maxTunas; ++dz) {
                         const int cx = worldX + dx, cz = worldZ + dz;
                         // SOLO sobre PENCA, no sobre cladodio.
-                        if (leerN(cx, y, cz) != BLOCK_NOPAL_FRUTO) continue;
+                        // (El jugador las puso tambien en la punta de los brazos y
+                        // en el borde de la copa, no solo en las pencas tiernas.)
+                        const BlockType anfitrion = leerN(cx, y, cz);
+                        const bool tierna = anfitrion == BLOCK_NOPAL_FRUTO;
+                        if (!tierna && !esCladodio(anfitrion)) continue;
 
                         // Una misma penca puede dar VARIAS tunas, repartidas
                         // por sus seis caras y de forma aleatoria.
@@ -19269,6 +20672,17 @@ public:
                             const int fz = cz + SITIOS[s][2];
                             if (fy < 1 || fy >= CHUNK_HEIGHT - 1) continue;
                             if (leerN(fx, fy, fz) != BLOCK_AIR) continue;
+
+                            // ⭐ SIN SITIO, NO HAY TUNA. PEDIDO: "que no puedan
+                            // generarse si hay un bloque tapando su
+                            // generacion". No basta con que su casilla este
+                            // libre: el fruto crece HACIA FUERA de la penca, y
+                            // si justo delante hay un bloque (una roca, un
+                            // muro, otra pieza del nopal) quedaria embutido
+                            // entre los dos. La casilla de mas alla tiene que
+                            // estar tambien al aire.
+                            if (leerN(fx + SITIOS[s][0], fy + SITIOS[s][1], fz + SITIOS[s][2]) != BLOCK_AIR)
+                                continue;
 
                             // UNA SOLA TUNA POR CARA: si ese hueco ya tiene un
                             // fruto pegado a otra penca, no se pone otro. Cada
@@ -19284,11 +20698,18 @@ public:
 
                             // El borde de arriba fructifica mucho mas que los
                             // laterales, y por debajo es raro que cuelguen.
-                            const int prob = (s == 0) ? 55 : (s == 5) ? 10 : 22;
+                            int prob = (s == 0) ? 55 : (s == 5) ? 10 : 22;
+                            if (!tierna) prob = (s == 0) ? 14 : (s == 5) ? 5 : 11;
                             if (rnd(cx * 31 + y * 17 + cz * 13 + s * 7, 100) >= prob)
                                 continue;
 
-                            ponerN(fx, fy, fz, variedad);
+                            // Colores mezclados en la misma planta, como las del
+                            // jugador: la variedad de la planta manda (la mitad)
+                            // y el resto sale de las otras dos.
+                            const int dadoColor = rnd(cx * 7 + y * 3 + cz * 5 + s * 11 + 77, 100);
+                            const BlockType estaTuna = dadoColor < 50 ? variedad
+                                                     : VARIEDADES[dadoColor % 3];
+                            ponerN(fx, fy, fz, estaTuna);
                             ++tunas;
                         }
                     }
@@ -19447,7 +20868,136 @@ public:
             generarOcote(worldX, baseY, worldZ, altura,
                          EspeciePino::PSEUDOSTROBUS);
             generarRaicesArbol(worldX, baseY, worldZ, altura, 983);
+        } else if (tipoArbol == 15) {
+            generarMezquite(worldX, baseY, worldZ);
+        } else if (tipoArbol == 16) {
+            // ⭐ DALBERGIA (granadillo): mediano, de fuste recto y copa redonda.
+            generarFrondosa(worldX, baseY, worldZ, BLOCK_WOOD_DALBERGIA, BLOCK_LEAVES_DALBERGIA, 5, 3, 3, false);
+        } else if (tipoArbol == 17) {
+            // ⭐ CAMPECHE (palo de tinte): bajo, de tronco retorcido y copa
+            // ancha e irregular.
+            generarFrondosa(worldX, baseY, worldZ, BLOCK_WOOD_CAMPECHE, BLOCK_LEAVES_CAMPECHE, 3, 2, 3, true);
+        } else if (tipoArbol == 18) {
+            // ⭐ PARKINSONIA ACULEATA (palo verde): arbolillo de tronco verde y
+            // torcido, de copa abierta y ligera.
+            generarFrondosa(worldX, baseY, worldZ, BLOCK_WOOD_PARKINSONIA, BLOCK_LEAVES_PARKINSONIA, 2, 2, 3, true);
+        } else if (tipoArbol == 19) {
+            // ⭐ GUAYACAN: bajo, de fuste recto y corto y copa densa y redonda.
+            generarFrondosa(worldX, baseY, worldZ, BLOCK_WOOD_GUAYACAN, BLOCK_LEAVES_GUAYACAN, 3, 2, 2, false);
         }
+    }
+
+    // ⭐ UN ARBOL DE HOJA ANCHA, A MEDIDA. PEDIDO: "actualice y anadi mas cosas,
+    // agregalas" (la dalbergia y el campeche). Un fuste de `fuste` a
+    // `fuste + mas` bloques --que se tuerce a media altura si es `torcido`--,
+    // dos o tres ramas cortas arriba y una copa redondeada de radio `radio`,
+    // mas ancha que alta y deshilachada por el borde. Sale de la posicion:
+    // el mismo arbol se genera igual siempre.
+    void generarFrondosa(int worldX, int baseY, int worldZ, BlockType TRONCO, BlockType HOJA,
+                         int fuste, int mas, int radio, bool torcido) {
+        uint32_t h = (uint32_t)worldX * 83492791u ^ (uint32_t)worldZ * 2971215073u ^ (uint32_t)TRONCO * 97u;
+        auto dado = [&h]() { h ^= h << 13; h ^= h >> 17; h ^= h << 5; return h; };
+        dado();
+        auto pon = [&](int x, int y, int z, BlockType b, bool soloAire) {
+            if (y < 1 || y >= CHUNK_HEIGHT - 1) return;
+            const BlockType hay = getBlock(x, y, z);
+            if (soloAire ? hay == BLOCK_AIR : (hay == BLOCK_AIR || hay == HOJA || hay == BLOCK_TALLGRASS))
+                setBlock(x, y, z, b);
+        };
+        const int alto = fuste + (int)(dado() % (uint32_t)(mas + 1));
+        int cx = worldX, cz = worldZ;
+        const int codo = torcido ? 1 + (int)(dado() % 2u) : alto + 9;
+        for (int i = 0; i < alto; ++i) {
+            if (i == codo) {
+                pon(cx, baseY + i, cz, TRONCO, false);       // el codo, con sus dos piezas
+                cx += (int)(dado() % 3u) - 1; cz += (int)(dado() % 3u) - 1;
+            }
+            pon(cx, baseY + i, cz, TRONCO, false);
+        }
+        // Ramas: dos o tres, cortas, hacia fuera y hacia arriba.
+        const int ramas = 2 + (int)(dado() % 2u);
+        static const int DIR[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+        const int giro = (int)(dado() % 4u);
+        for (int k = 0; k < ramas; ++k) {
+            const int* d = DIR[(giro + k) % 4];
+            pon(cx + d[0], baseY + alto - 1, cz + d[1], TRONCO, false);
+            pon(cx + d[0] * 2, baseY + alto, cz + d[1] * 2, TRONCO, false);
+        }
+        pon(cx, baseY + alto, cz, TRONCO, false);
+        // La copa: un elipsoide achatado, centrado un poco por encima del fuste.
+        const int cy = baseY + alto + 1;
+        const int rv = radio - 1 < 2 ? 2 : radio - 1;          // medio alto
+        for (int dy = -1; dy <= rv; ++dy)
+            for (int dx = -radio; dx <= radio; ++dx)
+                for (int dz = -radio; dz <= radio; ++dz) {
+                    const float fx = (float)dx / ((float)radio + 0.4f), fz = (float)dz / ((float)radio + 0.4f);
+                    const float fy = (float)dy / ((float)rv + 0.4f);
+                    const float d2 = fx * fx + fz * fz + fy * fy;
+                    if (d2 > 1.0f) continue;
+                    if (d2 > 0.62f && (dado() % (torcido ? 3u : 4u)) == 0u) continue;     // el borde, ralo
+                    pon(cx + dx, cy + dy, cz + dz, HOJA, true);
+                }
+    }
+
+    // ⭐ EL MEZQUITE (Prosopis). PEDIDO: "anade este arbol: Mezquite".
+    //
+    // Nada que ver con un pino: es bajo (de 4 a 7 bloques), con el tronco
+    // corto y TORCIDO que se abre pronto en dos o tres brazos, y una copa
+    // mucho mas ancha que alta, abierta y aparasolada, que deja pasar la luz.
+    // Todo sale de la posicion, asi que el mismo arbol se genera igual siempre.
+    void generarMezquite(int worldX, int baseY, int worldZ) {
+        uint32_t h = (uint32_t)worldX * 73856093u ^ (uint32_t)worldZ * 19349663u;
+        auto dado = [&h]() { h ^= h << 13; h ^= h >> 17; h ^= h << 5; return h; };
+        dado();
+        auto pon = [&](int x, int y, int z, BlockType b, bool soloAire) {
+            if (y < 1 || y >= CHUNK_HEIGHT - 1) return;
+            const BlockType hay = getBlock(x, y, z);
+            if (soloAire ? hay == BLOCK_AIR : (hay == BLOCK_AIR || hay == BLOCK_LEAVES_MEZQUITE || hay == BLOCK_TALLGRASS))
+                setBlock(x, y, z, b);
+        };
+        // El tronco: corto, y a media altura se tuerce un bloque.
+        const int alto = 2 + (int)(dado() % 2u);            // 2 o 3 de fuste
+        const int tx = (int)(dado() % 3u) - 1, tz = (int)(dado() % 3u) - 1;
+        int cx = worldX, cz = worldZ;
+        for (int i = 0; i < alto; ++i) pon(cx, baseY + i, cz, BLOCK_WOOD_MEZQUITE, false);
+        cx += tx; cz += tz;
+        pon(cx, baseY + alto - 1, cz, BLOCK_WOOD_MEZQUITE, false);     // el codo
+        pon(cx, baseY + alto, cz, BLOCK_WOOD_MEZQUITE, false);
+        // Los brazos: dos o tres, que suben abriendose.
+        const int brazos = 2 + (int)(dado() % 2u);
+        const int copaY = baseY + alto + 2;
+        static const int DIR[8][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 }, { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } };
+        const int giro = (int)(dado() % 8u);
+        int puntas[3][2];
+        for (int k = 0; k < brazos; ++k) {
+            const int* d = DIR[(giro + k * 3) % 8];
+            const int largo = 2 + (int)(dado() % 2u);
+            int bx = cx, bz = cz, by = baseY + alto;
+            for (int s = 0; s < largo; ++s) {
+                bx += d[0]; bz += d[1];
+                if (s % 2 == 0) ++by;
+                pon(bx, by, bz, BLOCK_WOOD_MEZQUITE, false);
+            }
+            puntas[k][0] = bx; puntas[k][1] = bz;
+        }
+        // La copa: un parasol ancho y bajo sobre cada brazo y sobre el centro,
+        // rala por los bordes (el mezquite da sombra clara).
+        auto parasol = [&](int ox, int oz, int oy, int radio) {
+            for (int dy = 0; dy <= 2; ++dy) {
+                const int r = dy == 0 ? radio : (dy == 1 ? radio - 1 : radio - 2);
+                if (r < 0) continue;
+                for (int dx = -r; dx <= r; ++dx)
+                    for (int dz = -r; dz <= r; ++dz) {
+                        const int d2 = dx * dx + dz * dz;
+                        if (d2 > r * r + 1) continue;
+                        // El borde, deshilachado.
+                        if (d2 >= r * r - 1 && (dado() % 3u) == 0u) continue;
+                        pon(ox + dx, oy + dy, oz + dz, BLOCK_LEAVES_MEZQUITE, true);
+                    }
+            }
+        };
+        parasol(cx, cz, copaY, 2);
+        for (int k = 0; k < brazos; ++k) parasol(puntas[k][0], puntas[k][1], copaY, 2 + (int)(dado() % 2u));
     }
 
     // Función de población: añade vegetación y decoraciones
@@ -19685,9 +21235,41 @@ public:
 
         chunk->setBlock(localX, y, localZ, type);
 
+        // ⭐ VHFE: LOS EVENTOS QUE DESPIERTAN AL AGUA.
+        //   * Un bloque puesto donde habia agua NO la borra: la desplaza a los
+        //     huecos de alrededor (lo que no quepa en ningun sitio se pierde, y
+        //     se cuenta en el log).
+        //   * Un bloque que se quita o se pone junto al agua la despierta.
+        if (habia != type && !vhfeDesplazando) {
+            const bool eraAgua = habia == BLOCK_WATER || Compuesto::Agua::esAgua(habia);
+            if (eraAgua && type != BLOCK_AIR && !esAguaCualquiera(type) &&
+                !Compuesto::Agua::tieneCorriente(habia) && !Compuesto::Agua::esOrilla(habia)) {
+                vhfeDesplazando = true;
+                MundoVHFE m(this);
+                vhfe.desplazar(m, x, y, z, Compuesto::Agua::volumenDe(habia));
+                vhfeDesplazando = false;
+            }
+            if (!eraAgua || type == BLOCK_AIR) despertarVecinos(x, y, z);
+        }
+        // El pasto que queda debajo de lo recien puesto: a tierra en un minuto.
+        if (y > 0 && tapaElPasto(type) && pastoTapado.size() < 4096 && esPastoVivo(getBlock(x, y - 1, z)))
+            pastoTapado.push_back(PastoTapado{ x, y - 1, z, glfwGetTime() + 60.0 });
+
         // ⭐ Apuntar el chunk si tiene horno encendido: es lo que permite
         // animar su fuego sin escanear el mundo entero cada cuadro.
         anotarHorno(chunkPos, type, habia);
+        // Un horno que deja de serlo: lo que tenia dentro cae al suelo (lo
+        // hace actualizarHornos, que es quien sabe tirar items).
+        if (esHorno(habia) && !esHorno(type)) {
+            std::lock_guard<std::mutex> lk(g_hornosQuitadosMutex);
+            g_hornosQuitados.push_back(Vec3i(x, y, z));
+        }
+        // Algo macizo que deja de estar: los cristales que tuviera agarrados
+        // se sueltan (lo hace actualizarCristales).
+        if (habia != BLOCK_AIR && type == BLOCK_AIR && !Mineral::esCristal(habia) && !esAguaCualquiera(habia)) {
+            std::lock_guard<std::mutex> lk(g_hornosQuitadosMutex);
+            if (g_rocaQuitada.size() < 4096) g_rocaQuitada.push_back(Vec3i(x, y, z));
+        }
 
         // ⭐ Recalcular la luz del chunk: la pasada vertical de la columna
         // afectada más el re-derrame del gradiente alrededor (con propagación
@@ -20053,14 +21635,183 @@ public:
     }
 
     // Encolar una celda.
-    void scheduleWaterUpdate(int x, int y, int z) {
-        // No se encola lo que ya no existe: evita que la cola se llene de
-        // posiciones muertas que luego resucitarian chunks.
-        if (!chunkCargadoEn(x, z)) return;
-        if (waterUpdateQueue.size() >= 20000) return;
-        if (!aguaEnCola.insert(Vec3i(x, y, z)).second) return;
-        waterUpdateQueue.push(PendienteAgua{ x, y, z });
+    // ⭐ VHFE (VHFE.h): EL MOTOR HIDRAULICO.
+    // La cola de antes (waterUpdateQueue) ya no se usa: las celdas despiertas
+    // las lleva el motor, en regiones dispersas que salen de un pool.
+    VHFE::Motor vhfe;
+
+    // ⭐ EL PASTO TAPADO SE MUERE. PEDIDO: "si pones un nivel o bloque encima
+    // de un bloque o nivel de pasto, este en 1 minuto se vuelve tierra".
+    // Se apunta al tapar y se mira al minuto; si sigue tapado, pasa a tierra
+    // conservando su altura (y si estaba mojado, a tierra mojada).
+    struct PastoTapado { int x, y, z; double cuando; };
+    std::vector<PastoTapado> pastoTapado;
+    static bool esPastoVivo(BlockType b) { return b == BLOCK_GRASS_MOJADA || bloqueBaseDe(b) == BLOCK_GRASS; }
+    static bool tapaElPasto(BlockType b) {
+        return b != BLOCK_AIR && !esAguaCualquiera(b) && (isBlockSolid(b) || esNivelParcial(b));
     }
+    void revisarPastoTapado(double ahoraT) {
+        for (size_t i = 0; i < pastoTapado.size();) {
+            const PastoTapado p = pastoTapado[i];
+            if (ahoraT < p.cuando) { ++i; continue; }
+            pastoTapado[i] = pastoTapado.back();
+            pastoTapado.pop_back();
+            if (!chunkCargadoEn(p.x, p.z)) continue;
+            const BlockType b = getBlock(p.x, p.y, p.z);
+            if (!esPastoVivo(b) || !tapaElPasto(getBlock(p.x, p.y + 1, p.z))) continue;
+            const BlockType tierra = b == BLOCK_GRASS_MOJADA ? BLOCK_DIRT_MOJADA
+                                   : conNivel(BLOCK_DIRT, esNivelParcial(b) ? nivelDe(b) : 8);
+            setBlock(p.x, p.y, p.z, tierra);
+        }
+    }
+    std::vector<Vec3i> chunksConAguaSucia;
+    bool vhfeDesplazando = false;
+    int vhfePresupuesto = 1200;             // celdas por paso; se ajusta solo al tiempo medido
+    double vhfeMs = 0.0, vhfeMsPeor = 0.0;
+    long long vhfeCeldas = 0;
+    int vhfePasos = 0;
+    double vhfeInforme = 0.0;
+    double vhfeDespiertaDesde = -1.0;       // desde cuando hay agua moviendose sin parar
+    double vhfeUltimoRemallado = 0.0;       // el ultimo chunk remallado por agua (en inundacion)
+
+    // El mundo, visto por el motor.
+    //
+    // ⚡ CON MEMORIA DE CHUNK Y DE CELDA. El motor pregunta por la misma celda
+    // tres veces seguidas (¿pasa?, ¿es manantial?, ¿cuanto tiene?) y por celdas
+    // del mismo chunk casi siempre. Ir a `getBlock` cada vez eran tres busquedas
+    // en el mapa de chunks por pregunta: medido, ~5 us por celda. Esto guarda
+    // los ultimos chunks y la ultima celda leida. Vale solo durante un paso (en
+    // el hilo principal nadie descarga chunks a mitad), y se crea uno por paso.
+    struct MundoVHFE {
+        World* w;
+        static constexpr int RANURAS = 16;
+        int cxDe[RANURAS], czDe[RANURAS];
+        Chunk* chunkDe[RANURAS];
+        bool cargadoDe[RANURAS];
+        bool hay[RANURAS];
+        int ux = 0, uy = -1, uz = 0;        // la ultima celda leida
+        BlockType ub = BLOCK_AIR;
+
+        explicit MundoVHFE(World* mundo) : w(mundo) { for (int i = 0; i < RANURAS; ++i) hay[i] = false; }
+
+        static bool esLiquida(BlockType b) { return b == BLOCK_WATER || Compuesto::Agua::esAgua(b); }
+        int ranura(int cx, int cz) {
+            const int r = (int)(((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & (RANURAS - 1);
+            if (!hay[r] || cxDe[r] != cx || czDe[r] != cz) {
+                hay[r] = true; cxDe[r] = cx; czDe[r] = cz;
+                chunkDe[r] = w->getChunk(Vec3i(cx, 0, cz));
+                cargadoDe[r] = chunkDe[r] != nullptr && w->chunkCargadoEn(cx * CHUNK_SIZE, cz * CHUNK_SIZE);
+            }
+            return r;
+        }
+        BlockType leer(int x, int y, int z) {
+            if (x == ux && y == uy && z == uz) return ub;
+            const int r = ranura(x >> 4, z >> 4);
+            ux = x; uy = y; uz = z;
+            ub = chunkDe[r] ? chunkDe[r]->getBlock(x & 15, y, z & 15) : BLOCK_AIR;
+            return ub;
+        }
+        int volumen(int x, int y, int z) {
+            if (y < 0 || y >= CHUNK_HEIGHT) return 0;
+            const BlockType b = leer(x, y, z);
+            return esLiquida(b) ? Compuesto::Agua::volumenDe(b) : 0;
+        }
+        bool pasa(int x, int y, int z) {
+            if (y < 0 || y >= CHUNK_HEIGHT) return false;
+            const BlockType b = leer(x, y, z);
+            return b == BLOCK_AIR || esLiquida(b);
+        }
+        // El cauce de los rios y la orilla del mar: frontera de nivel fijo.
+        bool manantial(int x, int y, int z) {
+            if (y < 0 || y >= CHUNK_HEIGHT) return false;
+            const BlockType b = leer(x, y, z);
+            return Compuesto::Agua::esAgua(b) && (Compuesto::Agua::tieneCorriente(b) || Compuesto::Agua::esOrilla(b));
+        }
+        // ⭐ LA BARRERA DE LA ARENA Y LA GRAVA (ver VHFE::capacidadDe).
+        // Sobre arena o grava de la superficie -- la celda que tiene arena o
+        // grava justo debajo y nada de agua encima -- solo cabe UNA lamina, la
+        // del nivel minimo. No es un bloque ni se ve: es un tope del motor. El
+        // agua no se amontona en una playa ni en la orilla de un rio; el fondo
+        // de un rio o de un lago (con agua encima) no cuenta, es agua honda.
+        static bool esArenaOGrava(BlockType b) {
+            if (b == BLOCK_SAND || b == BLOCK_GRAVEL || b == BLOCK_SAND_MOJADA || b == BLOCK_CLAY_SAND) return true;
+            if (esNivelParcial(b)) { const BlockType base = bloqueBaseDe(b); return base == BLOCK_SAND || base == BLOCK_GRAVEL; }
+            return false;
+        }
+        int capacidad(int x, int y, int z) {
+            if (y <= 0 || y + 1 >= CHUNK_HEIGHT) return VHFE::LLENO;
+            // Con agua honda encima esto es el FONDO de un rio o un lago, no la orilla.
+            {
+                const BlockType arriba = leer(x, y + 1, z);
+                if (esLiquida(arriba) && Compuesto::Agua::volumenDe(arriba) >= VHFE::LLENO / 2) return VHFE::LLENO;
+            }
+            // Se mira hacia abajo, a traves del aire y de las laminas: si lo
+            // primero que hay es arena o grava, esta celda esta sobre una
+            // playa. Pegada a ella cabe la lamina; mas arriba, nada (el agua
+            // no se amontona encima de la lamina ni pasa volando por encima).
+            for (int k = 1; k <= 6 && y - k >= 0; ++k) {
+                const BlockType b = leer(x, y - k, z);
+                if (esArenaOGrava(b)) return k == 1 ? Compuesto::Agua::LAMINA : 0;
+                if (b != BLOCK_AIR && !(esLiquida(b) && Compuesto::Agua::volumenDe(b) <= Compuesto::Agua::LAMINA)) return VHFE::LLENO;
+            }
+            return VHFE::LLENO;
+        }
+        void poner(int x, int y, int z, int v) {
+            const int r = ranura(x >> 4, z >> 4);
+            if (chunkDe[r]) w->ponerVolumenDeAguaEn(chunkDe[r], Vec3i(x >> 4, 0, z >> 4), x, y, z, v);
+            uy = -1;                        // lo leido ya no vale
+        }
+        bool cargado(int x, int z) { return cargadoDe[ranura(x >> 4, z >> 4)]; }
+    };
+    static_assert(CHUNK_SIZE == 16, "MundoVHFE supone chunks de 16");
+
+    void apuntarAguaSucia(const Vec3i& pos) {
+        Chunk* c = getChunk(pos);
+        if (!c || c->aguaSucia) return;
+        c->aguaSucia = true;
+        chunksConAguaSucia.push_back(pos);
+    }
+
+    void scheduleWaterUpdate(int x, int y, int z) {
+        if (!chunkCargadoEn(x, z)) return;
+        vhfe.despertar(x, y, z);
+    }
+
+public:
+    const VHFE::Motor& motorHidraulico() const { return vhfe; }
+
+    // Dejar `v` (de 256) de agua en una celda. Entre agua y agua, o entre agua
+    // y aire, no cambia la luz (el agua compuesta deja pasar el cielo igual que
+    // el aire), asi que se escribe por el camino rapido: sin recalcular la luz
+    // y sin remallar al momento.
+    void ponerVolumenDeAgua(int x, int y, int z, int v) {
+        if (y < 0 || y >= CHUNK_HEIGHT) return;
+        if (t_gen) { setBlock(x, y, z, Compuesto::Agua::conVolumen(getBlock(x, y, z), v)); return; }
+        const Vec3i chunkPos((int)floor((float)x / CHUNK_SIZE), 0, (int)floor((float)z / CHUNK_SIZE));
+        Chunk* chunk = getChunk(chunkPos);
+        if (chunk) ponerVolumenDeAguaEn(chunk, chunkPos, x, y, z, v);
+    }
+    // Lo mismo cuando ya se sabe el chunk (el motor lo lleva en su memoria).
+    void ponerVolumenDeAguaEn(Chunk* chunk, const Vec3i& chunkPos, int x, int y, int z, int v) {
+        if (y < 0 || y >= CHUNK_HEIGHT) return;
+        const int localX = x - chunkPos.x * CHUNK_SIZE, localZ = z - chunkPos.z * CHUNK_SIZE;
+        const BlockType habia = chunk->getBlock(localX, y, localZ);
+        const BlockType nueva = Compuesto::Agua::conVolumen(habia, v);
+        if (nueva == habia) return;
+        if (!(habia == BLOCK_AIR || Compuesto::Agua::esAgua(habia))) { setBlock(x, y, z, nueva); return; }
+        const bool yaSucia = chunk->aguaSucia;
+        chunk->ponerAguaSinRemallar(localX, y, localZ, nueva);
+        chunk->isModified = true;
+        if (!yaSucia) chunksConAguaSucia.push_back(chunkPos);
+        // En el borde, la superficie del chunk de al lado tambien cambia (las esquinas se interpolan).
+        if (localX == 0) apuntarAguaSucia(Vec3i(chunkPos.x - 1, 0, chunkPos.z));
+        if (localX == CHUNK_SIZE - 1) apuntarAguaSucia(Vec3i(chunkPos.x + 1, 0, chunkPos.z));
+        if (localZ == 0) apuntarAguaSucia(Vec3i(chunkPos.x, 0, chunkPos.z - 1));
+        if (localZ == CHUNK_SIZE - 1) apuntarAguaSucia(Vec3i(chunkPos.x, 0, chunkPos.z + 1));
+        if (habia == BLOCK_AIR) absorberDebajo(x, y, z);          // el suelo de debajo se moja
+    }
+
+private:
 
     // ========================================================================
     // ⭐ EL FLUJO DEL AGUA: LAS REGLAS DE MINECRAFT
@@ -20197,66 +21948,131 @@ public:
         }
     }
 
+    // ⭐ EL MOTOR HIDRAULICO, A TODO LO QUE DA EL TIEMPO.
+    //
+    // PEDIDO: "haz que en microsegundos se mueva y expanda o fluya el agua,
+    // super rapido". Se daba UN paso 20 veces por segundo, y en un paso el agua
+    // avanza una casilla: el frente de una inundacion iba a 20 bloques por
+    // segundo aunque el paso costase unas decimas de milisegundo y sobrara
+    // casi todo el tiempo. Ahora, cada vez que se llama (una por fotograma) da
+    // PASOS SEGUIDOS -- hasta VHFE_PASOS_MAX -- mientras quede agua despierta
+    // y no se pase de VHFE_MS_TOPE: un charco pequeno se asienta en un par de
+    // fotogramas, y una inundacion grande usa su milisegundo y medio y sigue
+    // en el siguiente, sin tirar los FPS.
+    //
+    // Solo trabaja el agua DESPIERTA; un lago quieto no pasa por aqui.
+    //
+    // ⭐ Y SIN COMERSE LOS FPS. PEDIDO: "arregla que el agua consume muchos fps
+    // [...] que el agua se mantenga super bien y no gaste nada". MEDIDO en un
+    // mundo inundado (34.000 celdas despiertas que no acaban nunca): el agua
+    // gastaba de 2 a 2,6 ms de CADA fotograma, siempre, mas un remallado de
+    // chunk cada pocos fotogramas.
+    //   - Mover una celda era diez veces mas caro en el juego que en las
+    //     pruebas, por la paleta del subchunk (ver PalettedStorage::compactar).
+    //   - El tope de tiempo era el mismo durara lo que durara. Ahora hay una
+    //     RAFAGA: los primeros VHFE_RAFAGA_S segundos de un movimiento van a
+    //     todo el tope (romper una presa, vaciar un cubo: se nota al momento);
+    //     si el agua sigue sin parar pasado ese tiempo -- una inundacion --,
+    //     el tope baja a VHFE_MS_SOSTENIDO. Y con el fotograma apurado, la
+    //     mitad.
+    //   - En una inundacion se remalla UN chunk cada decima de segundo, no
+    //     uno por fotograma.
+    static constexpr int VHFE_PASOS_MAX = 12;
+    static constexpr double VHFE_MS_TOPE = 1.2;
+    static constexpr double VHFE_MS_SOSTENIDO = 0.40;
+    static constexpr double VHFE_RAFAGA_S = 2.0;
+    static constexpr float VHFE_CPU_APURADA_MS = 13.0f;
     void updateWaterFlow() {
         PROFILE_SCOPE("World::updateWaterFlow");
         try {
-            // Solo lo que ya estaba en cola: lo que se encole ahora espera al
-            // siguiente tick, y asi el agua avanza un bloque por tick.
-            int quedan = (int)waterUpdateQueue.size();
-            if (quedan > MAX_WATER_UPDATES_PER_TICK)
-                quedan = MAX_WATER_UPDATES_PER_TICK;
-
-            while (quedan-- > 0) {
-                const PendienteAgua pos = waterUpdateQueue.front();
-                waterUpdateQueue.pop();
-                aguaEnCola.erase(Vec3i(pos.x, pos.y, pos.z));
-
-                const int x = pos.x;
-                const int y = pos.y;
-                const int z = pos.z;
-                if (y < 1 || y >= CHUNK_HEIGHT - 1) continue;
-
-                // Entre encolar y procesar el chunk pudo descargarse, y
-                // setBlock lo resucitaria entero.
-                if (!chunkCargadoEn(x, z)) continue;
-
-                const BlockType actual = getBlock(x, y, z);
-                if (!esAguaCualquiera(actual)) continue;
-
-                // Sin ver a todos sus vecinos, una celda se secaria por error.
-                // Se recalcula al volver a cargar el chunk de al lado.
-                if (!AguaFlujo::esFuente(actual) &&
-                    (!chunkCargadoEn(x + 1, z) || !chunkCargadoEn(x - 1, z) ||
-                     !chunkCargadoEn(x, z + 1) || !chunkCargadoEn(x, z - 1)))
-                    continue;
-
-                // Un chunk sin cargar se ve como pared: el agua no entra.
-                auto get = [&](int dx, int dy, int dz) -> BlockType {
-                    if (!chunkCargadoEn(x + dx, z + dz)) return BLOCK_STONE;
-                    return getBlock(x + dx, y + dy, z + dz);
-                };
-
-                const AguaFlujo::Plan plan = AguaFlujo::planear(get);
-
-                if (plan.propia != actual) {
-                    setBlock(x, y, z, plan.propia);
-                    despertarVecinos(x, y, z);
+            const double t0 = glfwGetTime();
+            int hechas = 0, dados = 0;
+            double ms = 0.0;
+            double tope = VHFE_MS_TOPE;
+            if (vhfe.celdasActivas() > 0) {
+                if (vhfeDespiertaDesde < 0.0) vhfeDespiertaDesde = t0;
+                if (t0 - vhfeDespiertaDesde > VHFE_RAFAGA_S) tope = VHFE_MS_SOSTENIDO;
+                if (msCpuSuavizado > VHFE_CPU_APURADA_MS) tope *= 0.5;
+                tope *= opF(Opciones::AGUA_TIEMPO);   // NADO > TIEMPO PARA EL AGUA
+                MundoVHFE m(this);
+                while (dados < VHFE_PASOS_MAX && vhfe.celdasActivas() > 0) {
+                    hechas += vhfe.paso(m, vhfePresupuesto);
+                    ++dados;
+                    ms = (glfwGetTime() - t0) * 1000.0;
+                    if (ms >= tope) break;
                 }
-                if (!esAguaCualquiera(plan.propia)) continue;
-
-                absorberDebajo(x, y, z);
-
-                for (int i = 0; i < plan.n; ++i) {
-                    const AguaFlujo::Escritura& e = plan.esc[i];
-                    setBlock(x + e.dx, y + e.dy, z + e.dz, e.tipo);
-                    scheduleWaterUpdate(x + e.dx, y + e.dy, z + e.dz);
-                }
+            } else {
+                vhfeDespiertaDesde = -1.0;          // todo en reposo: la proxima vez, rafaga
+            }
+            if (hechas > 0) {
+                vhfeMs += ms;
+                if (ms > vhfeMsPeor) vhfeMsPeor = ms;
+                vhfeCeldas += hechas;
+                vhfePasos += dados;
+                // Que UN paso no se coma el tope el solo (si no, no habria tanda).
+                if (dados == 1 && ms > tope * 1.3) vhfePresupuesto = vhfePresupuesto * 3 / 4;
+                else if (ms < tope * 0.7 && dados == VHFE_PASOS_MAX) vhfePresupuesto = vhfePresupuesto * 5 / 4;
+                // (El suelo era 150 celdas por paso: en una inundacion, un solo
+                // paso ya se pasaba del tope sostenido. Con 40 el tope se cumple.)
+                if (vhfePresupuesto < 40) vhfePresupuesto = 40;
+                if (vhfePresupuesto > 6000) vhfePresupuesto = 6000;
             }
 
+            if (!pastoTapado.empty()) revisarPastoTapado(glfwGetTime());
+
+            // El remallado, espaciado: cada chunk con agua que cambio, como mucho
+            // 5 veces por segundo, y no mas de dos chunks por paso (remallar un
+            // chunk entero es lo caro: medido, era lo que bajaba los FPS).
+            const double ahoraT = glfwGetTime();
+            int remallados = 0;
+            for (size_t i = 0; i < chunksConAguaSucia.size();) {
+                Chunk* c = getChunk(chunksConAguaSucia[i]);
+                // ⚠️ UNO por paso y cada chunk como mucho 2 veces por segundo. Con una
+                // inundacion grande (decenas de miles de celdas despiertas) pedir dos
+                // por paso eran 40 remallados por segundo: los trabajadores no daban
+                // abasto, los chunks RECIEN EDITADOS por el jugador esperaban cola y
+                // la superficie se veia parpadear.
+                // (Con el agua yendo rapido, medio segundo entre remallados
+                // se notaba: el agua ya estaba en su sitio y se seguia viendo
+                // la de antes. Con pocas zonas en cola se remalla cada 0,15 s;
+                // en una inundacion grande se mantiene el freno de siempre.)
+                const bool pocas = chunksConAguaSucia.size() <= 6;   // 2026-12-06: 6 (antes 4), "muy veloz"
+                // (En inundacion: un chunk cada decima de segundo entre todos,
+                // y cada uno como mucho una vez cada 0,8 s.)
+                // 2026-12-06: el agua se ve donde esta antes (0,10 s y 0,5 s en inundacion;
+                // antes 0,15 y 0,80). El remallado va en los hilos de trabajo, no en el principal.
+                const int cupo = pocas ? 2 : (ahoraT - vhfeUltimoRemallado >= 0.07 ? 1 : 0);
+                if (c && (ahoraT - c->aguaRemalladaEn < (pocas ? 0.10 : 0.50) || remallados >= cupo)) { ++i; continue; }
+                if (c) {
+                    ++remallados;
+                    vhfeUltimoRemallado = ahoraT;
+                    c->needsRebuild = true;
+                    c->aguaSucia = false;
+                    c->aguaRemalladaEn = ahoraT;
+                }
+                chunksConAguaSucia[i] = chunksConAguaSucia.back();
+                chunksConAguaSucia.pop_back();
+            }
+
+            // La medicion, al log cada 10 s mientras haya habido agua moviendose.
+            if (ahoraT - vhfeInforme > 10.0) {
+                if (vhfePasos > 0)
+                    std::cout << "[VHFE] pasos=" << vhfePasos << " celdas=" << vhfeCeldas
+                              << " ms/paso=" << vhfeMs / (double)vhfePasos << " peor=" << vhfeMsPeor
+                              << " activas=" << vhfe.celdasActivas() << " regiones=" << vhfe.regionesActivas()
+                              << " reservadas=" << vhfe.regionesReservadas() << " memKB=" << vhfe.memoria() / 1024
+                              << " presupuesto=" << vhfePresupuesto << " movido=" << vhfe.est.movido
+                              << " emitido=" << vhfe.est.emitido << " busquedas=" << vhfe.est.busquedas
+                              << " perdidoAlDesplazar=" << vhfe.est.perdidoAlDesplazar << std::endl;
+                vhfeInforme = ahoraT;
+                vhfeMs = vhfeMsPeor = 0.0;
+                vhfeCeldas = 0;
+                vhfePasos = 0;
+            }
         } catch (const std::exception& e) {
-            std::cerr << "⚠️ Error en updateWaterFlow: " << e.what() << std::endl;
+            std::cerr << "Error en updateWaterFlow: " << e.what() << std::endl;
         } catch (...) {
-            std::cerr << "⚠️ Error desconocido en updateWaterFlow" << std::endl;
+            std::cerr << "Error desconocido en updateWaterFlow" << std::endl;
         }
     }
 
@@ -20664,6 +22480,24 @@ public:
         // refresco de un follaje que ya no existe.
         chunk->tieneAciculas = false;
 
+        // ⭐ EL ANILLO DE DETALLE DE LA HIERBA 3D para TODO este chunk (MataPasto.h).
+        // Por chunk y no por bloque: asi un solo numero dice si hay que rehacerlo.
+        chunk->tieneMata = false;
+        int nivelMataChunk = 0;
+        {
+            const float cdx = (float)(chunk->position.x * CHUNK_SIZE) + 8.0f - g_hojaJugadorX;
+            const float cdz = (float)(chunk->position.z * CHUNK_SIZE) + 8.0f - g_hojaJugadorZ;
+            nivelMataChunk = MataPasto::nivelPorDistancia(std::sqrt(cdx * cdx + cdz * cdz));
+            chunk->nivelMata.store(nivelMataChunk);
+        }
+        // El cesped denso de este chunk: se llena abajo, con el pasto, y se
+        // entrega al salir (sea por donde sea) bajo el candado del chunk.
+        std::vector<float> cespedLocal, musgoLocal;
+        struct EntregarCesped {
+            Chunk* c; std::vector<float>& v; std::vector<float>& m;
+            ~EntregarCesped() { std::lock_guard<std::mutex> l(c->cespedMutex); c->cespedNuevo.swap(v); c->musgoNuevo.swap(m); c->cespedPendiente = true; }
+        } entregarCesped{ chunk, cespedLocal, musgoLocal };
+
         // ⭐ CHUNKS QUE SALEN SIN TEXTURA
         //
         // Las texturas se suben a OpenGL desde el hilo principal. Mientras
@@ -21043,6 +22877,36 @@ public:
             {
                 constexpr int RADIO_MEZCLA = 2;   // 5x5 columnas
 
+                // ⭐ RHCE: CADA COLUMNA DE FUERA, UNA SOLA VEZ.
+                //
+                // biomaVecinoParaTinte es GetColumnData: la columna de terreno
+                // ENTERA (alturas, biomas, rios), no una consulta barata. Antes
+                // se pedia dentro del 5x5 de cada columna, asi que las 144 del
+                // anillo de fuera se calculaban 924 veces por malla: 6,4 veces
+                // cada una. Ahora se apuntan primero en una rejilla de 20x20 y
+                // la mezcla lee de ahi. Mismas sumas y en el mismo orden: el
+                // tinte sale identico, bit a bit.
+                constexpr int LADO_T = CHUNK_SIZE + 2 * RADIO_MEZCLA;
+                Render::TinteRGB tinteRejilla[LADO_T][LADO_T];
+                for (int gx = 0; gx < LADO_T; ++gx) {
+                    for (int gz = 0; gz < LADO_T; ++gz) {
+                        const int nx = gx - RADIO_MEZCLA, nz = gz - RADIO_MEZCLA;
+                        TerrainGen::BiomeType bio;
+                        if (nx >= 0 && nx < CHUNK_SIZE &&
+                            nz >= 0 && nz < CHUNK_SIZE) {
+                            // Dentro del chunk: lectura de array.
+                            bio = (TerrainGen::BiomeType)chunk->biomaColumna[nx][nz];
+                        } else {
+                            // Fuera: se pregunta al generador (`const`, seguro
+                            // desde un worker). 144 columnas, una vez cada una.
+                            bio = biomaVecinoParaTinte(
+                                chunk->position.x * CHUNK_SIZE + nx,
+                                chunk->position.z * CHUNK_SIZE + nz);
+                        }
+                        tinteRejilla[gx][gz] = Render::tintePasto(bio);
+                    }
+                }
+
                 for (int cx = 0; cx < CHUNK_SIZE; ++cx) {
                     for (int cz = 0; cz < CHUNK_SIZE; ++cz) {
                         Render::TinteRGB vecinos[(RADIO_MEZCLA * 2 + 1) *
@@ -21051,25 +22915,8 @@ public:
 
                         for (int dx = -RADIO_MEZCLA; dx <= RADIO_MEZCLA; ++dx) {
                             for (int dz = -RADIO_MEZCLA; dz <= RADIO_MEZCLA; ++dz) {
-                                const int nx = cx + dx;
-                                const int nz = cz + dz;
-
-                                TerrainGen::BiomeType bio;
-                                if (nx >= 0 && nx < CHUNK_SIZE &&
-                                    nz >= 0 && nz < CHUNK_SIZE) {
-                                    // Dentro del chunk: lectura de array.
-                                    bio = (TerrainGen::BiomeType)
-                                          chunk->biomaColumna[nx][nz];
-                                } else {
-                                    // Fuera: se pregunta al generador. Es
-                                    // `const` y solo hace ruido, asi que es
-                                    // seguro desde un worker. Son como mucho
-                                    // 16 columnas del reborde por lado.
-                                    bio = biomaVecinoParaTinte(
-                                        chunk->position.x * CHUNK_SIZE + nx,
-                                        chunk->position.z * CHUNK_SIZE + nz);
-                                }
-                                vecinos[n++] = Render::tintePasto(bio);
+                                vecinos[n++] = tinteRejilla[cx + dx + RADIO_MEZCLA]
+                                                           [cz + dz + RADIO_MEZCLA];
                             }
                         }
 
@@ -21141,6 +22988,21 @@ public:
             return fotoBloques[((size_t)x * yTecho + y) * CHUNK_SIZE + z];
         };
 
+        // ⭐ LO MOJADO POR LA LLUVIA. PEDIDO: "pon mas oscuro el pasto, la
+        // madera, las hojas de los arboles y todo lo que quede tiempo en la
+        // lluvia". Se moja lo que esta a la intemperie: lo mas alto de cada
+        // columna (bajo techo, o bajo la copa, no llueve). Aqui se mira, una
+        // vez por chunk, donde esta ese techo.
+        const int mojadoPasoMalla = g_mojadoPaso;
+        int16_t techoLluvia[CHUNK_SIZE][CHUNK_SIZE];
+        if (mojadoPasoMalla > 0) {
+            for (int tx = 0; tx < CHUNK_SIZE; ++tx)
+                for (int tz = 0; tz < CHUNK_SIZE; ++tz) {
+                    int ty = CHUNK_HEIGHT - 1;
+                    while (ty > 0 && chunk->getBlock(tx, ty, tz) == BLOCK_AIR) --ty;
+                    techoLluvia[tx][tz] = (int16_t)ty;
+                }
+        }
         auto getNeighborBlockCached = [&](int x, int y, int z, int dx, int dy, int dz) -> BlockType {
             int nx = x + dx;
             int ny = y + dy;
@@ -21260,6 +23122,26 @@ public:
         // Por encima del techo no hay bloque alguno, asi que no hay cara,
         // sprite ni nivel que dibujar: acotar ahi no cambia la malla.
         // (yTecho se calculo arriba, al tomar la foto plana de bloques.)
+
+        // ⭐ LA HONDURA DEL AGUA, UNA VEZ POR COLUMNA.
+        // Cada celda de la superficie pregunta por el fondo de su columna y de
+        // las ocho de alrededor (para el color y el oleaje de las esquinas):
+        // nueve columnas, hasta doce bloques hacia abajo cada una. En un chunk
+        // de mar eran unas 27.000 lecturas de bloque repetidas -- la misma
+        // columna se media nueve veces. Aqui se apunta: (columna, altura) ->
+        // hondura. Vale solo para este mallado.
+        struct HonduraApuntada { int16_t y; int8_t h; };
+        HonduraApuntada honduras[(CHUNK_SIZE + 2) * (CHUNK_SIZE + 2)];
+        for (HonduraApuntada& ha : honduras) ha.y = -1;
+        auto honduraDeColumna = [&](int x, int y, int z, int ax, int az) -> int {
+            HonduraApuntada& ha = honduras[(x + ax + 1) * (CHUNK_SIZE + 2) + (z + az + 1)];
+            if (ha.y == (int16_t)y) return ha.h;
+            int h = 0;
+            while (h < Oleaje::FONDO_MAX && esAguaCualquiera(getNeighborBlockCached(x, y, z, ax, -(h + 1), az))) ++h;
+            ha.y = (int16_t)y;
+            ha.h = (int8_t)h;
+            return h;
+        };
 
         unsigned celdasDesdeBaliza = 0;
         for (int x = 0; x < CHUNK_SIZE; x++) {
@@ -21398,6 +23280,47 @@ public:
                     float wy = (float)worldY;
                     float wz = (float)worldZ;
 
+                    // ⭐ EL AGUA SE COMBINA CON LOS NIVELES. PEDIDO: "que pueda
+                    // combinarse con niveles de bloques y no quede asi" (el agua
+                    // parada en el borde de la casilla, con un escalon seco al
+                    // lado). Una casilla con una capa baja (tierra, pasto, arena,
+                    // o varias mezcladas) que tiene agua mas alta al lado se
+                    // dibuja CUBIERTA por esa agua, a su misma altura: la lamina
+                    // pasa por encima de la capa en vez de pararse en su borde.
+                    if ((esNivelParcial(block) || esCeldaDeCapas(block)) && !esTechoColgante(block) &&
+                        getNeighborBlockCached(x, y, z, 0, 1, 0) == BLOCK_AIR) {
+                        const float hCapa = alturaDe(block);
+                        float hAgua = 0.0f;
+                        static const int LADO4[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+                        for (const auto& l : LADO4) {
+                            const BlockType v = getNeighborBlockCached(x, y, z, l[0], 0, l[1]);
+                            if (!esAguaCualquiera(v)) continue;
+                            const float h = esAguaCualquiera(getNeighborBlockCached(x, y, z, l[0], 1, l[1]))
+                                                ? 1.0f : Compuesto::Agua::alturaVisual(v);
+                            if (h > hAgua) hAgua = h;
+                        }
+                        if (hAgua > hCapa + 0.03f) {
+                            const GLuint texAgua = texSegura(BLOCK_WATER, 0);
+                            texturasTransparentes.insert(texAgua);
+                            const float lf = faceLightFactor(x, y, z, 0, 1, 0);
+                            // Poca agua encima de la capa: clara (el shader saca la
+                            // transparencia de este mismo tono).
+                            const float cr = lf * 0.70f * 0.95f, cg = lf * 0.85f, cb = lf;
+                            const float ya = wy + hAgua;
+                            auto& vA = verticesByTexture[texAgua];
+                            auto& cA = colorsByTexture[texAgua];
+                            auto& uA = uvsByTexture[texAgua];
+                            const float PX[4] = { wx, wx, wx + 1.0f, wx + 1.0f };
+                            const float PZ[4] = { wz, wz + 1.0f, wz + 1.0f, wz };
+                            const float PU[4] = { 0.0f, 0.0f, 1.0f, 1.0f }, PV[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
+                            for (int i = 0; i < 4; ++i) {
+                                vA.push_back(PX[i]); vA.push_back(ya); vA.push_back(PZ[i]);
+                                cA.push_back(cr); cA.push_back(cg); cA.push_back(cb); cA.push_back(0.45f);
+                                uA.push_back(PU[i]); uA.push_back(PV[i]);
+                            }
+                        }
+                    }
+
                     // ⭐ La luz ya NO se muestrea una vez por bloque: cada
                     // cara la toma de su bloque adyacente (faceLightFactor).
                     // Para la vegetación en cruz se usa la celda de la propia
@@ -21422,6 +23345,9 @@ public:
                         lightColorR *= 0.62f;
                         lightColorG *= 0.64f;
                         lightColorB *= 0.70f;   // menos al azul: queda frio
+                    } else if (mojadoPasoMalla > 0 && y >= techoLluvia[x][z]) {
+                        // A la intemperie y lloviendo: mojado, mas oscuro.
+                        Charcos::oscurecer(mojadoPasoMalla, lightColorR, lightColorG, lightColorB);
                     }
 
                     // AGUA: Configurar color azulado
@@ -22895,10 +24821,50 @@ public:
                         static const int CARA_MAT[6] = { 0, 1, 4, 5, 3, 2 };
                         for (int k = 0; k < 6; ++k) texCara[k] = texSegura(mat, CARA_MAT[k]);
                         auto tope1 = [](float v) { return v > 1.0f ? 1.0f : v; };
-                        const float lz = faceLightFactor(x, y, z, 0, 1, 0);
-                        const float R = tope1(lz * lightColorR);
-                        const float G = tope1(lz * lightColorG);
-                        const float B = tope1(lz * lightColorB);
+                        // ⭐ LAS PIEZAS COPIAN LA LUZ DE LOS BLOQUES ENTEROS DE ALREDEDOR.
+                        //
+                        // PEDIDO (1): "haz que los bloques modificados por el
+                        // martillo la luz no los vuelva oscuros nunca y su luz
+                        // se mantenga normal". PEDIDO (2): "haz que los bloques
+                        // modificados copien la luz alrededor de los bloques
+                        // completos".
+                        //
+                        // Un bloque entero ilumina cada cara con la luz de la
+                        // casilla que tiene DELANTE de esa cara. La pieza hace
+                        // ahora exactamente lo mismo, cara a cara, asi que una
+                        // escalera o una losa se ve con la misma luz que los
+                        // bloques enteros que tiene pegados: clara donde ellos
+                        // estan claros y en penumbra donde ellos lo estan.
+                        //
+                        // Lo unico propio: una cara que da a un bloque macizo
+                        // (el techo que tiene encima, la pared de al lado) no
+                        // tiene luz delante --en un bloque entero esa cara ni
+                        // se dibuja--, pero en una pieza si se ve, porque la
+                        // pieza no llena su casilla. Esa cara toma la del lado
+                        // mas iluminado de los seis. Por eso ya no se quedan
+                        // negras, y sin el brillo fijo de antes (0,72), que las
+                        // hacia relucir de noche y en las cuevas.
+                        float luzCara[6];
+                        {
+                            // En el orden de las caras de abajo: arriba, abajo, +X, -X, +Z, -Z.
+                            static const int DL[6][3] = { { 0, 1, 0 }, { 0, -1, 0 }, { 1, 0, 0 },
+                                                          { -1, 0, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                            bool tapada[6];
+                            float mejor = 0.0f;
+                            for (int k = 0; k < 6; ++k) {
+                                const BlockType vec = getNeighborBlockCached(x, y, z, DL[k][0], DL[k][1], DL[k][2]);
+                                // Macizo de verdad: llena su casilla y no deja pasar luz.
+                                tapada[k] = isBlockSolid(vec) && !isCrossSprite(vec) && !esNivelParcial(vec) &&
+                                            !Formas::esPieza(vec) && !Compuesto::esCompuesto(vec) &&
+                                            !esCeldaDeCapas(vec);
+                                luzCara[k] = faceLightFactor(x, y, z, DL[k][0], DL[k][1], DL[k][2]);
+                                if (!tapada[k] && luzCara[k] > mejor) mejor = luzCara[k];
+                            }
+                            // Encerrada por los seis lados: la mejor que haya, sea la que sea.
+                            if (mejor <= 0.0f)
+                                for (int k = 0; k < 6; ++k) if (luzCara[k] > mejor) mejor = luzCara[k];
+                            for (int k = 0; k < 6; ++k) if (tapada[k]) luzCara[k] = mejor;
+                        }
                         // La sombra de cada cara, como en cualquier bloque.
                         static const float SOMBRA[6] = { 1.0f, 0.55f, 0.80f, 0.80f, 0.90f, 0.70f };
                         float cajas[8][6];
@@ -22933,6 +24899,10 @@ public:
                                 auto& C = colorsByTexture[texCara[cara]];
                                 auto& U = uvsByTexture[texCara[cara]];
                                 const float s = SOMBRA[cara];
+                                // La luz de ESTA cara (la de la casilla que tiene delante).
+                                const float R = tope1(luzCara[cara] * lightColorR);
+                                const float G = tope1(luzCara[cara] * lightColorG);
+                                const float B = tope1(luzCara[cara] * lightColorB);
                                 for (int i = 0; i < 4; ++i) {
                                     float px = P[cara][i][0], pz = P[cara][i][2];
                                     if (enDiagonal) Formas::puntoEnDiagonal(px, pz);
@@ -22941,8 +24911,11 @@ public:
                                     V.push_back(wz + pz);
                                     C.push_back(R * s); C.push_back(G * s);
                                     C.push_back(B * s); C.push_back(1.0f);
-                                    U.push_back(T[cara][i][0]);
-                                    U.push_back(T[cara][i][1]);
+                                    // Arriba y abajo, la textura gira con la pieza.
+                                    float tu = T[cara][i][0], tv = T[cara][i][1];
+                                    if (cara < 2) Formas::uvGirada(Formas::giroDePieza(block), tu, tv);
+                                    U.push_back(tu);
+                                    U.push_back(tv);
                                 }
                             }
                         }
@@ -24367,6 +26340,84 @@ public:
                         continue;   // no emitir las caras del cubo
                     }
 
+                    // ================================================
+                    // ⭐ UN CRISTAL DE MINERAL, EN 3D
+                    // ================================================
+                    // PEDIDO: "que sean cristales en 3D incrustados a la
+                    // piedra". El modelo de su especie (CristalesModelos.h),
+                    // colocado contra la cara de roca que lo sostiene, a su
+                    // tamano y girado segun su variante (Mineral::aLaCasilla).
+                    // Cada triangulo va como un cuadro con el ultimo vertice
+                    // repetido: la malla del mundo se dibuja con GL_QUADS.
+                    if (Mineral::esCristal(block)) {
+                        // El de una bolsada (encerrado en roca por los seis
+                        // lados) no se ve: no se dibuja hasta que lo destapan.
+                        {
+                            static const int DC[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 },
+                                                          { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+                            bool tapado = true;
+                            for (int d = 0; d < 6 && tapado; ++d) {
+                                const BlockType vc = getNeighborBlockCached(x, y, z, DC[d][0], DC[d][1], DC[d][2]);
+                                if (!isBlockSolid(vc) || isCrossSprite(vc) || esNivelParcial(vc) ||
+                                    Compuesto::esCompuesto(vc))
+                                    tapado = false;
+                            }
+                            if (tapado) continue;
+                        }
+                        const GLuint texM = texSegura(block, 0);
+                        if (texM == 0) {
+                            ++g_minSinTextura;
+                            g_minEspecieSinTextura = (int)Mineral::especieDe(block);
+                            continue;
+                        }
+                        ++g_minDibujados;
+                        const int esp = (int)Mineral::especieDe(block);
+                        // El modelo de su habito (Mineral::modeloDe): las once
+                        // especies nuevas comparten los seis modelos.
+                        const int mod = Mineral::modeloDe((uint16_t)esp);
+                        const CristalModelo::Modelo mo = CristalModelo::modelo(mod, (int)Mineral::varianteDe(block));
+                        const bool colorPropio = CristalModelo::DE_MAGNIFIC[mod] != 0;
+                        const float lzm = faceLightFactor(x, y, z, 0, 1, 0);
+                        auto tope1m = [](float v) { return v > 1.0f ? 1.0f : v; };
+                        const float Rm = lzm * lightColorR, Gm = lzm * lightColorG, Bm = lzm * lightColorB;
+                        auto& VM = verticesByTexture[texM];
+                        auto& CM = colorsByTexture[texM];
+                        auto& UM = uvsByTexture[texM];
+                        // Segun el agarre, la colocacion puede dar la vuelta a
+                        // las caras (un espejo): se mira una vez y se corrige.
+                        float o[3], ex[3], ey[3], ez[3];
+                        Mineral::aLaCasilla(block, 0, 0, 0, o[0], o[1], o[2]);
+                        Mineral::aLaCasilla(block, 1, 0, 0, ex[0], ex[1], ex[2]);
+                        Mineral::aLaCasilla(block, 0, 1, 0, ey[0], ey[1], ey[2]);
+                        Mineral::aLaCasilla(block, 0, 0, 1, ez[0], ez[1], ez[2]);
+                        for (int i = 0; i < 3; ++i) { ex[i] -= o[i]; ey[i] -= o[i]; ez[i] -= o[i]; }
+                        const float det = ex[0] * (ey[1] * ez[2] - ey[2] * ez[1]) -
+                                          ex[1] * (ey[0] * ez[2] - ey[2] * ez[0]) +
+                                          ex[2] * (ey[0] * ez[1] - ey[1] * ez[0]);
+                        const bool espejo = det < 0.0f;
+                        for (int k = 0; k < mo.n; ++k) {
+                            const CristalModelo::Tri& tr = mo.tris[k];
+                            const int orden[4] = { 0, espejo ? 2 : 1, espejo ? 1 : 2, espejo ? 1 : 2 };
+                            for (int q = 0; q < 4; ++q) {
+                                const float* mp = &tr.p[orden[q] * 3];
+                                float px, py, pz;
+                                Mineral::aLaCasilla(block, mp[0], mp[1], mp[2], px, py, pz);
+                                VM.push_back(wx + px); VM.push_back(wy + py); VM.push_back(wz + pz);
+                                CM.push_back(tope1m(Rm * tr.r)); CM.push_back(tope1m(Gm * tr.g));
+                                CM.push_back(tope1m(Bm * tr.b)); CM.push_back(1.0f);
+                                if (colorPropio) {
+                                    UM.push_back(0.3f + 0.4f * (mp[0] + 0.5f)); UM.push_back(0.3f + 0.4f * mp[1]);
+                                } else {
+                                    // La roca de su especie, proyectada sobre el modelo.
+                                    UM.push_back(0.05f + 0.9f * (0.55f * (mp[0] + 0.5f) + 0.45f * mp[1]));
+                                    UM.push_back(0.05f + 0.9f * (0.55f * (mp[2] + 0.5f) + 0.45f * mp[1]));
+                                }
+                            }
+                            facesRendered++;
+                        }
+                        continue;       // no hay cubo que dibujar
+                    }
+
                     // ========================================================
                     // ⭐ LAS FLORES, EN 3D
                     // ========================================================
@@ -24905,8 +26956,188 @@ public:
                     // cubo: por eso un octavo de agua se veia como una celda
                     // llena. Dentro hay una rama propia para ella (busca "EL
                     // AGUA SE DIBUJA A LA ALTURA DE SU NIVEL").
+                    // ⭐ EL AGUA CON NIVEL YA NO ENTRA AQUI. PEDIDO: "que el cambio
+                    // [...] del agua sea mas suave". Habia DOS malladores de agua:
+                    // el mar (BLOCK_WATER) salia por el de superficie continua,
+                    // con su color segun el fondo, y el agua con nivel -- la
+                    // lamina de los rios, la orilla, toda la que el motor
+                    // hidraulico ha movido -- por una rama propia de aqui dentro,
+                    // de un solo tono claro y con paredes. Donde se tocaban las
+                    // dos, el agua cambiaba de color de golpe en una linea recta.
+                    // Ahora toda va por el mismo (mas abajo: "LA ALTURA DEL AGUA").
+                    // ⭐ LA MATA 3D DEL PASTO (render/MataPasto.h).
+                    //
+                    // PEDIDO: "cambia que todo el pasto tenga estos modelos
+                    // 3D". Va ENCIMA de cada bloque de pasto con aire arriba;
+                    // el bloque sigue su camino (el greedy pone sus caras), por
+                    // eso aqui no hay `continue`. La geometria baja con la
+                    // distancia (3/2/1/0 planos) igual que la copa del ocote, y
+                    // el color sale del mismo tinte de bioma que el suelo que
+                    // pisa: la mata y el pasto nunca desentonan.
+                    static const bool sinMataPrueba = std::getenv("VW_SIN_MATA") != nullptr;   // A/B de rendimiento
+                    // ⭐⭐ HIERBA 3D DE VERDAD (render/MataPasto.h, construir).
+                    // PEDIDO: "este por todo el bloque de pasto, no solo por
+                    // bioma, este siempre arriba del bloque de pasto". Todo
+                    // pasto la lleva: el entero, el mojado y los 7 niveles de
+                    // ladera (antes solo BLOCK_GRASS: por eso faltaba en las
+                    // pendientes y tras la lluvia). Nace en la cara de arriba
+                    // del bloque, sea cual sea su altura.
+                    if (!sinMataPrueba &&
+                        MataPasto::llevaMata((int)block, (int)BLOCK_GRASS, (int)BLOCK_GRASS_MOJADA, (int)BLOCK_GRASS_L1) &&
+                        // 2026-12-06: tambien bajo piedritas y palos sueltos. PEDIDO: "que los
+                        // pedazos que estan tirados en el pasto no eliminen la hierba, si no
+                        // que esten rodeados de ella y cubiertos".
+                        [&]{ const BlockType sobre = getNeighborBlockCached(x, y, z, 0, 1, 0);
+                             // Y bajo los magueys y cualquier planta que no tape el suelo:
+                             // "que aparezcan en magueys desde dentro del piso" (2026-12-06).
+                             return sobre == BLOCK_AIR || esGuijarro(sobre) ||
+                                    (!isBlockOpaque(sobre) && !esAguaCualquiera(sobre)); }()) {
+                        chunk->tieneMata = true;   // aunque hoy este lejos: al acercarse hay que rehacerlo
+                      if (nivelMataChunk > 0) {
+                        const GLuint texHoja = g_textureManager
+                            ? g_textureManager->getTexture(MataPasto::NOMBRE_HOJA) : 0;
+                        const GLuint texMata = g_textureManager
+                            ? g_textureManager->getTexture(MataPasto::NOMBRE_TEXTURA) : 0;
+                        if (texHoja == 0 || texMata == 0) {
+                            texturasFaltantes = true;      // se rehace cuando esten: nunca un chunk pelado
+                        } else {
+                            const float lf = faceLightFactor(x, y, z, 0, 1, 0);
+                            constexpr float INV255 = 1.0f / 255.0f;
+                            const bool mojada = (block == BLOCK_GRASS_MOJADA);
+                            const float baseR = lf * lightColorR * (float)tinteCol[x][z][0] * INV255 * (mojada ? 0.82f : 1.0f);
+                            const float baseG = lf * lightColorG * (float)tinteCol[x][z][1] * INV255 * (mojada ? 0.86f : 1.0f);
+                            const float baseB = lf * lightColorB * (float)tinteCol[x][z][2] * INV255 * (mojada ? 0.90f : 1.0f);
+                            // La paja de las briznas secas (MEDIDO: SECA2 de las fotos).
+                            const float pajaR = lf * lightColorR * 0.62f, pajaG = lf * lightColorG * 0.54f, pajaB = lf * lightColorB * 0.27f;
+                            const int nivelBloque = esNivelParcial(block) ? nivelDe(block) : 8;
+                            const float yBase = wy + (float)nivelBloque / 8.0f - 0.015f;
+                            if (nivelMataChunk >= 2) {   // hasta ~56 m: el cesped denso (CespedDenso.h, RADIO 40)
+                                // Que lados dan al aire: por ahi las fibras cuelgan por la pared.
+                                auto alAire = [&](int ddx, int ddz) {
+                                    const BlockType n = getNeighborBlockCached(x, y, z, ddx, 0, ddz);
+                                    // Y el ESCALON de un nivel mas bajo (2026-12-06, "nivel [...] no quede
+                                    // flotando"): su cara al aire tambien lleva fibras.
+                                    if (esNivelParcial(n) && MataPasto::llevaMata((int)n, (int)BLOCK_GRASS, (int)BLOCK_GRASS_MOJADA, (int)BLOCK_GRASS_L1)
+                                        && nivelDe(n) < nivelBloque) return true;
+                                    return n == BLOCK_AIR || isCrossSprite(n) || esGuijarro(n);
+                                };
+                                const int lados = (alAire(-1, 0) ? Cesped::LADO_XMENOS : 0) |
+                                                  (alAire(+1, 0) ? Cesped::LADO_XMAS : 0) |
+                                                  (alAire(0, -1) ? Cesped::LADO_ZMENOS : 0) |
+                                                  (alAire(0, +1) ? Cesped::LADO_ZMAS : 0);
+                                float mr = (std::min)(baseR, 1.0f), mg = (std::min)(baseG, 1.0f), mb = (std::min)(baseB, 1.0f);
+                                Cesped::manchaCampo((int)wx, (int)wz, mr, mg, mb);   // las manchas del campo
+                                cespedLocal.insert(cespedLocal.end(),
+                                    { (float)wx, yBase + 0.012f, (float)wz, (float)lados, mr, mg, mb,
+                                      Cesped::altoZona((int)wx, (int)wz) });   // muy largo, semi largo, corto, muy corto
+                            }
+                            auto tope = [](float v) { return v > 1.0f ? 1.0f : v; };
+                            MataPasto::construir(nivelMataChunk, wx, yBase, wz,
+                                [&](const MataPasto::VtxH (&q)[4], bool tarjeta) {
+                                    if (tarjeta) texturasRecortadas.insert(texMata);
+                                    const GLuint tx = tarjeta ? texMata : texHoja;
+                                    auto& V = verticesByTexture[tx];
+                                    auto& C = colorsByTexture[tx];
+                                    auto& U = uvsByTexture[tx];
+                                    for (int k = 0; k < 4; ++k) {
+                                        const MataPasto::VtxH& p = q[k];
+                                        V.push_back(p.x); V.push_back(p.y); V.push_back(p.z);
+                                        const float r = baseR + (pajaR - baseR) * p.seco;
+                                        const float g = baseG + (pajaG - baseG) * p.seco;
+                                        const float b = baseB + (pajaB - baseB) * p.seco;
+                                        C.push_back(tope(r * p.luz)); C.push_back(tope(g * p.luz));
+                                        C.push_back(tope(b * p.luz)); C.push_back(1.0f);
+                                        U.push_back(p.u); U.push_back(p.v);
+                                    }
+                                    facesRendered++;
+                                }, !(nivelMataChunk >= 3 && g_cespedActivo.load()));   // cerca, las briznas son de la GPU
+                        }
+                      }
+                    }
+
+                    // ⭐⭐ MUSGO Y ENREDADERAS (render/MusgoEnredadera.h).
+                    // PEDIDO: "que pueda crecer por las paredes con nuevos modelos:
+                    // enredaderas, musgo. que estos crezcan en arboles, piedras, y
+                    // cuevas expuestas". En las caras de lado al aire de troncos y
+                    // piedra (tambien las paredes de las cuevas), con la textura y
+                    // la capa de las hojas de la mata: el viento y el cuerpo las
+                    // mueven igual que a la hierba. Solo hasta el anillo 2 (~56 m).
+                    if (!sinMataPrueba && nivelMataChunk >= 2) {
+                        const bool tronco = esTroncoDeArbol(block);
+                        const bool piedra = block == BLOCK_STONE || block == BLOCK_COBBLESTONE ||
+                                            block == BLOCK_BASALTO;
+                        if (tronco || piedra) {
+                            chunk->tieneMata = true;   // al cambiar de anillo, rehacerlo
+                            const GLuint texHojaM = g_textureManager
+                                ? g_textureManager->getTexture(MataPasto::NOMBRE_HOJA) : 0;
+                            if (texHojaM == 0) {
+                                texturasFaltantes = true;
+                            } else {
+                                static const int DX[5] = { 0, -1, +1, 0, 0 }, DZ[5] = { 0, 0, 0, -1, +1 };
+                                for (int cara = 1; cara <= 4; ++cara) {
+                                    if (getNeighborBlockCached(x, y, z, DX[cara], 0, DZ[cara]) != BLOCK_AIR) continue;
+                                    // ⭐ CON LA GPU (render/MusgoGPU.h): 9000 fibras, forma y
+                                    // crecimiento en el shader. Aqui solo se apunta la cara.
+                                    if (g_cespedActivo.load()) {
+                                        const Musgo::Cubierta cub = Musgo::queLleva((int)wx, (int)wy, (int)wz, cara, tronco);
+                                        if (!cub.musgo && !cub.enredadera) continue;
+                                        const float lf = faceLightFactor(x, y, z, DX[cara], 0, DZ[cara]);
+                                        const float lr = (std::min)(1.0f, lf * lightColorR);
+                                        const float lg = (std::min)(1.0f, lf * lightColorG);
+                                        const float lb = (std::min)(1.0f, lf * lightColorB);
+                                        for (int tipo = 0; tipo < 2; ++tipo) {
+                                            if (tipo == 0 ? !cub.musgo : !cub.enredadera) continue;
+                                            // La enredadera, por COLUMNA (semilla y nacimiento sin
+                                            // la altura): sus tallos empalman y baja de arriba abajo.
+                                            const int yS = tipo == 0 ? (int)wy : 0;
+                                            const uint32_t sem = Musgo::hash((int)wx, yS, (int)wz, 0x5EEDu + (uint32_t)cara) & 0xFFFFu;
+                                            const float nace = MusgoGPU::diaDeNacer(Musgo::hash((int)wx, yS, (int)wz, 0xA6E0u + (uint32_t)(cara * 2 + tipo)));
+                                            float prof = 0.0f;   // bloques de enredadera que tiene encima
+                                            if (tipo == 1) {
+                                                for (int k = 1; k <= 12; ++k) {
+                                                    const BlockType arriba = getNeighborBlockCached(x, y, z, 0, k, 0);
+                                                    const bool mismo = tronco ? esTroncoDeArbol(arriba)
+                                                        : (arriba == BLOCK_STONE || arriba == BLOCK_COBBLESTONE || arriba == BLOCK_BASALTO);
+                                                    if (!mismo || getNeighborBlockCached(x, y, z, DX[cara], k, DZ[cara]) != BLOCK_AIR) break;
+                                                    prof += 1.0f;
+                                                }
+                                            }
+                                            musgoLocal.insert(musgoLocal.end(), {
+                                                (float)wx, (float)wy, (float)wz, (float)cara,
+                                                (float)tipo, (float)sem, prof, tronco ? 1.0f : 0.0f,
+                                                lr, lg, lb, nace });
+                                        }
+                                        continue;
+                                    }
+                                    const float lf = faceLightFactor(x, y, z, DX[cara], 0, DZ[cara]);
+                                    auto& V = verticesByTexture[texHojaM];
+                                    auto& C = colorsByTexture[texHojaM];
+                                    auto& U = uvsByTexture[texHojaM];
+                                    Musgo::construir((int)wx, (int)wy, (int)wz, cara, tronco,
+                                        [&](const Musgo::VtxM (&q)[4], int que) {
+                                            // Musgo verde oscuro; enredadera, verde hoja.
+                                            const float r0 = que == 0 ? 0.30f : 0.34f;
+                                            const float g0 = que == 0 ? 0.46f : 0.62f;
+                                            const float b0 = que == 0 ? 0.16f : 0.22f;
+                                            for (int k = 0; k < 4; ++k) {
+                                                const Musgo::VtxM& p = q[k];
+                                                V.push_back(p.x); V.push_back(p.y); V.push_back(p.z);
+                                                const float l = lf * p.luz;
+                                                C.push_back((std::min)(1.0f, r0 * l * lightColorR));
+                                                C.push_back((std::min)(1.0f, g0 * l * lightColorG));
+                                                C.push_back((std::min)(1.0f, b0 * l * lightColorB));
+                                                C.push_back(1.0f);
+                                                U.push_back(p.u); U.push_back(p.v);
+                                            }
+                                            facesRendered++;
+                                        });
+                                }
+                            }
+                        }
+                    }
+
                     if (isCrossSprite(block) || esNivelParcial(block) ||
-                        esCeldaDeCapas(block) || Compuesto::Agua::esAgua(block)) {
+                        esCeldaDeCapas(block)) {
                         GLuint texture = texSegura(block, 0);
 
                         // ====================================================
@@ -25248,173 +27479,8 @@ public:
                         // El agua ya estaba marcada como transparente mas
                         // arriba (texturasTransparentes), asi que estos quads
                         // salen en el pase con blending sin tocar nada mas.
-                        if (Compuesto::Agua::esAgua(block)) {
-                            const float altoAgua =
-                                Compuesto::Agua::alturaVisual(block);
-
-                            const GLuint texAgua = texSegura(block, 0);
-
-                            auto& vA = verticesByTexture[texAgua];
-                            auto& cA = colorsByTexture[texAgua];
-                            auto& uA = uvsByTexture[texAgua];
-
-                            // ¿Lo que hay en esa direccion es agua tambien? Si
-                            // lo es, la cara no se dibuja: es una frontera
-                            // interna del liquido y solo produciria una reja
-                            // azul dentro del mar.
-                            auto vecinoEsAgua = [&](int dx, int dy, int dz) {
-                                const BlockType v =
-                                    getNeighborBlockCached(x, y, z, dx, dy, dz);
-                                return esAguaCualquiera(v);
-                            };
-
-                            // Los mismos brillos por cara que el resto del
-                            // terreno, para que el agua no se vea plana al
-                            // lado de un bloque solido.
-                            constexpr float BRILLO_LADO_AG   = 0.92f;
-                            constexpr float BRILLO_ABAJO_AG  = 0.50f;
-
-                            // --- LOS CUATRO LADOS ---
-                            auto ladoAgua = [&](float ax, float az,
-                                                float bx, float bz,
-                                                int dx, int dz) {
-                                // ⭐ EL ESCALON ENTRE DOS NIVELES DE AGUA.
-                                //
-                                // BUG REPORTADO: "bug de texturas con los
-                                // niveles de agua", una reja de lineas claras.
-                                // Antes, con agua al lado no habia pared NUNCA:
-                                // entre un 5/8 y un 4/8 quedaba una rendija de
-                                // 1/8 sin dibujar por la que se veia el fondo,
-                                // y el agua que fluye baja un nivel por celda,
-                                // asi que las rendijas cubrian todos los bordes.
-                                // Ahora la celda MAS ALTA pone la pared, desde
-                                // la superficie de la vecina hasta la suya.
-                                //
-                                // Y contra un bloque macizo no hay pared de agua:
-                                // quedaba en el mismo plano que la cara del
-                                // bloque y las dos se peleaban en diagonal.
-                                float desde = 0.0f;
-                                {
-                                    const BlockType vec =
-                                        getNeighborBlockCached(x, y, z, dx, 0, dz);
-                                    if (esAguaCualquiera(vec)) {
-                                        float hVec = Compuesto::Agua::alturaVisual(vec);
-                                        if (vecinoEsAgua(dx, 1, dz)) hVec = 1.0f;
-                                        if (hVec >= altoAgua - 1e-4f) return;
-                                        desde = hVec;
-                                    } else if (llenaSuVoxelFrenteALiquido(vec)) {
-                                        return;
-                                    }
-                                }
-
-                                const float lf =
-                                    faceLightFactor(x, y, z, dx, 0, dz);
-                                const float lr =
-                                    clamp1(lf * lightColorR) * BRILLO_LADO_AG;
-                                const float lg =
-                                    clamp1(lf * lightColorG) * BRILLO_LADO_AG;
-                                const float lb =
-                                    clamp1(lf * lightColorB) * BRILLO_LADO_AG;
-
-                                const float PX4[4] = { ax, bx, bx, ax };
-                                const float PZ4[4] = { az, bz, bz, az };
-                                const float PY4[4] = { desde, desde,
-                                                       altoAgua, altoAgua };
-                                const float U4[4]  = { U0, U1, U1, U0 };
-
-                                // La V se recorta al alto real: el pixel de la
-                                // textura conserva su tamaño en vez de
-                                // estirarse. Misma regla que los niveles de
-                                // terreno, y por el mismo motivo.
-                                const float vTope = U1;
-                                const float vBase = U1 - (U1 - U0) * (altoAgua - desde);
-                                const float V4[4]  = { vBase, vBase,
-                                                       vTope, vTope };
-
-                                for (int i = 0; i < 4; ++i) {
-                                    vA.push_back(wx + PX4[i]);
-                                    vA.push_back(wy + PY4[i]);
-                                    vA.push_back(wz + PZ4[i]);
-                                    cA.push_back(lr); cA.push_back(lg);
-                                    cA.push_back(lb); cA.push_back(ca);
-                                    uA.push_back(U4[i]); uA.push_back(V4[i]);
-                                }
-                            };
-
-                            // El mismo orden de vertices que los niveles: con
-                            // el contrario, las cuatro caras miran hacia
-                            // dentro y el culling las borra.
-                            ladoAgua(1.0f, 0.0f, 0.0f, 0.0f,  0, -1);   // -Z
-                            ladoAgua(0.0f, 1.0f, 1.0f, 1.0f,  0,  1);   // +Z
-                            ladoAgua(0.0f, 0.0f, 0.0f, 1.0f, -1,  0);   // -X
-                            ladoAgua(1.0f, 1.0f, 1.0f, 0.0f,  1,  0);   // +X
-
-                            // --- LA SUPERFICIE ---
-                            // Solo si encima NO hay mas agua: dentro de un mar
-                            // seria una lamina horizontal flotando entre dos
-                            // capas de liquido.
-                            if (!vecinoEsAgua(0, 1, 0)) {
-                                const float luzArribaAg =
-                                    faceLightFactor(x, y, z, 0, 1, 0);
-                                const float crA2 = clamp1(luzArribaAg * lightColorR);
-                                const float cgA2 = clamp1(luzArribaAg * lightColorG);
-                                const float cbA2 = clamp1(luzArribaAg * lightColorB);
-
-                                const float TX[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
-                                const float TZ[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
-                                const float TU[4] = { U0, U0, U1, U1 };
-                                const float TV[4] = { U0, U1, U1, U0 };
-                                for (int i = 0; i < 4; ++i) {
-                                    vA.push_back(wx + TX[i]);
-                                    vA.push_back(wy + altoAgua);
-                                    vA.push_back(wz + TZ[i]);
-                                    cA.push_back(crA2);
-                                    cA.push_back(cgA2);
-                                    cA.push_back(cbA2);
-                                    cA.push_back(ca);
-                                    uA.push_back(TU[i]); uA.push_back(TV[i]);
-                                }
-                            }
-
-                            // --- EL FONDO ---
-                            // Se ve al mirar hacia arriba desde debajo de una
-                            // cascada o del borde de un estanque. Si debajo hay
-                            // bloque macizo u otra agua, no se ve nunca.
-                            {
-                                const BlockType debajoAg =
-                                    getNeighborBlockCached(x, y, z, 0, -1, 0);
-                                const bool tapado =
-                                    esAguaCualquiera(debajoAg) ||
-                                    (debajoAg != BLOCK_AIR && isBlockOpaque(debajoAg));
-
-                                if (!tapado) {
-                                    const float luzAbajoAg =
-                                        faceLightFactor(x, y, z, 0, -1, 0);
-                                    const float crB = clamp1(luzAbajoAg * lightColorR) * BRILLO_ABAJO_AG;
-                                    const float cgB = clamp1(luzAbajoAg * lightColorG) * BRILLO_ABAJO_AG;
-                                    const float cbB = clamp1(luzAbajoAg * lightColorB) * BRILLO_ABAJO_AG;
-
-                                    // Orden inverso al de la tapa: mira hacia
-                                    // abajo.
-                                    const float BX[4] = { 1.0f, 1.0f, 0.0f, 0.0f };
-                                    const float BZ[4] = { 0.0f, 1.0f, 1.0f, 0.0f };
-                                    const float BU[4] = { U1, U1, U0, U0 };
-                                    const float BV[4] = { U0, U1, U1, U0 };
-                                    for (int i = 0; i < 4; ++i) {
-                                        vA.push_back(wx + BX[i]);
-                                        vA.push_back(wy + 0.0f);
-                                        vA.push_back(wz + BZ[i]);
-                                        cA.push_back(crB);
-                                        cA.push_back(cgB);
-                                        cA.push_back(cbB);
-                                        cA.push_back(ca);
-                                        uA.push_back(BU[i]); uA.push_back(BV[i]);
-                                    }
-                                }
-                            }
-
-                            continue;   // no emitir las caras del cubo
-                        }
+                        // (La rama que dibujaba aqui el agua con nivel se quito:
+                        // ver la nota de arriba, "EL AGUA CON NIVEL YA NO ENTRA AQUI".)
 
                         // ============================================
                         // NIVELES: UNA CAJA MAS BAJA, SIN DEFORMAR
@@ -25518,10 +27584,15 @@ public:
                             // ¿Hay otra capa encima, dentro de esta celda?
                             const bool hayCapaEncima = deCapas && capa + 1 < nCapas;
                             const float alto = yFin;
+                            // Con el cesped de la GPU, los niveles de pasto tambien se pintan
+                            // como tierra (las fibras van encima). Ver bVis en el greedy.
+                            const BlockType matVis = (g_cespedActivo.load() &&
+                                MataPasto::llevaMata((int)mat, (int)BLOCK_GRASS, (int)BLOCK_GRASS_MOJADA, (int)BLOCK_GRASS_L1))
+                                ? BLOCK_DIRT : mat;
                             const GLuint texN =
-                                texSegura(mat, 0);
+                                texSegura(mat, 0);     // arriba, el pasto (capa de debajo de las fibras)
                             const GLuint texL =
-                                texSegura(mat, 2);
+                                texSegura(matVis, 2);
 
                             auto& vN = verticesByTexture[texL];
                             auto& cN = colorsByTexture[texL];
@@ -25801,8 +27872,10 @@ public:
                                 return v;
                             };
 
-                            // De 3 a 6 cantos por bloque.
-                            const int nPiedras = 3 + (int)(mez(1) % 4u);
+                            // ⭐ CUANTAS PIEZAS: las MISMAS que da al romperlo
+                            // (SueltoEnSuelo.h). PEDIDO: "si se ven 3, le dara 3".
+                            const bool sonPalos = (block == BLOCK_PALOS_SUELO);
+                            const int nPiedras = Suelto::cuantos(sonPalos, (int)wx, (int)wy, (int)wz);
 
                             // Las ocho casillas de una rejilla 3x3 sin el
                             // centro: reparte los cantos sin amontonarlos.
@@ -25820,11 +27893,14 @@ public:
 
                             // Un canto: caja achatada, mas ancha que alta,
                             // como el monton de la textura (14 x 9 px).
+                            // `largo` (opcional): una caja alargada -- el palo. `subir`: para que
+                            // un palo cruzado sobre otro no se funda con el.
                             auto canto = [&](float cx, float cz, float ancho,
                                              float alto, float giro,
-                                             unsigned semillaCara) {
+                                             unsigned semillaCara, float largo = -1.0f, float subir = 0.0f) {
                                 const float co = cosf(giro), si = sinf(giro);
                                 const float h = ancho * 0.5f;
+                                const float hl = (largo > 0.0f ? largo : ancho) * 0.5f;
 
                                 // SEIS CELDAS DISTINTAS de la rejilla 3x3.
                                 // Se barajan las nueve y se toman las seis
@@ -25844,7 +27920,7 @@ public:
                                 // Cuatro esquinas giradas en el plano del
                                 // suelo: el giro es lo que hace que dos
                                 // cantos del mismo tamaño no se vean igual.
-                                const float ex[4] = { -h, h, h, -h };
+                                const float ex[4] = { -hl, hl, hl, -hl };
                                 const float ez[4] = { -h, -h, h, h };
                                 float px_[4], pz_[4];
                                 for (int i = 0; i < 4; ++i) {
@@ -25852,8 +27928,8 @@ public:
                                     pz_[i] = cz + ex[i]*si + ez[i]*co;
                                 }
 
-                                const float y0 = apoyo + EPS;
-                                const float y1 = apoyo + EPS + alto;
+                                const float y0 = apoyo + EPS + subir;
+                                const float y1 = apoyo + EPS + subir + alto;
 
                                 // Emite un quad con la textura entera.
                                 // NINGUNA CARA SE PIERDE.
@@ -25958,6 +28034,22 @@ public:
                             // Reparte los cantos por casillas distintas: se
                             // recorre la rejilla desde un punto de arranque
                             // que tambien sale del hash.
+                            // ⭐ LOS PALOS: ramas secas tumbadas, de 55 a 95 cm,
+                            // cruzadas al azar; cada una un poco mas arriba que
+                            // la anterior para que al cruzarse no se fundan.
+                            if (sonPalos) {
+                                for (int i = 0; i < nPiedras; ++i) {
+                                    const unsigned m = mez(300u + (unsigned)i);
+                                    const float largo = 0.55f + 0.40f * (float)(m % 1000u) / 1000.0f;
+                                    const float grueso = (1.3f + (float)((m >> 10) % 3u) * 0.35f) * PXL;
+                                    const float giro = (float)((m >> 12) % 64u) * 0.0490874f;   // 64 giros
+                                    const float cx = 0.5f + ((float)((m >> 18) % 9u) - 4.0f) * 0.035f;
+                                    const float cz = 0.5f + ((float)((m >> 22) % 9u) - 4.0f) * 0.035f;
+                                    canto(cx, cz, grueso, grueso, giro, m ^ 0x51A7u, largo, (float)i * grueso * 0.8f);
+                                }
+                                continue;   // no emitir las caras del cubo
+                            }
+
                             const unsigned inicio = mez(2) % 8u;
                             for (int i = 0; i < nPiedras; ++i) {
                                 const int casilla = (int)((inicio + i) % 8u);
@@ -26925,7 +29017,149 @@ public:
                             // El estrechamiento solo se aplica por los lados
                             // libres: donde la planta continua, la union tiene
                             // que quedar recta o apareceria un escalon.
-                            if (!esTuna(block)) {
+                            if (nf.cuboTotal) {
+                                // ========================================
+                                // ⭐⭐ EL NOPAL, CUBO TOTAL CON ESPINAS
+                                // ========================================
+                                // PEDIDO: "cambia que los nopales de Castilla
+                                // sean cubos totales con espinas realistas".
+                                //
+                                // La pieza de la planta ya no es una penca
+                                // tallada en diez rodajas (que de cerca se
+                                // veia como aros huecos): es su casilla
+                                // entera, con la piel de la penca en las seis
+                                // caras. Entre dos cubos de nopal no hay cara:
+                                // la planta es un solo cuerpo, sin laminas por
+                                // dentro. Son como mucho 6 caras por pieza,
+                                // frente a las 60 de antes.
+                                //
+                                // (El medio milesimo de margen es el de
+                                // siempre: evita que la cara caiga en el mismo
+                                // plano que la del bloque de al lado.)
+                                constexpr float C0 = EPS, C1 = 1.0f - EPS;
+                                static const int DIRC[6][3] = {
+                                    { 1, 0, 0}, {-1, 0, 0}, { 0, 0, 1},
+                                    { 0, 0,-1}, { 0, 1, 0}, { 0,-1, 0} };
+                                BlockType vecC[6];
+                                bool caraC[6];
+                                for (int d = 0; d < 6; ++d) {
+                                    vecC[d] = getNeighborBlockCached(x, y, z, DIRC[d][0], DIRC[d][1], DIRC[d][2]);
+                                    caraC[d] = !nopalEsCuboTotal(vecC[d]);
+                                }
+                                if (caraC[0]) pushCaraTex(texture, C1,C0,C0, C1,C0,C1, C1,C1,C1, C1,C1,C0);
+                                if (caraC[1]) pushCaraTex(texture, C0,C0,C1, C0,C0,C0, C0,C1,C0, C0,C1,C1);
+                                if (caraC[2]) pushCaraTex(texture, C1,C0,C1, C0,C0,C1, C0,C1,C1, C1,C1,C1);
+                                if (caraC[3]) pushCaraTex(texture, C0,C0,C0, C1,C0,C0, C1,C1,C0, C0,C1,C0);
+                                if (caraC[4]) pushCaraTex(texture, C0,C1,C0, C1,C1,C0, C1,C1,C1, C0,C1,C1);
+                                if (caraC[5]) pushCaraTex(texture, C0,C0,C1, C1,C0,C1, C1,C0,C0, C0,C0,C0);
+
+                                // ----------------------------------------
+                                // LAS ESPINAS, COMO EN LA PLANTA
+                                // ----------------------------------------
+                                // En un nopal las espinas no salen sueltas ni
+                                // del canto: nacen de las AREOLAS, unos
+                                // cojincillos repartidos por toda la cara en
+                                // filas al tresbolillo. De cada areola sale un
+                                // manojo: una espina larga, casi perpendicular
+                                // y algo caida, y una o dos cortas abiertas
+                                // hacia los lados. Son de color paja, no
+                                // negras, con la base mas clara.
+                                //
+                                // Aqui: ocho sitios por cara (3-2-3), de los
+                                // que prende mas o menos la mitad -- el nopal
+                                // de Castilla es de los poco espinosos --, cada
+                                // uno corrido un poco de su sitio. Solo en las
+                                // caras que dan al AIRE (ni contra un bloque
+                                // ni contra una tuna) y no en la de abajo.
+                                const GLuint texEsp = g_textureManager->getTexture("Espina de nopal.png");
+                                const GLuint tEsp = texEsp != 0 ? texEsp : texture;
+                                const float tinteEsp = texEsp != 0 ? 1.0f : 0.22f;
+                                static const float SITIO[8][2] = {
+                                    { 3.0f,  3.0f}, { 8.0f,  3.0f}, {13.0f,  3.0f},
+                                    { 5.5f,  8.0f}, {10.5f,  8.0f},
+                                    { 3.0f, 13.0f}, { 8.0f, 13.0f}, {13.0f, 13.0f} };
+                                // Un quad afilado de S a S+D, ancho segun W.
+                                auto espina = [&](const float* S, const float* D, const float* W) {
+                                    pushCaraTex(tEsp,
+                                        S[0] - W[0], S[1] - W[1], S[2] - W[2],
+                                        S[0] + D[0] - 0.25f * W[0], S[1] + D[1] - 0.25f * W[1], S[2] + D[2] - 0.25f * W[2],
+                                        S[0] + D[0] + 0.25f * W[0], S[1] + D[1] + 0.25f * W[1], S[2] + D[2] + 0.25f * W[2],
+                                        S[0] + W[0], S[1] + W[1], S[2] + W[2]);
+                                };
+                                for (int d = 0; d < 5; ++d) {
+                                    if (!caraC[d] || vecC[d] != BLOCK_AIR) continue;
+                                    const float n[3] = { (float)DIRC[d][0], (float)DIRC[d][1], (float)DIRC[d][2] };
+                                    // Los dos ejes de la cara: t1 a lo ancho, t2 a lo alto
+                                    // (en la tapa, los dos horizontales).
+                                    float t1[3] = { 0.0f, 0.0f, 0.0f }, t2[3] = { 0.0f, 1.0f, 0.0f };
+                                    if (d < 2) t1[2] = 1.0f;
+                                    else if (d < 4) t1[0] = 1.0f;
+                                    else { t1[0] = 1.0f; t2[1] = 0.0f; t2[2] = 1.0f; }
+                                    const bool tapa = (d == 4);
+                                    for (int s = 0; s < 8; ++s) {
+                                        unsigned he = (unsigned)((int)wx * 92837111)
+                                                    ^ (unsigned)((int)wy * 689287499)
+                                                    ^ (unsigned)((int)wz * 283923481)
+                                                    ^ (unsigned)((d * 8 + s + 1) * 2654435761u);
+                                        he ^= he >> 13; he *= 1274126177u; he ^= he >> 16;
+                                        if ((int)(he % 100u) >= 55) continue;
+                                        auto azar = [&](unsigned sal) {
+                                            unsigned v = he ^ (sal * 2654435761u);
+                                            v ^= v >> 15; v *= 2246822519u; v ^= v >> 13;
+                                            return (float)(v % 1000u) / 1000.0f;
+                                        };
+                                        const float a = (SITIO[s][0] + (azar(1u) - 0.5f) * 1.6f) / 16.0f - 0.5f;
+                                        const float b = (SITIO[s][1] + (azar(2u) - 0.5f) * 1.6f) / 16.0f - 0.5f;
+                                        const float largo = (2.0f + 1.6f * azar(3u)) / 16.0f;
+                                        // El pie de la areola, sobre la cara.
+                                        float P[3];
+                                        for (int e = 0; e < 3; ++e)
+                                            P[e] = 0.5f + n[e] * (0.5f - EPS) + t1[e] * a + t2[e] * b;
+
+                                        // La areola: un cojincillo de un pixel, pegado a la piel.
+                                        alfaCara = 1.0f;
+                                        tinte = tinteEsp * 0.62f;
+                                        {
+                                            constexpr float Q = 0.55f / 16.0f, SEP = 0.004f;
+                                            float A[4][3];
+                                            static const float SG[4][2] = { {-1,-1}, {1,-1}, {1,1}, {-1,1} };
+                                            for (int q = 0; q < 4; ++q)
+                                                for (int e = 0; e < 3; ++e)
+                                                    A[q][e] = P[e] + n[e] * SEP + t1[e] * Q * SG[q][0] + t2[e] * Q * SG[q][1];
+                                            pushCaraTex(tEsp, A[0][0], A[0][1], A[0][2], A[1][0], A[1][1], A[1][2],
+                                                              A[2][0], A[2][1], A[2][2], A[3][0], A[3][1], A[3][2]);
+                                        }
+
+                                        // La espina central: hacia fuera y algo caida
+                                        // (en la tapa, algo ladeada). Dos planos en aspa.
+                                        tinte = tinteEsp * (0.86f + 0.14f * azar(4u));
+                                        constexpr float G = 0.32f / 16.0f;
+                                        float D[3], W1[3], W2[3];
+                                        const float cae = tapa ? (azar(5u) - 0.5f) * 0.5f : -0.28f;
+                                        const float lad = (azar(6u) - 0.5f) * 0.3f;
+                                        for (int e = 0; e < 3; ++e) {
+                                            D[e] = (n[e] + t2[e] * cae + t1[e] * lad) * largo;
+                                            W1[e] = t1[e] * G;
+                                            W2[e] = t2[e] * G;
+                                        }
+                                        espina(P, D, W1);
+                                        espina(P, D, W2);
+
+                                        // Las radiales: mas cortas, abiertas a los lados.
+                                        const int radiales = 1 + (int)(he >> 7 & 1u);
+                                        for (int k = 0; k < radiales; ++k) {
+                                            const float sg = (k == 0) == ((he >> 9 & 1u) != 0u) ? 1.0f : -1.0f;
+                                            const float lr = largo * (0.50f + 0.20f * azar(7u + (unsigned)k));
+                                            float D2[3];
+                                            for (int e = 0; e < 3; ++e)
+                                                D2[e] = (n[e] * 0.62f + t1[e] * 0.70f * sg + t2[e] * (tapa ? 0.25f * sg : -0.22f)) * lr;
+                                            espina(P, D2, W2);
+                                        }
+                                    }
+                                }
+                                tinte = 1.0f;
+                                alfaCara = 1.0f;
+                            } else if (!esTuna(block)) {
                                 // PERFIL OBOVADO, con los numeros medidos:
                                 //
                                 //  - El cuello de insercion baja al 20-30% del
@@ -27253,7 +29487,8 @@ public:
                                                                       ddx, ddy, ddz);
                                     },
                                     tx0, ty0, tz0, tx1, ty1, tz1,
-                                    /*empotrar=*/true);
+                                    /*empotrar=*/true,
+                                    tunaCrecimiento((int)wx, (int)wy, (int)wz));
 
                                 // Color: la variedad es de la PLANTA (una
                                 // rejilla de 8 la identifica) y la madurez de
@@ -27956,6 +30191,216 @@ public:
                     // pueden descuadrarse entre si.
                     const float ySup = wy + altura;
 
+                    // ⭐ VHFE: SUPERFICIE CONTINUA, NO CUBOS.
+                    // PEDIDO: "No renderices el agua mediante cubos individuales
+                    // [...] interpolacion de alturas, superficies conectadas".
+                    //
+                    // Cada ESQUINA de la celda toma la media de la altura de las
+                    // (hasta cuatro) celdas de agua que la comparten; si alguna
+                    // tiene agua encima, la esquina llega arriba del todo. Como
+                    // las cuatro celdas calculan lo mismo para la esquina que
+                    // comparten, la superficie queda cosida: una rampa suave de
+                    // la celda llena a la lamina, sin escalones ni paredes.
+                    //   orden: (0,0) (0,1) (1,1) (1,0)
+                    float hEsq[4] = { altura, altura, altura, altura };
+                    float alphaLiquido = 0.6f;
+                    float vTipoAgua = 0.0f;     // el tipo de agua, en la parte entera de V (ver AguaTipo.h)
+                    bool cae = false;
+                    int tipoAguaCelda = 0;      // AguaTipo: la forma de la cascada depende de el
+                    float kEsq[4] = { 1.0f, 1.0f, 1.0f, 1.0f };       // el oscurecido de cada esquina, sobre el de la celda
+                    int olaEsq[4] = { 0, 0, 0, 0 };                   // el oleaje de cada esquina (ver Oleaje.h)
+                    if (isWater) {
+                        const bool aguaEncima = esAguaCualquiera(getNeighborBlockCached(x, y, z, 0, 1, 0));
+                        if (aguaEncima) {
+                            hEsq[0] = hEsq[1] = hEsq[2] = hEsq[3] = 1.0f;
+                        } else {
+                            auto aguaEn = [&](int dx, int dz, float& h) -> bool {
+                                const BlockType v = (dx == 0 && dz == 0) ? block : getNeighborBlockCached(x, y, z, dx, 0, dz);
+                                if (!esAguaCualquiera(v)) return false;
+                                h = esAguaCualquiera(getNeighborBlockCached(x, y, z, dx, 1, dz))
+                                        ? 1.0f : Compuesto::Agua::alturaVisual(v);
+                                return true;
+                            };
+                            static const int ESQ[4][2] = { {0, 0}, {0, 1}, {1, 1}, {1, 0} };
+                            for (int e = 0; e < 4; ++e) {
+                                float suma = 0.0f, hmax = 0.0f;
+                                int nAgua = 0;
+                                for (int ax = ESQ[e][0] - 1; ax <= ESQ[e][0]; ++ax)
+                                    for (int az = ESQ[e][1] - 1; az <= ESQ[e][1]; ++az) {
+                                        float h = 0.0f;
+                                        if (!aguaEn(ax, az, h)) continue;
+                                        suma += h;
+                                        ++nAgua;
+                                        if (h > hmax) hmax = h;
+                                    }
+                                hEsq[e] = hmax >= 1.0f ? 1.0f : (nAgua > 0 ? suma / (float)nAgua : altura);
+                            }
+                        }
+                        // ⭐ COLOR Y OPACIDAD SEGUN LA PROFUNDIDAD (absorcion de la
+                        // luz): el agua somera es clara y se ve el fondo; la honda,
+                        // oscura y densa. Y el agua que CAE (sin apoyo debajo) va
+                        // blanqueada: la espuma de la cascada.
+                        const int hondura = honduraDeColumna(x, y, z, 0, 0);
+                        const BlockType debajoAgua = getNeighborBlockCached(x, y, z, 0, -1, 0);
+                        cae = debajoAgua == BLOCK_AIR ||
+                                         (esAguaCualquiera(debajoAgua) && Compuesto::Agua::volumenDe(debajoAgua) < 200 && !aguaEncima && altura < 0.5f);
+                        alphaLiquido = 0.40f + 0.0375f * (float)hondura;
+                        if (altura < 0.2f && hondura == 0) alphaLiquido = 0.32f;     // una lamina: casi transparente
+                        {
+                            // ⭐ QUE AGUA ES ESTA (render/AguaTipo.h). Cuantas de sus
+                            // ocho vecinas son agua: un charco suelto tiene pocas.
+                            int vecinasAgua = 0;
+                            for (int ax = -1; ax <= 1; ++ax)
+                                for (int az = -1; az <= 1; ++az)
+                                    if ((ax | az) != 0 && esAguaCualquiera(getNeighborBlockCached(x, y, z, ax, 0, az))) ++vecinasAgua;
+                            const int tipoA = AguaTipo::clasificar(chunk->biomaColumna[x][z],
+                                Compuesto::Agua::tieneCorriente(block), Oleaje::esCotaDeMar(worldY),
+                                hondura, vecinasAgua);
+                            vTipoAgua = AguaTipo::codigoV(tipoA);
+                            tipoAguaCelda = tipoA;
+                            if (tipoA == AguaTipo::SUELTA) alphaLiquido = 0.21f;   // camino sin shader: igual de transparente
+                        }
+                        // (Oleaje::sombraDeFondo: el mismo oscuro que antes, pero a
+                        // los 12 bloques de fondo y no a los 6 -- cambia mas despacio.)
+                        const float oscuro = 1.0f - Oleaje::sombraDeFondo((float)hondura);
+                        lightColorR *= oscuro * 0.95f;
+                        lightColorG *= oscuro;
+                        // ⭐ LA HONDURA, POR ESQUINA. Iba por celda y, al ser el agua
+                        // translucida, cada casilla con mas fondo se veia como un
+                        // CUBO oscuro bajo la superficie. Ahora cada esquina lleva
+                        // la media de las columnas que la comparten y el color (y
+                        // con el la transparencia) cambia en degradado.
+                        if (!aguaEncima) {
+                            float hond[3][3];
+                            bool hayAguaEn[3][3];
+                            // ⭐ EL OLEAJE (Oleaje.h). Cada columna dice cuanto se
+                            // mueve (por su fondo, y si es mar) y cada esquina
+                            // lleva la media de las que la comparten: asi las
+                            // cuatro celdas de una esquina calculan lo mismo y la
+                            // superficie no se rasga. Una columna de tierra cuenta
+                            // como cero -- la ola muere en la orilla --; el aire
+                            // no cuenta.
+                            float olaCol[3][3];
+                            bool tierraEn[3][3];
+                            const bool cotaDeMar = Oleaje::esCotaDeMar(worldY);
+                            for (int ax = -1; ax <= 1; ++ax)
+                                for (int az = -1; az <= 1; ++az) {
+                                    const BlockType v = (ax == 0 && az == 0) ? block : getNeighborBlockCached(x, y, z, ax, 0, az);
+                                    hayAguaEn[ax + 1][az + 1] = esAguaCualquiera(v);
+                                    const int h = hayAguaEn[ax + 1][az + 1] ? honduraDeColumna(x, y, z, ax, az) : 0;
+                                    hond[ax + 1][az + 1] = (float)h;
+                                    tierraEn[ax + 1][az + 1] = !hayAguaEn[ax + 1][az + 1] && v != BLOCK_AIR && !isCrossSprite(v);
+                                    olaCol[ax + 1][az + 1] = hayAguaEn[ax + 1][az + 1]
+                                        ? Oleaje::amplitudDeColumna(h, Compuesto::Agua::tieneCorriente(v), cotaDeMar) : 0.0f;
+                                }
+                            static const int ESQH[4][2] = { {0, 0}, {0, 1}, {1, 1}, {1, 0} };
+                            for (int e = 0; e < 4; ++e) {
+                                float suma = 0.0f;
+                                int nH = 0;
+                                for (int ax = ESQH[e][0]; ax <= ESQH[e][0] + 1; ++ax)
+                                    for (int az = ESQH[e][1]; az <= ESQH[e][1] + 1; ++az)
+                                        if (hayAguaEn[ax][az]) { suma += hond[ax][az]; ++nH; }
+                                const float media = nH > 0 ? suma / (float)nH : (float)hondura;
+                                kEsq[e] = (1.0f - Oleaje::sombraDeFondo(media)) / oscuro;
+                                float sumaOla = 0.0f;
+                                int nOla = 0;
+                                for (int ax = ESQH[e][0]; ax <= ESQH[e][0] + 1; ++ax)
+                                    for (int az = ESQH[e][1]; az <= ESQH[e][1] + 1; ++az)
+                                        if (hayAguaEn[ax][az] || tierraEn[ax][az]) { sumaOla += olaCol[ax][az]; ++nOla; }
+                                // Sin shader no hay quien lea el codigo de la U: nada de oleaje.
+                                if (nOla > 0 && g_progTerreno.valido()) olaEsq[e] = Oleaje::codigo(sumaOla / (float)nOla);
+                                // ⭐ LA ORILLA: EL AGUA SE CURVA HASTA TOCAR EL SUELO.
+                                // PEDIDO (2026-12-06): "al estar el oceano o lago en
+                                // bloques muy cortos, el agua se curva hasta tocar el
+                                // piso, mas en playas". Una esquina que toca TIERRA y
+                                // cuyas aguas son todas someras (suelo justo debajo) baja
+                                // hasta el suelo: la lamina se adelgaza hasta cero en la
+                                // playa, en vez de acabar en un escalon. Las cuatro celdas
+                                // de la esquina hacen la misma cuenta: no se rasga. Y se
+                                // marca (+16 en el codigo de la U) para que el shader le
+                                // ponga la marea, la resaca y la espuma.
+                                if (g_progTerreno.valido() && !cae && hEsq[e] < 1.0f) {
+                                    bool tocaTierra = false, someras = true;
+                                    for (int ax = ESQH[e][0]; ax <= ESQH[e][0] + 1; ++ax)
+                                        for (int az = ESQH[e][1]; az <= ESQH[e][1] + 1; ++az) {
+                                            if (tierraEn[ax][az]) tocaTierra = true;
+                                            if (hayAguaEn[ax][az]) {
+                                                const BlockType bajoV = getNeighborBlockCached(x, y, z, ax - 1, -1, az - 1);
+                                                if (bajoV == BLOCK_AIR || esAguaCualquiera(bajoV)) someras = false;
+                                            }
+                                        }
+                                    if (tocaTierra && someras) { hEsq[e] = 0.04f; olaEsq[e] += 16; }
+                                }
+                            }
+                        }
+                        if (cae) {
+                            lightColorR = lightColorR * 0.45f + 0.55f;
+                            lightColorG = lightColorG * 0.45f + 0.55f;
+                            lightColorB = lightColorB * 0.45f + 0.55f;
+                            alphaLiquido = 0.78f;
+                            olaEsq[0] = olaEsq[1] = olaEsq[2] = olaEsq[3] = 0;     // el chorro que cae no ondea
+                            // ⭐ Y SE MARCA (+32 en la V, sobre el tipo): el shader le hace
+                            // correr la textura hacia ABAJO, con rayas de espuma. PEDIDO:
+                            // "cuando cae en cascada, una corriente vertical en Y- y espuma".
+                            if (g_progTerreno.valido()) vTipoAgua += 32.0f;
+                        }
+                    }
+                    // ⭐ EL AGUA QUE CAE, UN CHORRO PEGADO A LA PARED. PEDIDO: "que
+                    // fluya en vertical pegado a la pared si cae de altura [...] y
+                    // dependiendo de cuanta agua fluye, la corriente es mas grande
+                    // o pequena". La celda que cae no se dibuja como un cubo
+                    // entero: su ancho es el del caudal (del 25% al 100%) y se
+                    // arrima a la pared maciza que tenga al lado; sin pared, cae
+                    // por el centro.
+                    float insXa = 0.0f, insXb = 0.0f, insZa = 0.0f, insZb = 0.0f;
+                    if (isWater && cae) {
+                        float ancho = altura * 1.15f;
+                        // ⭐ LA FORMA DE LA CASCADA. PEDIDO: "que esta agua pueda tomar la
+                        // forma que depende de que tan profundo es la caida, en que bioma
+                        // esta". Cuanto mas lleva cayendo, mas se ABRE (el chorro se
+                        // deshace en lamina y rocio); el torrente de montana es ancho y
+                        // el hilo del desierto, fino.
+                        int caida = 0;
+                        for (int k = 1; k <= 10 && esAguaCualquiera(getNeighborBlockCached(x, y, z, 0, k, 0)); ++k) ++caida;
+                        ancho *= 1.0f + 0.09f * (float)caida;
+                        if (tipoAguaCelda == AguaTipo::AZUL_FRIO) ancho *= 1.20f;
+                        else if (tipoAguaCelda == AguaTipo::TURQUESA) ancho *= 0.80f;
+                        else if (tipoAguaCelda == AguaTipo::SUELTA) ancho *= 0.85f;
+                        ancho = ancho < 0.25f ? 0.25f : (ancho > 1.0f ? 1.0f : ancho);
+                        const float sobra = 1.0f - ancho;
+                        const bool pXn = llenaSuVoxelFrenteALiquido(getNeighborBlockCached(x, y, z, -1, 0, 0));
+                        const bool pXp = llenaSuVoxelFrenteALiquido(getNeighborBlockCached(x, y, z, 1, 0, 0));
+                        const bool pZn = llenaSuVoxelFrenteALiquido(getNeighborBlockCached(x, y, z, 0, 0, -1));
+                        const bool pZp = llenaSuVoxelFrenteALiquido(getNeighborBlockCached(x, y, z, 0, 0, 1));
+                        if (pXn) insXb = sobra; else if (pXp) insXa = sobra;
+                        else if (pZn) insZb = sobra; else if (pZp) insZa = sobra;
+                        else { insXa = insXb = insZa = insZb = 0.5f * sobra; }
+                        // Arrimado a una pared en X, a lo ancho ocupa su caudal centrado (y al reves).
+                        if (pXn || pXp) insZa = insZb = 0.5f * sobra;
+                        else if (pZn || pZp) insXa = insXb = 0.5f * sobra;
+                        hEsq[0] = hEsq[1] = hEsq[2] = hEsq[3] = 1.0f;       // el chorro cruza la casilla entera
+                    }
+                    const float wxA = (float)wx + insXa, wxB = (float)wx + 1.0f - insXb;
+                    const float wzA = (float)wz + insZa, wzB = (float)wz + 1.0f - insZb;
+                    const float y00 = wy + hEsq[0], y01 = wy + hEsq[1], y11 = wy + hEsq[2], y10 = wy + hEsq[3];
+
+                    // ⭐ EL AGUA NO FLOTA SOBRE UN NIVEL. PEDIDO: "que el agua no
+                    // flote sobre los niveles, que el codigo piense que relleno
+                    // con un nivel mas un nivel [...] y no [quede] limitado al
+                    // final de una casilla".
+                    // Si debajo hay una capa parcial (tierra de 3 px, arena de
+                    // 5...), el agua de esta celda BAJA hasta tocarla: su fondo y
+                    // sus paredes se dibujan desde lo alto de esa capa, no desde
+                    // el borde de la casilla.
+                    float yFondoAgua = (float)wy;
+                    if (isWater) {
+                        const BlockType bajo = getNeighborBlockCached(x, y, z, 0, -1, 0);
+                        if (esNivelParcial(bajo) || esCeldaDeCapas(bajo)) {
+                            const float hb = alturaDe(bajo);
+                            if (hb < 1.0f) yFondoAgua = (float)wy - (1.0f - hb);
+                        }
+                    }
+
                     // ⭐ QUE CARAS SE EMITEN.
                     //
                     // El AGUA usa la regla que conoce la direccion
@@ -27969,9 +30414,25 @@ public:
                     // direccion.
                     auto caraLiquida = [&](BlockType propio, BlockType vecino,
                                            int dy) {
-                        return isWater
-                            ? deberiaDibujarCaraAgua(propio, vecino, dy)
-                            : shouldRenderFace(propio, vecino);
+                        // VHFE: entre agua y agua no hay cara (la superficie es continua).
+                        (void)dy;
+                        if (isWater && esAguaCualquiera(vecino)) return false;
+                        // ⭐ LAS CARAS DE LOS LADOS VUELVEN, SOLO DONDE SE VEN.
+                        // PEDIDO (el ultimo, que manda): "arregla que las caras de
+                        // los lados no se renderizan, haz que ya se dibujen sin dar
+                        // lag". Se habian quitado las cuatro paredes del agua, y
+                        // donde el agua acaba contra el AIRE -- el borde de un
+                        // estanque, un escalon, agua puesta en un hueco -- se veia
+                        // un corte: la lamina de arriba flotando sin canto.
+                        // Ahora la pared se emite cuando al otro lado no hay agua
+                        // ni un bloque macizo (lo decide shouldRenderFace, mas
+                        // abajo). Contra el terreno y entre agua y agua sigue sin
+                        // haber cara: en un mar o un rio enteros no se anade ni un
+                        // triangulo, solo en los bordes al aire. Por eso no pesa.
+                        if (isWater && dy == 0 && (esNivelParcial(vecino) || esCeldaDeCapas(vecino)) &&
+                            !esTechoColgante(vecino) && alturaDe(vecino) < altura)
+                            return false;
+                        return shouldRenderFace(propio, vecino);
                     };
 
                     // ⭐ DONDE EMPIEZA LA PARED LATERAL.
@@ -27988,7 +30449,7 @@ public:
                     // hasta el fondo, como debe.
                     auto baseLateral = [&](BlockType vecino) -> float {
                         if (!isWater) return (float)wy;
-                        if (!esAguaCualquiera(vecino)) return (float)wy;
+                        if (!esAguaCualquiera(vecino)) return yFondoAgua;
                         return (float)wy + Compuesto::Agua::alturaVisual(vecino);
                     };
 
@@ -28001,7 +30462,7 @@ public:
                         GLuint texture = texSegura(block, 0);
                         float faceBrightness = 1.0f; // Top = más brillante
                         const float lightFactor = faceLightFactor(x, y, z, 0, 1, 0);
-                        float alpha = isTransparent ? 0.6f : 1.0f; // Agua/Lava semi-transparente
+                        float alpha = isTransparent ? alphaLiquido : 1.0f; // Agua/Lava semi-transparente
                         float r = lightFactor * lightColorR * faceBrightness;
                         float g = lightFactor * lightColorG * faceBrightness;
                         float b = lightFactor * lightColorB * faceBrightness;
@@ -28012,23 +30473,28 @@ public:
                         auto& uvCoords = uvsByTexture[texture];
 
                         // Vértice 1
-                        verts.push_back(wx); verts.push_back(ySup); verts.push_back(wz);
-                        cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        verts.push_back(wxA); verts.push_back(y00); verts.push_back(wzA);
+                        cols.push_back(r * kEsq[0]); cols.push_back(g * kEsq[0]); cols.push_back(b); cols.push_back(alpha);
+                        uvCoords.push_back(0 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[0]); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
                         // Vértice 2
-                        verts.push_back(wx); verts.push_back(ySup); verts.push_back(wz + 1);
-                        cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        verts.push_back(wxA); verts.push_back(y01); verts.push_back(wzB);
+                        cols.push_back(r * kEsq[1]); cols.push_back(g * kEsq[1]); cols.push_back(b); cols.push_back(alpha);
+                        uvCoords.push_back(0 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[1]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
                         // Vértice 3
-                        verts.push_back(wx + 1); verts.push_back(ySup); verts.push_back(wz + 1);
-                        cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        verts.push_back(wxB); verts.push_back(y11); verts.push_back(wzB);
+                        cols.push_back(r * kEsq[2]); cols.push_back(g * kEsq[2]); cols.push_back(b); cols.push_back(alpha);
+                        uvCoords.push_back(1 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[2]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
                         // Vértice 4
-                        verts.push_back(wx + 1); verts.push_back(ySup); verts.push_back(wz);
-                        cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        verts.push_back(wxB); verts.push_back(y10); verts.push_back(wzA);
+                        cols.push_back(r * kEsq[3]); cols.push_back(g * kEsq[3]); cols.push_back(b); cols.push_back(alpha);
+                        uvCoords.push_back(1 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[3]); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
                         facesRendered++;
+
+                        // (La superficie se ve tambien desde dentro sin hacer nada mas:
+                        // el pase del agua no descarta caras traseras. Se probo a
+                        // emitirla dos veces y las dos laminas se peleaban: un
+                        // rayado sobre todo lo que habia debajo.)
                     }
 
                     // Bottom face (-Y) - face index 1
@@ -28056,11 +30522,17 @@ public:
                          block == BLOCK_LEAVES_OCOTE_CHINO ||
                          block == BLOCK_LEAVES_OCOTE_CHINO_RAMA);
 
-                    if (!copaSinSuelo && caraLiquida(block, bottomNeighbor, -1)) {
+                    // ⭐ EL AGUA ES SU SUPERFICIE. PEDIDO: "solo tendra 2 lugares
+                    // donde se vera la textura, desde arriba, y desde dentro del
+                    // agua, abajo [...] en geometria, el agua es plana". El agua
+                    // ya no tiene cara de abajo (ni paredes, ver caraLiquida): es
+                    // UNA lamina, la de su nivel, que se ve por las dos caras. La
+                    // unica agua con cuerpo es el chorro que cae.
+                    if (!copaSinSuelo && (!isWater || (cae && bottomNeighbor == BLOCK_AIR)) && caraLiquida(block, bottomNeighbor, -1)) {
                         GLuint texture = texSegura(block, 1);
                         faceBrightness = 0.5f; // Bottom = más oscuro
                         const float lightFactor = faceLightFactor(x, y, z, 0, -1, 0);
-                        float alpha = isWater ? 0.6f : 1.0f;
+                        float alpha = isWater ? alphaLiquido : 1.0f;
                         float r = lightFactor * lightColorR * faceBrightness;
                         float g = lightFactor * lightColorG * faceBrightness;
                         float b = lightFactor * lightColorB * faceBrightness;
@@ -28070,21 +30542,21 @@ public:
                         auto& cols = colorsByTexture[texture];
                         auto& uvCoords = uvsByTexture[texture];
 
-                        verts.push_back(wx); verts.push_back(wy); verts.push_back(wz);
+                        verts.push_back(wxA); verts.push_back(isWater ? yFondoAgua : (float)wy); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(wy); verts.push_back(wz);
+                        verts.push_back(wxB); verts.push_back(isWater ? yFondoAgua : (float)wy); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(wy); verts.push_back(wz + 1);
+                        verts.push_back(wxB); verts.push_back(isWater ? yFondoAgua : (float)wy); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx); verts.push_back(wy); verts.push_back(wz + 1);
+                        verts.push_back(wxA); verts.push_back(isWater ? yFondoAgua : (float)wy); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
                         facesRendered++;
                     }
@@ -28095,6 +30567,9 @@ public:
                     // borde de un charco a medias se dibujaria como un vaso
                     // transparente vacio.
                     //
+                    // (El borde de ARRIBA de cada pared lleva en la U el mismo codigo
+                    // de oleaje que la esquina de la superficie que toca: asi sube
+                    // y baja con ella y no queda una rendija entre pared y lamina.)
                     // North face (+Z) - face index 2
                     BlockType northNeighbor = getNeighborBlockCached(x, y, z, 0, 0, 1);
                     if (caraLiquida(block, northNeighbor, 0)) {
@@ -28103,7 +30578,7 @@ public:
                         GLuint texture = texSegura(block, 2);
                         faceBrightness = 0.8f; // N/S faces
                         const float lightFactor = faceLightFactor(x, y, z, 0, 0, 1);
-                        float alpha = isWater ? 0.6f : 1.0f;
+                        float alpha = isWater ? alphaLiquido : 1.0f;
                         float r = lightFactor * lightColorR * faceBrightness;
                         float g = lightFactor * lightColorG * faceBrightness;
                         float b = lightFactor * lightColorB * faceBrightness;
@@ -28113,21 +30588,21 @@ public:
                         auto& cols = colorsByTexture[texture];
                         auto& uvCoords = uvsByTexture[texture];
 
-                        verts.push_back(wx); verts.push_back(yBase); verts.push_back(wz + 1);
+                        verts.push_back(wxA); verts.push_back(yBase); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(yBase); verts.push_back(wz + 1);
+                        verts.push_back(wxB); verts.push_back(yBase); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(ySup); verts.push_back(wz + 1);
+                        verts.push_back(wxB); verts.push_back(y11); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[2]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx); verts.push_back(ySup); verts.push_back(wz + 1);
+                        verts.push_back(wxA); verts.push_back(y01); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[1]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
                         facesRendered++;
                     }
@@ -28140,7 +30615,7 @@ public:
                         GLuint texture = texSegura(block, 3);
                         faceBrightness = 0.8f; // N/S faces
                         const float lightFactor = faceLightFactor(x, y, z, 0, 0, -1);
-                        float alpha = isWater ? 0.6f : 1.0f;
+                        float alpha = isWater ? alphaLiquido : 1.0f;
                         float r = lightFactor * lightColorR * faceBrightness;
                         float g = lightFactor * lightColorG * faceBrightness;
                         float b = lightFactor * lightColorB * faceBrightness;
@@ -28150,21 +30625,21 @@ public:
                         auto& cols = colorsByTexture[texture];
                         auto& uvCoords = uvsByTexture[texture];
 
-                        verts.push_back(wx + 1); verts.push_back(yBase); verts.push_back(wz);
+                        verts.push_back(wxB); verts.push_back(yBase); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx); verts.push_back(yBase); verts.push_back(wz);
+                        verts.push_back(wxA); verts.push_back(yBase); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx); verts.push_back(ySup); verts.push_back(wz);
+                        verts.push_back(wxA); verts.push_back(y00); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[0]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(ySup); verts.push_back(wz);
+                        verts.push_back(wxB); verts.push_back(y10); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[3]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
                         facesRendered++;
                     }
@@ -28177,7 +30652,7 @@ public:
                         GLuint texture = texSegura(block, 4);
                         faceBrightness = 0.6f; // E/W faces = más oscuro
                         const float lightFactor = faceLightFactor(x, y, z, 1, 0, 0);
-                        float alpha = isWater ? 0.6f : 1.0f;
+                        float alpha = isWater ? alphaLiquido : 1.0f;
                         float r = lightFactor * lightColorR * faceBrightness;
                         float g = lightFactor * lightColorG * faceBrightness;
                         float b = lightFactor * lightColorB * faceBrightness;
@@ -28187,21 +30662,21 @@ public:
                         auto& cols = colorsByTexture[texture];
                         auto& uvCoords = uvsByTexture[texture];
 
-                        verts.push_back(wx + 1); verts.push_back(yBase); verts.push_back(wz + 1);
+                        verts.push_back(wxB); verts.push_back(yBase); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(yBase); verts.push_back(wz);
+                        verts.push_back(wxB); verts.push_back(yBase); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(ySup); verts.push_back(wz);
+                        verts.push_back(wxB); verts.push_back(y10); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[3]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx + 1); verts.push_back(ySup); verts.push_back(wz + 1);
+                        verts.push_back(wxB); verts.push_back(y11); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[2]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
                         facesRendered++;
                     }
@@ -28214,7 +30689,7 @@ public:
                         GLuint texture = texSegura(block, 5);
                         faceBrightness = 0.6f; // E/W faces = más oscuro
                         const float lightFactor = faceLightFactor(x, y, z, -1, 0, 0);
-                        float alpha = isWater ? 0.6f : 1.0f;
+                        float alpha = isWater ? alphaLiquido : 1.0f;
                         float r = lightFactor * lightColorR * faceBrightness;
                         float g = lightFactor * lightColorG * faceBrightness;
                         float b = lightFactor * lightColorB * faceBrightness;
@@ -28224,21 +30699,21 @@ public:
                         auto& cols = colorsByTexture[texture];
                         auto& uvCoords = uvsByTexture[texture];
 
-                        verts.push_back(wx); verts.push_back(yBase); verts.push_back(wz);
+                        verts.push_back(wxA); verts.push_back(yBase); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx); verts.push_back(yBase); verts.push_back(wz + 1);
+                        verts.push_back(wxA); verts.push_back(yBase); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(0 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx); verts.push_back(ySup); verts.push_back(wz + 1);
+                        verts.push_back(wxA); verts.push_back(y01); verts.push_back(wzB);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(1 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(1 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[1]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
-                        verts.push_back(wx); verts.push_back(ySup); verts.push_back(wz);
+                        verts.push_back(wxA); verts.push_back(y00); verts.push_back(wzA);
                         cols.push_back(r); cols.push_back(g); cols.push_back(b); cols.push_back(alpha);
-                        uvCoords.push_back(0 + uvAnimOffset); uvCoords.push_back(1 + uvAnimOffset);
+                        uvCoords.push_back(0 + uvAnimOffset + Oleaje::PASO_UV * (float)olaEsq[0]); uvCoords.push_back(1 + uvAnimOffset + vTipoAgua);
 
                         facesRendered++;
                     }
@@ -28273,6 +30748,18 @@ public:
                 GLuint tex = 0;
                 uint8_t light = 0;
                 bool visible = false;
+                /// ⭐ EL GIRO DE LA TEXTURA, POR BLOQUE (0..3).
+                ///
+                /// BUG QUE ARREGLA (PEDIDO: "al colocar bloques en cualquier
+                /// lado, los bloques cambian y organizan [...] sus texturas,
+                /// eso no debe pasar y deben mantenerse igual"): el giro se
+                /// sacaba de la ESQUINA DEL QUAD fusionado. Colocar un bloque
+                /// cambia como el greedy parte la cara en rectangulos, cambia
+                /// la esquina, y la textura de toda la franja giraba de golpe.
+                /// Ahora sale de la posicion del bloque en el mundo y entra en
+                /// la comparacion: solo se fusionan celdas con el mismo giro,
+                /// asi que cada bloque conserva el suyo pase lo que pase.
+                uint8_t giro = 0;
                 /// El bloque tiene alguna cara oculta, asi que esta cara se
                 /// emite tambien invertida para verse desde dentro. Entra en
                 /// la comparacion del greedy: una cara con interior y otra sin
@@ -28446,7 +30933,7 @@ public:
                                 int layer, int u0, int v0, int w, int h,
                                 bool interior = false,
                                 uint8_t tinteR = 255, uint8_t tinteG = 255,
-                                uint8_t tinteB = 255) {
+                                uint8_t tinteB = 255, uint8_t giroBloque = 0) {
                 const float f = lightToFactor(light) * DIR_BRIGHT[dir];
 
                 // ⭐ EL COLOR DEL BIOMA SE MULTIPLICA SOBRE LA LUZ.
@@ -28515,18 +31002,13 @@ public:
                 // handles es solo un puñado de enteros.
                 const bool puedeGirar = quadGirable;
 
-                // El giro sale de la POSICION del quad, asi que es estable:
-                // el mismo trozo de suelo se ve igual siempre que se recarga
-                // el chunk, y dos quads contiguos casi nunca coinciden.
+                // El giro sale de la POSICION DEL BLOQUE (FaceCell::giro), no
+                // de la esquina del quad: antes, colocar un bloque cambiaba
+                // como se partia la cara y la textura de toda la franja giraba.
+                // Todas las celdas de un quad comparten giro (el greedy solo
+                // funde iguales), asi que cada bloque se ve siempre igual.
                 int giro = 0;
-                if (puedeGirar) {
-                    unsigned hr = (unsigned)((baseWX + u0) * 73856093) ^
-                                  (unsigned)(layer * 19349663) ^
-                                  (unsigned)((baseWZ + v0) * 83492791) ^
-                                  (unsigned)(dir * 2654435761u);
-                    hr ^= hr >> 13; hr *= 1274126177u; hr ^= hr >> 16;
-                    giro = (int)(hr & 3u);
-                }
+                if (puedeGirar) giro = (int)(giroBloque & 3u);
 
                 auto pushV = [&](float px, float py, float pz, float tu, float tv) {
                     // Girar la UV es permutar la esquina: (u,v) -> (v, 1-u)
@@ -28653,6 +31135,8 @@ public:
 
             // La máscara más grande es 16 (u) x 128 (v); se reutiliza.
             static thread_local FaceCell mask[CHUNK_SIZE][CHUNK_HEIGHT];
+            GLuint giroTexAnt = 0;      // la ultima textura mirada en g_texturasGirables
+            bool giroTexSi = false;
 
 
             for (int dir = 0; dir < 6; dir++) {
@@ -28704,7 +31188,21 @@ public:
                             // culling la descarta y el bloque se ve vacio.
                             cell.interior = muestraInterior(b);
 
-                            cell.tex = texSegura(b, dir);
+                            // ⭐ 2026-12-06, PEDIDO: "elimina el bloque de pasto, y que el
+                            // modelo 3D de fibras de pasto este encima de la tierra". Con el
+                            // cesped de la GPU encendido, el bloque de pasto se PINTA como
+                            // tierra (sin tinte) y lo verde lo ponen solo las fibras. El
+                            // bloque sigue siendo pasto: mundos, drops y colocar no cambian.
+                            // La cara de ARRIBA se queda con la textura de pasto,
+                            // oscurecida: es la capa de debajo de las fibras, como en los
+                            // juegos AAA ("que cubran todo sin dejar ver la tierra"), y de
+                            // lejos, donde ya no hay fibras, el campo sigue verde.
+                            const bool sueloDePasto = g_cespedActivo.load() &&
+                                MataPasto::llevaMata((int)b, (int)BLOCK_GRASS, (int)BLOCK_GRASS_MOJADA, (int)BLOCK_GRASS_L1);
+                            const BlockType bVis = (dir != 0 && g_cespedActivo.load() &&
+                                MataPasto::llevaMata((int)b, (int)BLOCK_GRASS, (int)BLOCK_GRASS_MOJADA, (int)BLOCK_GRASS_L1))
+                                ? (b == BLOCK_GRASS_MOJADA ? BLOCK_DIRT_MOJADA : BLOCK_DIRT) : b;
+                            cell.tex = texSegura(bVis, dir);
 
                             // ⭐ EL TINTE DE SU BIOMA.
                             //
@@ -28713,13 +31211,23 @@ public:
                             // pasto, que es justo el error que esto arregla.
                             // La cara de ABAJO de un bloque de pasto es
                             // tierra, y por eso se decide por (bloque, cara).
-                            if (Render::caraSeTine(b, dir)) {
+                            if (Render::caraSeTine(bVis, dir)) {
                                 // La columna del bloque, no la del quad: el
                                 // greedy fusiona despues, y para entonces ya
                                 // se comparo que el tinte coincide.
                                 cell.tinteR = tinteCol[bx][bz][0];
                                 cell.tinteG = tinteCol[bx][bz][1];
                                 cell.tinteB = tinteCol[bx][bz][2];
+                                if (sueloDePasto) {   // la sombra de las fibras sobre su suelo
+                                    cell.tinteR = (uint8_t)(cell.tinteR * 0.86f);   // el horneado ya trae su sombra
+                                    cell.tinteG = (uint8_t)(cell.tinteG * 0.90f);
+                                    cell.tinteB = (uint8_t)(cell.tinteB * 0.84f);
+                                }
+                            } else if (Quimica::enRango(b)) {
+                                // Los bloques de la quimica comparten textura:
+                                // el color es el de su compuesto.
+                                const Quimica::Color cq = Quimica::colorDe(b);
+                                cell.tinteR = cq.r; cell.tinteG = cq.g; cell.tinteB = cq.b;
                             } else {
                                 cell.tinteR = cell.tinteG = cell.tinteB = 255;
                             }
@@ -28941,6 +31449,23 @@ public:
                             // para reconstruirlo cuando la textura ya esté.
                             if (cell.tex == 0) { texturasFaltantes = true; continue; }
                             cell.light = faceLightLevel(bx, by, bz, dx, dy, dz);
+                            // El giro, del BLOQUE (ver FaceCell::giro). Solo las
+                            // texturas girables; las demas, siempre 0.
+                            cell.giro = 0;
+                            if (cell.tex != giroTexAnt) {
+                                giroTexAnt = cell.tex;
+                                giroTexSi = g_texturasGirables.count(cell.tex) != 0;
+                            }
+                            if (giroTexSi) {
+                                const int wxg = chunk->position.x * CHUNK_SIZE + bx;
+                                const int wzg = chunk->position.z * CHUNK_SIZE + bz;
+                                unsigned hr = (unsigned)wxg * 73856093u ^
+                                              (unsigned)by * 19349663u ^
+                                              (unsigned)wzg * 83492791u ^
+                                              (unsigned)dir * 2654435761u;
+                                hr ^= hr >> 13; hr *= 1274126177u; hr ^= hr >> 16;
+                                cell.giro = (uint8_t)(hr & 3u);
+                            }
                             cell.visible = true;
                         }
                     }
@@ -28962,7 +31487,7 @@ public:
                                 // y el quad entero saldria del color de la
                                 // primera: la frontera entre biomas se veria
                                 // como un escalon recto de hasta 16 bloques.
-                                if (!n.visible || n.tex != c.tex || n.light != c.light ||
+                                if (!n.visible || n.tex != c.tex || n.light != c.light || n.giro != c.giro ||
                                     n.interior != c.interior ||
                                     n.tinteR != c.tinteR || n.tinteG != c.tinteG ||
                                     n.tinteB != c.tinteB) break;
@@ -28975,7 +31500,7 @@ public:
                             while (grow && u + w < maxU) {
                                 for (int k = 0; k < h; k++) {
                                     const FaceCell& n = mask[u + w][v + k];
-                                    if (!n.visible || n.tex != c.tex || n.light != c.light ||
+                                    if (!n.visible || n.tex != c.tex || n.light != c.light || n.giro != c.giro ||
                                         n.interior != c.interior ||
                                         n.tinteR != c.tinteR || n.tinteG != c.tinteG ||
                                         n.tinteB != c.tinteB) {
@@ -28989,7 +31514,7 @@ public:
                             // El quad usa (u,v) como (ancho, alto) según el eje:
                             // en caras verticales u=x/v=z; en laterales u=x|z, v=y.
                             emitQuad(dir, c.tex, c.light, layer, u, v, w, h, c.interior,
-                                     c.tinteR, c.tinteG, c.tinteB);
+                                     c.tinteR, c.tinteG, c.tinteB, c.giro);
 
                             // Consumir el rectángulo
                             for (int du = 0; du < w; du++)
@@ -29026,6 +31551,26 @@ public:
         g_usMallaGreedy.fetch_add(std::chrono::duration_cast<std::chrono::microseconds>(tFase3 - tFase2).count());
         g_diagBalizaFase.store(3);   // baliza: greedy terminado, empaquetando
         if (bal) { bal->fase.store(3); bal->ultimoLatido.store(glfwGetTime()); }
+        // ⭐ DIAGNOSTICO (2026-12-07): geometria con textura 0. MEDIDO: "[FUNDIR] sin
+        // capa: handle 0" en 1948 chunks -- casi ninguno se fundia (11 rangos de
+        // dibujo por chunk en vez de 3). Se anota DE QUE BLOQUE sale, una vez.
+        {
+            auto it0 = verticesByTexture.find(0);
+            if (it0 != verticesByTexture.end() && it0->second.size() >= 3) {
+                static std::atomic<int> avisos{0};
+                if (avisos.fetch_add(1) < 6) {
+                    const float vx = it0->second[0], vy = it0->second[1], vz = it0->second[2];
+                    const int lx = (int)std::floor(vx) - chunk->position.x * CHUNK_SIZE;
+                    const int ly = (int)std::floor(vy), lz = (int)std::floor(vz) - chunk->position.z * CHUNK_SIZE;
+                    std::ostringstream os;
+                    os << "[TEX0] " << it0->second.size() / 3 << " vertices; el 1o en (" << vx << "," << vy << "," << vz << ") bloques:";
+                    for (int dy = -1; dy <= 1; ++dy)
+                        if (lx >= 0 && lx < CHUNK_SIZE && lz >= 0 && lz < CHUNK_SIZE && ly + dy >= 0 && ly + dy < CHUNK_HEIGHT)
+                            os << " y" << (ly + dy) << "=" << (int)chunk->getBlock(lx, ly + dy, lz);
+                    std::cout << os.str() << std::endl;
+                }
+            }
+        }
         Render::MallaChunk mallaCPU = Render::MallaChunk::desdeMapas(
             std::move(verticesByTexture), std::move(colorsByTexture),
             std::move(uvsByTexture),
@@ -29335,6 +31880,18 @@ public:
         auto oldBatches = chunk->batches;
         const GLuint oldVbo = chunk->vboUnico;
         chunk->batches = newBatches;
+        // El pasto y el musgo de esta malla, a la vez que ella (ver cespedNuevo).
+        {
+            std::lock_guard<std::mutex> l(chunk->cespedMutex);
+            if (chunk->cespedPendiente) {
+                const bool primero = chunk->cesped.empty() && !chunk->cespedNuevo.empty();
+                chunk->cesped.swap(chunk->cespedNuevo);
+                if (primero) chunk->cespedNace = glfwGetTime();
+                g_cespedVersion.fetch_add(1);
+                chunk->musgo.swap(chunk->musgoNuevo);
+                chunk->cespedPendiente = false;
+            }
+        }
         chunk->solMallado = mallaCPU.sol;
         chunk->vboUnico = nuevoVbo;
 
@@ -29664,6 +32221,7 @@ public:
 
     void updateChunks(const Vec3& playerPos, const Vec3& previousPos, float deltaTime = 0.016f) {
         PROFILE_SCOPE("World::updateChunks");
+        g_tramoStream.empezar();
 
         // ====================================================================
         // ⭐ CICLO DE STREAMING: contexto, presupuesto y vigilante
@@ -29735,7 +32293,7 @@ public:
         // deprisa puede dejar varias -- y el `set` ya ha fusionado las repetidas
         // del mismo chunk.
         if (!costurasPendientes.empty()) {
-            constexpr int MAX_COSTURAS_POR_FRAME = 2;
+            const int MAX_COSTURAS_POR_FRAME = opN(Opciones::COSTURAS);   // RENDIMIENTO
             int hechas = 0;
             while (hechas < MAX_COSTURAS_POR_FRAME && !costurasPendientes.empty()) {
                 const Vec3i p = costurasPendientes.begin()->first;
@@ -29752,6 +32310,7 @@ public:
         // son justo los vecinos que faltaban, asi que la revision de este mismo
         // frame ya los ve y la costura se corrige una vuelta antes.
         revisarBordesProvisionales();
+        g_tramoStream.corte(0);
 
         // ⭐⭐⭐ Actualizar tiempo de frame para cache LRU
         currentFrameTime++;
@@ -30217,6 +32776,7 @@ public:
             }
         }
 
+        g_tramoStream.corte(1);
         // ⭐⭐⭐ DESCARGA CIRCULAR: Descargar chunks fuera del círculo + buffer
         //
         // El radio se compara AL CUADRADO para no pagar una raiz cuadrada por
@@ -30275,7 +32835,7 @@ public:
         // Se descargan POCOS por frame. Guardar un chunk comprime y escribe
         // a disco; hacerlo con los 80 marcados de golpe congela el frame.
         // Repartido, el jugador no lo nota y el trabajo total es el mismo.
-        constexpr int MAX_DESCARGAS_POR_FRAME = 4;
+        const int MAX_DESCARGAS_POR_FRAME = opN(Opciones::DESCARGAS);   // RENDIMIENTO
         int descargados = 0;
 
         for (const Vec3i& pos : chunksToRemove) {
@@ -30411,6 +32971,7 @@ public:
             framesSinceLastReport = 0;
         }
 
+        g_tramoStream.corte(2);
         // ⭐⭐⭐ Procesar chunks que necesitan rebuild O están esperando vecinos
         std::vector<Chunk*> chunksToRebuild;
         for (auto& pair : chunks) {
@@ -30442,8 +33003,30 @@ public:
         // terreno nuevo, siempre. No es una cuestion de rendimiento sino de
         // respuesta: el mundo que aparece solo puede tardar, pero un bloque que
         // pones tiene que salir YA o el juego se siente roto.
+        // ⭐ HACIA DONDE VA EL JUGADOR (2026-12-05). PEDIDO: "los chunks siempre
+        // que el jugador camine, se cargaran antes de que siquiera este, solo
+        // los mas cercanos". La GENERACION ya miraba la velocidad y la camara
+        // (PrioridadChunk.h); el MALLADO no: un chunk ya generado justo delante
+        // esperaba igual que uno de detras. Ahora, a igual anillo, lo que queda
+        // por delante se adelanta: la distancia se mide como si lo de delante
+        // estuviera hasta un 45 % mas cerca. Es un peso dentro del anillo, no una
+        // barrera: lo tocado por el jugador y lo pegado a el siguen primero.
+        float dirMx = ctxJugador.velX, dirMz = ctxJugador.velZ;
+        {
+            const float rap = std::sqrt(dirMx * dirMx + dirMz * dirMz);
+            if (rap > 0.5f) { dirMx /= rap; dirMz /= rap; }
+            else { dirMx = ctxJugador.miradaX; dirMz = ctxJugador.miradaZ; }
+        }
+        auto distDelante = [&](const Chunk* c) {
+            const float dx = (float)(c->position.x - playerChunk.x);
+            const float dz = (float)(c->position.z - playerChunk.z);
+            const float d2 = dx * dx + dz * dz;
+            if (d2 < 0.5f) return 0.0f;
+            const float cosA = (dx * dirMx + dz * dirMz) / std::sqrt(d2);   // -1..1
+            return d2 * (1.0f - 0.45f * (cosA > 0.0f ? cosA : 0.0f));
+        };
         std::sort(chunksToRebuild.begin(), chunksToRebuild.end(),
-            [&playerChunk](Chunk* a, Chunk* b) {
+            [&playerChunk, &distDelante](Chunk* a, Chunk* b) {
                 // ⭐ BARRERA DURA: lo tocado por el jugador gana a todo.
                 //
                 // Es una barrera y no un peso, por la misma razon que los
@@ -30470,7 +33053,7 @@ public:
                 if (nearA && !nearB) return true;   // A tiene prioridad
                 if (!nearA && nearB) return false;  // B tiene prioridad
 
-                return distA2 < distB2;
+                return distDelante(a) < distDelante(b);
             });
 
         // ====================================================================
@@ -30497,7 +33080,8 @@ public:
         // preferible que el terreno tarde medio segundo mas en aparecer a que
         // el juego pegue un tiron cada vez que aparece.
         const float MAX_MESH_BUILD_TIME_MS = 2.5f *
-            Opciones::factorVelocidad(g_opciones[Opciones::RAPIDEZ_DISTANCIA]);
+            Opciones::factorVelocidad(g_opciones[Opciones::RAPIDEZ_DISTANCIA]) *
+            opF(Opciones::PRESUPUESTO_MALLA);   // RENDIMIENTO > TIEMPO DE MALLADO
 
         int meshesBuiltThisFrame = 0;
         auto meshBuildStart = std::chrono::high_resolution_clock::now();
@@ -30513,6 +33097,7 @@ public:
         //      libre para encolar otro justo debajo.
         //
         // ====================================================================
+        g_tramoStream.corte(3);
         // ⭐ SUBIR A GPU TIENE SU PROPIO PRESUPUESTO, Y NO ES EL DEL MALLADO
         // ====================================================================
         // BUG QUE ESTO CORRIGE: al generar terreno nuevo, la mayoria de los
@@ -30552,7 +33137,7 @@ public:
 
             // Un tope de seguridad por si el reloj se comporta raro: sin el,
             // un glfwGetTime() que no avanzara vaciaria la cola entera de golpe.
-            constexpr int MAX_SUBIDAS_POR_FRAME = 64;
+            const int MAX_SUBIDAS_POR_FRAME = opN(Opciones::SUBIDAS_GPU);   // RENDIMIENTO
             int subidas = 0;
 
             // ================================================================
@@ -30617,6 +33202,8 @@ public:
             g_diagTopeMallas = subidas;   // lo que de verdad entro este frame
         }
 
+        g_tramoStream.corte(4);
+        bool colaMallaLlena = false;        // ver "SI LA COLA ESTA LLENA", abajo
         for (Chunk* chunk : chunksToRebuild) {
             // ⭐ Verificar límite de meshes
             //
@@ -30686,6 +33273,57 @@ public:
                 // Ya esta en manos de un worker: no encolarlo dos veces.
                 if (mallaInFlight.count(chunk->position)) continue;
 
+                // ⭐ SI LA COLA ESTA LLENA, NI SE EMPIEZA.
+                //
+                // MEDIDO al entrar al mundo: 18.500 encargos preparados en 25 s
+                // para solo 2.300 mallados. Con la cola llena (MAX_MALLA_QUEUE)
+                // este bucle igualmente tomaba el candado y hacia la FOTO DEL
+                // BORDE de cada chunk pendiente --160 KB y 13.000 lecturas, en
+                // este hilo-- para descubrir despues que no cabia, tirarla y
+                // repetir al cuadro siguiente. Y como encolar no cuenta contra
+                // el tope de mallas por cuadro, lo hacia con TODOS los
+                // pendientes. Ahora se mira primero si hay sitio (una vez por
+                // cuadro basta: en este bucle la cola solo se llena). Lo
+                // urgente (lo que toca el jugador) entra siempre, por delante.
+                if (!urgente) {
+                    if (!colaMallaLlena) {
+                        std::lock_guard<std::mutex> lock(mallaQueueMutex);
+                        colaMallaLlena = mallaQueue.size() >= MAX_MALLA_QUEUE;
+                    }
+                    if (colaMallaLlena) { ++g_encargosEvitados; continue; }
+                }
+
+                // ⭐ NO DIBUJAR A MEDIAS LO QUE ESTA A PUNTO DE COMPLETARSE.
+                //
+                // MEDIDO al entrar al mundo: unos 2.300 mallados para ~100
+                // chunks, quince o veinte por chunk. Cada chunk se mallaba
+                // "provisional" (sin sus vecinos) y se rehacia entero cada vez
+                // que llegaba uno de los cuatro, y cada vez habia que
+                // prepararlo y subirlo a la GPU en este hilo: de ahi los 4-8
+                // ms de la fase de chunks durante la carga.
+                //
+                // Si a un chunk le falta un vecino que YA se esta generando,
+                // se espera a que llegue: tarda unos cuadros, y asi se malla
+                // una vez en lugar de varias. No se espera en lo que el
+                // jugador acaba de tocar (urgente), ni en el chunk que pisa y
+                // sus ocho de alrededor (eso tiene que verse ya), ni cuando el
+                // vecino que falta no viene de camino (el borde del radio de
+                // carga): ahi se malla provisional como siempre.
+                static const bool sinAplazar = getenv("VOXELWORLD_SIN_APLAZAR") != nullptr;   // para medir
+                if (!urgente && !sinAplazar) {
+                    const int ddx = chunk->position.x - playerChunk.x, ddz = chunk->position.z - playerChunk.z;
+                    if (ddx < -1 || ddx > 1 || ddz < -1 || ddz > 1) {
+                        static const int DV[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+                        bool vecinoEnCamino = false;
+                        for (const auto& d : DV)
+                            if (genInFlight.count(Vec3i(chunk->position.x + d[0], 0, chunk->position.z + d[1]))) {
+                                vecinoEnCamino = true;
+                                break;
+                            }
+                        if (vecinoEnCamino) { ++g_malladosAplazados; continue; }
+                    }
+                }
+
                 // El candado se toma AQUI, en el hilo principal, y no dentro
                 // del worker. Es lo que impide que entre el encolado y el
                 // turno del worker alguien mas malle el mismo chunk -- o que
@@ -30712,6 +33350,15 @@ public:
                 EncargoMalla encargo{ chunk, chunk->position,
                                       Render::BordeVecinos{}, false };
                 encargo.vecinosCompletos = capturarBorde(chunk, encargo.borde);
+                {
+                    // Para el banco: a que distancia estan los que se mallan, y cuantos
+                    // van sin sus vecinos.
+                    const int dx = std::abs(chunk->position.x - playerChunk.x), dz = std::abs(chunk->position.z - playerChunk.z);
+                    const int dc = dx > dz ? dx : dz;
+                    ++g_malladosPorDistancia[dc <= 1 ? 0 : (dc <= 3 ? 1 : 2)];
+                    if (!encargo.vecinosCompletos) ++g_malladosPorDistancia[3];
+                    if (chunk->vboUnico != 0) ++g_malladosPorDistancia[4];      // ya tenia malla: es un REmallado
+                }
 
                 // ⭐ SE ANOTA QUE VERSION DEL CONTENIDO VA A VER ESTE ENCARGO.
                 //
@@ -30815,6 +33462,7 @@ public:
             buildChunkMesh(chunksToRebuild[0]);
         }
 
+        g_tramoStream.corte(5);
         // ⭐ RESULTADO DE LA RECARGA MANUAL (tecla R)
         //
         // El mallado va repartido en varios frames, así que se espera un poco
@@ -31230,6 +33878,24 @@ public:
         Render::pglUniform2f(g_progTerreno.uScroll,
                              agua ? scrollU : 0.0f, agua ? scrollV : 0.0f);
         Render::pglUniform1f(g_progTerreno.uRecorte, 0.0f);
+        // La mata de pasto que se mueve (TerrenoGL.h): su capa, el reloj y quien
+        // la aparta este cuadro (g_empujeMata, lo rellena main).
+        if (g_progTerreno.uCapaMata >= 0) {
+            static GLuint texMata = 0;
+            if (texMata == 0 && g_textureManager) texMata = g_textureManager->getTexture(MataPasto::NOMBRE_TEXTURA);
+            static GLuint texHoja = 0;
+            if (texHoja == 0 && g_textureManager) texHoja = g_textureManager->getTexture(MataPasto::NOMBRE_HOJA);
+            Render::pglUniform1f(g_progTerreno.uCapaHoja, (float)(texHoja ? g_textureManager->capaDe(texHoja) : -1));
+            const int capa = texMata ? g_textureManager->capaDe(texMata) : -1;
+            Render::pglUniform1f(g_progTerreno.uCapaMata, (float)capa);
+            Render::pglUniform1f(g_progTerreno.uTiempoMata, g_tiempoMata);
+            Render::pglUniform1i(g_progTerreno.uNumEmpuje, Render::pglUniform4fv ? (std::min)(g_nEmpujeMata, 16) : 0);
+            if (Render::pglUniform4fv && g_nEmpujeMata > 0)
+                Render::pglUniform4fv(g_progTerreno.uEmpuje, (std::min)(g_nEmpujeMata, 16), g_empujeMata);
+        }
+        // VHFE: el oleaje, solo en el pase del agua (3 cm de ola: casi plana).
+        if (g_progTerreno.uOla >= 0)
+            Render::pglUniform2f(g_progTerreno.uOla, agua ? 0.03f * opF(Opciones::OLEAJE) : 0.0f, g_tiempoDeOla);
 
         // Los atributos que va a leer el shader. Y se apagan los arrays de la
         // tuberia fija: si se quedan encendidos, el driver sigue leyendo
@@ -31262,6 +33928,205 @@ public:
         // El bind de textura 2D cacheado ya no vale: el shader ha estado
         // usando otra unidad y otro destino.
         g_textureManager->invalidateBindCache();
+    }
+
+    // ========================================================================
+    // ⭐ LAS DOS PASADAS DEL AGUA, COMO FUNCION APARTE (2026-12-05)
+    // ========================================================================
+    // PEDIDO: "el agua no renderiza items sueltos, el cuerpo del jugador,
+    // arreglalo para que si lo haga".
+    //
+    // LA CAUSA: la pasada A escribe la profundidad de la lamina (para que no se
+    // encimen las laminas de un rio, ver abajo). Los items y el cuerpo se
+    // dibujan DESPUES de render(), asi que todo lo que estaba bajo la
+    // superficie fallaba la prueba de profundidad contra el agua y no salia.
+    //
+    // LA SOLUCION: dentro del juego, render() ya no dibuja el agua; apunta los
+    // chunks (de lejos a cerca) y main la dibuja con dibujarAguaDiferida()
+    // DESPUES de la fauna, el cuerpo y los items. Asi el agua es lo ultimo
+    // transparente del mundo y lo de debajo ya esta en el z-buffer: se ve a
+    // traves de ella, tenido por su color. Fuera del juego (menus) sigue igual.
+    std::vector<Chunk*> aguaPendiente;
+    float aguaOffU = 0.0f, aguaOffV = 0.0f;
+
+    void pasadasAgua(const std::vector<Chunk*>& lista, float waterOffsetU, float waterOffsetV) {
+        auto dibujarBatchesAgua = [&](bool soloProfundidad) {
+            const bool hayVBO = (glBindBuffer != nullptr);
+            const bool conShader = g_progTerreno.valido() && g_textureManager &&
+                                   g_textureManager->arrayDisponible();
+
+            bool shaderEncendido = false;
+            if (conShader) {
+                // El desplazamiento del agua viaja como uniform. La matriz de
+                // textura de abajo es para el camino de siempre.
+                prepararShaderTerreno(true, waterOffsetU, waterOffsetV);
+                shaderEncendido = true;
+            }
+
+            glMatrixMode(GL_TEXTURE);
+            glPushMatrix();
+            glTranslatef(waterOffsetU, waterOffsetV, 0.0f);
+            glMatrixMode(GL_MODELVIEW);
+
+            for (Chunk* c : lista) {
+                if (!hayVBO) break;
+                if (c->vboUnico == 0) continue;
+
+                bool bufferAtado = false;
+                for (auto* batch : c->batches) {
+                    if (!batch) continue;
+
+                    // ⭐ PASE 2: solo el agua/lava (marca del mesh, no comparar
+                    // IDs). Va PRIMERO: descarta la mayoria sin validar nada.
+                    if (!batch->transparente) continue;
+
+                    // ⭐⭐⭐ VALIDACIÓN EXHAUSTIVA: Detectar batches corruptos
+                    if (batch->vertexCount == 0 || batch->vertexCount > 1000000) continue;
+                    if (batch->vertexCount % 4 != 0) continue;
+                    if (batch->texture == 0) continue;
+
+                    const bool porCapa = conShader && batch->porCapa;
+
+                    // ⭐ EL SHADER SE ENCIENDE Y SE APAGA SEGUN EL BATCH.
+                    //
+                    // Mismo fallo que tenia el pase opaco, y aqui era peor: no
+                    // habia NINGUNA rama que apagara el shader. Un batch de agua
+                    // sin capa se dibujaba con el programa activo y los arrays
+                    // de la tuberia fija deshabilitados -- o sea, leyendo
+                    // punteros que nadie habia colocado.
+                    //
+                    // Estado mixto entre tuberia fija y programable: el
+                    // resultado es indefinido y en esta GPU cuelga el driver.
+                    if (porCapa != shaderEncendido) {
+                        if (porCapa) prepararShaderTerreno(true, waterOffsetU, waterOffsetV);
+                        else         terminarShaderTerreno();
+                        shaderEncendido = porCapa;
+                        bufferAtado = false;   // los punteros cambian de modo
+                    }
+
+                    // El buffer del chunk, una vez y solo si hay agua.
+                    if (!bufferAtado) {
+                        glBindBuffer(GL_ARRAY_BUFFER, c->vboUnico);
+                        atarPunteros(porCapa);
+                        bufferAtado = true;
+                    }
+
+                    // En la pasada de profundidad la textura da igual: no se
+                    // escribe color. Se ata igual porque el test de alfa SI
+                    // sigue activo, y es lo que recorta los bordes -- sin la
+                    // textura correcta, la pasada A grabaria profundidad en
+                    // pixeles que la B va a descartar, y ahi quedaria un
+                    // agujero.
+                    if (!porCapa) g_textureManager->bindOptimized(batch->texture);
+
+                    if (porCapa) pasarSolMalla(c);
+                    glDrawArrays(GL_QUADS, batch->primerVertice, batch->vertexCount);
+
+                    // ⭐ LAS ESTADISTICAS SOLO LAS CUENTA LA PASADA DE COLOR.
+                    //
+                    // Si las contaran las dos, el `[GPU]` del log diria el
+                    // doble de batches y caras de agua de las que hay, y la
+                    // metrica de µs por batch --que es la que guio todo el
+                    // trabajo de rendimiento-- quedaria falseada.
+                    if (!soloProfundidad) {
+                    }
+                }
+            }
+
+            if (shaderEncendido) terminarShaderTerreno();
+
+            glMatrixMode(GL_TEXTURE);
+            glPopMatrix();
+            glMatrixMode(GL_MODELVIEW);
+        };
+
+        // --- PASADA A: solo profundidad ---
+        //
+        // `glColorMask` apaga la escritura de color: no pinta nada, solo deja
+        // en el z-buffer la cota del agua MAS CERCANA de cada pixel. El depth
+        // mask va ENCENDIDO, que es justo lo contrario del pase de siempre.
+        // ⭐ INTERRUPTOR PARA MEDIR EL A/B, igual que VOXELWORLD_ARRAY.
+        //
+        // `VOXELWORLD_AGUA_PREPASE=0` vuelve al camino de siempre (una sola
+        // pasada, sin profundidad previa). Es como se midio el coste de esta
+        // pasada, y queda para poder repetir la medida.
+        static const bool prepaseAgua = []{
+            const char* v = getenv("VOXELWORLD_AGUA_PREPASE");
+            return !(v && v[0] == '0');
+        }();
+        // ⭐ EL OLEAJE, CON LA MISMA HORA EN LAS DOS PASADAS.
+        // BUG ("en agua las caras [...] no se renderizan"): la ola mueve los
+        // vertices con la hora, y la hora se leia del reloj en CADA pasada. La
+        // B llegaba unas decimas de milisegundo despues que la A, la ola ya se
+        // habia movido un pelo, y con GL_EQUAL un pelo es todo: los pixeles
+        // cuya cota no coincidia EXACTAMENTE se quedaban sin pintar -- trozos
+        // de superficie y de pared que faltaban en diente de sierra, y que
+        // cambiaban segun desde donde se mirase. Ahora la hora se toma una vez.
+        g_tiempoDeOla = (float)std::fmod(glfwGetTime(), 3600.0);
+        // ⭐ LA LAMINA DEL AGUA SE VE POR LAS DOS CARAS: desde arriba y desde
+        // dentro, mirando hacia arriba. Con el descarte de caras traseras
+        // puesto, buceando no se veia la superficie. La pasada de profundidad
+        // deja una sola lamina por pixel, asi que no se pintan dos veces.
+        glDisable(GL_CULL_FACE);
+        if (prepaseAgua) {
+            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
+            glDepthMask(GL_TRUE);
+            dibujarBatchesAgua(/*soloProfundidad=*/true);
+            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
+        }
+
+        // --- PASADA B: el color ---
+        //
+        // `GL_EQUAL` deja pasar unicamente el fragmento cuya profundidad
+        // coincide con la que dejo la pasada A: UNA lamina por pixel, la de
+        // delante. Con eso el orden de los quads dentro del chunk deja de
+        // importar, que es la causa del bug.
+        //
+        // El depth mask se apaga: la cota ya esta escrita y reescribirla no
+        // aporta nada.
+        // Sin la pasada A no hay profundidad que igualar: el GL_EQUAL dejaria
+        // fuera casi todos los fragmentos y el agua desapareceria.
+        if (prepaseAgua) glDepthFunc(GL_EQUAL);
+        glDepthMask(GL_FALSE);
+        dibujarBatchesAgua(/*soloProfundidad=*/false);
+
+        // ⚠️ DEVOLVER EL TEST DE PROFUNDIDAD A LO DE SIEMPRE.
+        //
+        // Todo lo que se dibuja despues de render() --el HUD, la mano, los
+        // menus-- da por hecho `GL_LEQUAL`. Dejar `GL_EQUAL` puesto hace que
+        // casi ningun fragmento pase y la pantalla se quede en negro.
+        glDepthFunc(GL_LEQUAL);
+        glEnable(GL_CULL_FACE);      // (se apago para la lamina del agua)
+    }
+
+    // La llama main despues de items y cuerpo (ver pasadasAgua). Pone el estado
+    // que render() tenia al llegar al agua y lo deja como render() al salir.
+    void dibujarAguaDiferida() {
+        if (aguaPendiente.empty()) return;
+        glEnable(GL_DEPTH_TEST);
+        glDepthFunc(GL_LEQUAL);
+        glEnable(GL_TEXTURE_2D);
+        glEnable(GL_FOG);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        glEnable(GL_ALPHA_TEST);
+        glAlphaFunc(GL_GREATER, 0.1f);
+        glEnableClientState(GL_VERTEX_ARRAY);
+        glEnableClientState(GL_COLOR_ARRAY);
+        glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+        if (g_textureManager) g_textureManager->invalidateBindCache();
+        pasadasAgua(aguaPendiente, aguaOffU, aguaOffV);
+        aguaPendiente.clear();
+        glDepthMask(GL_TRUE);
+        glDisableClientState(GL_VERTEX_ARRAY);
+        glDisableClientState(GL_COLOR_ARRAY);
+        glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);
+        glDisable(GL_ALPHA_TEST);
+        glDisable(GL_TEXTURE_2D);
+        glDisable(GL_BLEND);
+        glDisable(GL_FOG);
+        if (g_textureManager) g_textureManager->invalidateBindCache();
     }
 
     void render(const Vec3& playerPos = Vec3(0, 0, 0)) {
@@ -31307,7 +34172,8 @@ public:
         // caras son planas y pequeñas, asi que interpolar entre sus esquinas
         // da casi el mismo resultado que evaluarla en cada pixel. Donde se
         // notaria es en poligonos grandes y muy inclinados, que aqui no hay.
-        glHint(GL_FOG_HINT, GL_FASTEST);
+        // RENDER > NIEBLA FINA en SI la pide por pixel (mas cara, mas suave).
+        glHint(GL_FOG_HINT, opSi(Opciones::NIEBLA_PIXEL) ? GL_NICEST : GL_FASTEST);
 
         // FRUSTUM CULLING - Solo renderizar chunks en vista
         float projection[16], modelview[16], viewProj[16];
@@ -31779,8 +34645,21 @@ public:
             const bool conShader = g_progTerreno.valido() && g_textureManager &&
                                    g_textureManager->arrayDisponible();
             bool shaderEncendido = false;
-            if (conShader) { prepararShaderTerreno(false); shaderEncendido = true; }
 
+            bool cullApagado = false;
+            const GLuint texHojaCull = g_textureManager ? g_textureManager->getTexture(MataPasto::NOMBRE_HOJA) : 0;
+            const GLuint texMataCull = g_textureManager ? g_textureManager->getTexture(MataPasto::NOMBRE_TEXTURA) : 0;
+            // ⭐ DOS FASES: PRIMERO TODO LO MACIZO, LUEGO TODO LO RECORTADO.
+            // Cada una con su programa (ver crearPrograma en TerrenoGL.h): el
+            // macizo no lleva `discard`, asi que la GPU descarta lo tapado ANTES
+            // de pintarlo. Y el recorte llega con el z-buffer ya lleno de suelo.
+            for (int fase = 0; fase < 2; ++fase) {
+            if (conShader) {
+                if (shaderEncendido) terminarShaderTerreno();
+                g_progTerreno = (fase == 0) ? g_progMacizo : g_progConRecorte;
+                prepararShaderTerreno(false);
+                shaderEncendido = true;
+            }
             for (const auto& info : visibleChunks) {
                 Chunk* c = info.chunk;
                 if (!hayVBO || c->vboUnico == 0 || c->batches.empty()) continue;
@@ -31789,6 +34668,16 @@ public:
                 for (auto* batch : c->batches) {
                     if (!batch) continue;
                     if (batch->transparente) { batchesVacios++; continue; }
+                    if (batch->recortado != (fase == 1)) continue;   // cada cosa en su fase
+                    // La hierba 3D se ve por las dos caras SIN duplicar vertices:
+                    // solo para sus batches se apaga el descarte de caras traseras.
+                    {
+                        const bool dosCaras = (batch->texture == texHojaCull || batch->texture == texMataCull) && batch->texture != 0;
+                        if (dosCaras != cullApagado) {
+                            if (dosCaras) glDisable(GL_CULL_FACE); else glEnable(GL_CULL_FACE);
+                            cullApagado = dosCaras;
+                        }
+                    }
 
                     // ⭐ VALIDACION EXHAUSTIVA: Detectar batches corruptos
                     if (batch->vertexCount == 0 ||
@@ -31878,11 +34767,20 @@ public:
                     batchesRendered++;
                 }
             }
+            }   // fin de la fase
+            if (cullApagado) glEnable(GL_CULL_FACE);
 
             if (shaderEncendido) terminarShaderTerreno();
+            g_progTerreno = g_progConRecorte;   // el de siempre, para lo que venga despues
+            // MEDIDO (2026-12-08): cuanto del paso opaco es el cesped y el musgo.
+            const auto tPastoIni = std::chrono::steady_clock::now();
+            dibujarCespedDenso();   // 10 000 fibras por bloque, todo el pasto hasta 40 m (render/CespedDenso.h)
+            dibujarMusgoGPU();      // musgo y enredaderas: 9000 fibras por cara, crecen con los dias (render/MusgoGPU.h)
+            g_usRenderPasto += std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - tPastoIni).count();
         }
 
         tPase1 = std::chrono::steady_clock::now();
+        TiempoGPU::marca(2);
 
         // ⭐⭐⭐ PASE 2: RENDERIZAR BLOQUES TRANSPARENTES (agua con blending) ⭐⭐⭐
         //
@@ -31990,140 +34888,20 @@ public:
         // Tenerlo en un solo sitio es lo que garantiza que no se separen: si
         // las dos pasadas dibujaran conjuntos distintos, el `GL_EQUAL` de la
         // segunda no encontraria su pareja y el agua desapareceria a parches.
-        auto dibujarBatchesAgua = [&](bool soloProfundidad) {
-            const bool hayVBO = (glBindBuffer != nullptr);
-            const bool conShader = g_progTerreno.valido() && g_textureManager &&
-                                   g_textureManager->arrayDisponible();
-
-            bool shaderEncendido = false;
-            if (conShader) {
-                // El desplazamiento del agua viaja como uniform. La matriz de
-                // textura de abajo es para el camino de siempre.
-                prepararShaderTerreno(true, waterOffsetU, waterOffsetV);
-                shaderEncendido = true;
+        // ⭐ EL AGUA: AHORA O AL FINAL DEL CUADRO (ver pasadasAgua).
+        {
+            std::vector<Chunk*> listaAgua;
+            listaAgua.reserve(visibleChunks.size());
+            for (auto it = visibleChunks.rbegin(); it != visibleChunks.rend(); ++it)
+                listaAgua.push_back(it->chunk);              // de lejos a cerca
+            if (g_aguaAlFinal) {
+                aguaPendiente.swap(listaAgua);
+                aguaOffU = waterOffsetU; aguaOffV = waterOffsetV;
+            } else {
+                aguaPendiente.clear();
+                pasadasAgua(listaAgua, waterOffsetU, waterOffsetV);
             }
-
-            glMatrixMode(GL_TEXTURE);
-            glPushMatrix();
-            glTranslatef(waterOffsetU, waterOffsetV, 0.0f);
-            glMatrixMode(GL_MODELVIEW);
-
-            for (auto it = visibleChunks.rbegin(); hayVBO && it != visibleChunks.rend(); ++it) {
-                Chunk* c = it->chunk;
-                if (c->vboUnico == 0) continue;
-
-                bool bufferAtado = false;
-                for (auto* batch : c->batches) {
-                    if (!batch) continue;
-
-                    // ⭐ PASE 2: solo el agua/lava (marca del mesh, no comparar
-                    // IDs). Va PRIMERO: descarta la mayoria sin validar nada.
-                    if (!batch->transparente) continue;
-
-                    // ⭐⭐⭐ VALIDACIÓN EXHAUSTIVA: Detectar batches corruptos
-                    if (batch->vertexCount == 0 || batch->vertexCount > 1000000) continue;
-                    if (batch->vertexCount % 4 != 0) continue;
-                    if (batch->texture == 0) continue;
-
-                    const bool porCapa = conShader && batch->porCapa;
-
-                    // ⭐ EL SHADER SE ENCIENDE Y SE APAGA SEGUN EL BATCH.
-                    //
-                    // Mismo fallo que tenia el pase opaco, y aqui era peor: no
-                    // habia NINGUNA rama que apagara el shader. Un batch de agua
-                    // sin capa se dibujaba con el programa activo y los arrays
-                    // de la tuberia fija deshabilitados -- o sea, leyendo
-                    // punteros que nadie habia colocado.
-                    //
-                    // Estado mixto entre tuberia fija y programable: el
-                    // resultado es indefinido y en esta GPU cuelga el driver.
-                    if (porCapa != shaderEncendido) {
-                        if (porCapa) prepararShaderTerreno(true, waterOffsetU, waterOffsetV);
-                        else         terminarShaderTerreno();
-                        shaderEncendido = porCapa;
-                        bufferAtado = false;   // los punteros cambian de modo
-                    }
-
-                    // El buffer del chunk, una vez y solo si hay agua.
-                    if (!bufferAtado) {
-                        glBindBuffer(GL_ARRAY_BUFFER, c->vboUnico);
-                        atarPunteros(porCapa);
-                        bufferAtado = true;
-                    }
-
-                    // En la pasada de profundidad la textura da igual: no se
-                    // escribe color. Se ata igual porque el test de alfa SI
-                    // sigue activo, y es lo que recorta los bordes -- sin la
-                    // textura correcta, la pasada A grabaria profundidad en
-                    // pixeles que la B va a descartar, y ahi quedaria un
-                    // agujero.
-                    if (!porCapa) g_textureManager->bindOptimized(batch->texture);
-
-                    if (porCapa) pasarSolMalla(c);
-                    glDrawArrays(GL_QUADS, batch->primerVertice, batch->vertexCount);
-
-                    // ⭐ LAS ESTADISTICAS SOLO LAS CUENTA LA PASADA DE COLOR.
-                    //
-                    // Si las contaran las dos, el `[GPU]` del log diria el
-                    // doble de batches y caras de agua de las que hay, y la
-                    // metrica de µs por batch --que es la que guio todo el
-                    // trabajo de rendimiento-- quedaria falseada.
-                    if (!soloProfundidad) {
-                        facesRendered += batch->vertexCount / 4;
-                        batchesRendered++;
-                    }
-                }
-            }
-
-            if (shaderEncendido) terminarShaderTerreno();
-
-            glMatrixMode(GL_TEXTURE);
-            glPopMatrix();
-            glMatrixMode(GL_MODELVIEW);
-        };
-
-        // --- PASADA A: solo profundidad ---
-        //
-        // `glColorMask` apaga la escritura de color: no pinta nada, solo deja
-        // en el z-buffer la cota del agua MAS CERCANA de cada pixel. El depth
-        // mask va ENCENDIDO, que es justo lo contrario del pase de siempre.
-        // ⭐ INTERRUPTOR PARA MEDIR EL A/B, igual que VOXELWORLD_ARRAY.
-        //
-        // `VOXELWORLD_AGUA_PREPASE=0` vuelve al camino de siempre (una sola
-        // pasada, sin profundidad previa). Es como se midio el coste de esta
-        // pasada, y queda para poder repetir la medida.
-        static const bool prepaseAgua = []{
-            const char* v = getenv("VOXELWORLD_AGUA_PREPASE");
-            return !(v && v[0] == '0');
-        }();
-        if (prepaseAgua) {
-            glColorMask(GL_FALSE, GL_FALSE, GL_FALSE, GL_FALSE);
-            glDepthMask(GL_TRUE);
-            dibujarBatchesAgua(/*soloProfundidad=*/true);
-            glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE);
         }
-
-        // --- PASADA B: el color ---
-        //
-        // `GL_EQUAL` deja pasar unicamente el fragmento cuya profundidad
-        // coincide con la que dejo la pasada A: UNA lamina por pixel, la de
-        // delante. Con eso el orden de los quads dentro del chunk deja de
-        // importar, que es la causa del bug.
-        //
-        // El depth mask se apaga: la cota ya esta escrita y reescribirla no
-        // aporta nada.
-        // Sin la pasada A no hay profundidad que igualar: el GL_EQUAL dejaria
-        // fuera casi todos los fragmentos y el agua desapareceria.
-        if (prepaseAgua) glDepthFunc(GL_EQUAL);
-        glDepthMask(GL_FALSE);
-        dibujarBatchesAgua(/*soloProfundidad=*/false);
-
-        // ⚠️ DEVOLVER EL TEST DE PROFUNDIDAD A LO DE SIEMPRE.
-        //
-        // Todo lo que se dibuja despues de render() --el HUD, la mano, los
-        // menus-- da por hecho `GL_LEQUAL`. Dejar `GL_EQUAL` puesto hace que
-        // casi ningun fragmento pase y la pantalla se quede en negro.
-        glDepthFunc(GL_LEQUAL);
 
         // Reparto de esta llamada a render(), en microsegundos.
         {
@@ -32173,10 +34951,10 @@ public:
                     const double n = (double)g_nRenderFrames;
                     std::cout << " | render(ms): cull=" << (g_usRenderCull / 1000.0 / n)
                               << " orden=" << (g_usRenderOrden / 1000.0 / n)
-                              << " opaco=" << (g_usRenderPase1 / 1000.0 / n)
+                              << " opaco=" << (g_usRenderPase1 / 1000.0 / n) << " (pasto=" << (g_usRenderPasto / 1000.0 / n) << " lista=" << (g_usPastoLista / 1000.0 / n) << " rehecha " << g_nPastoRehecho << "/" << n << ")"
                               << " agua=" << (g_usRenderPase2 / 1000.0 / n);
                     g_usRenderCull = g_usRenderOrden = 0;
-                    g_usRenderPase1 = g_usRenderPase2 = 0;
+                    g_usRenderPase1 = g_usRenderPase2 = 0; g_usRenderPasto = 0; g_usPastoLista = 0; g_nPastoRehecho = 0;
                     g_nRenderFrames = 0;
                 }
                 std::cout << std::endl;
@@ -32408,7 +35186,9 @@ public:
 
             // Y la retirada de los minerales, que no depende de la version
             // del mundo (ver la nota en la otra ruta de carga).
-            for (auto& b : raw) b = BlockCompat::mineralAPiedra(b);
+            for (auto& b : raw) b = BlockCompat::sinHierbaAlta(BlockCompat::mineralAPiedra(b));
+        // Y las celdas del tronco que los magueyes ya no tienen, a aire.
+        for (auto& b : raw) b = Compuesto::sinCeldaDeTroncoDeMaguey(b);
 
             chunk->importBlocks(raw.data());
 
@@ -32794,7 +35574,8 @@ inline void sonarClicDeBoton() {
     const double ahora = glfwGetTime();
     if (!Audio::ClicBoton::debeSonar(ahora, g_tRatonSobreBoton, g_tUltimoClicBoton)) return;
     g_tUltimoClicBoton = ahora;
-    g_audioMixer.play(&clic, Audio::ClicBoton::VOLUMEN, 1.0f);
+    if (!opSi(Opciones::CLIC)) return;                 // SONIDO > CLIC DE BOTONES
+    g_audioMixer.play(&clic, Audio::ClicBoton::VOLUMEN * opF(Opciones::CLIC_VOLUMEN), 1.0f);
 }
 
 // Traduce un bloque del juego al material acústico correspondiente.
@@ -32824,6 +35605,7 @@ inline Audio::StepMaterial blockToStepMaterial(BlockType b) {
     if (b == BLOCK_CLAY || b == BLOCK_CLAY_DIRT) return Audio::StepMaterial::Dirt;
     switch (b) {
         case BLOCK_STONE:
+        case BLOCK_BASALTO:
         case BLOCK_COBBLESTONE:
         case BLOCK_BEDROCK:
         case BLOCK_BRICKS:
@@ -32878,6 +35660,8 @@ inline Audio::StepMaterial blockToStepMaterial(BlockType b) {
 // Colocar, golpear o romper un bloque: suena con su material y con SU voz.
 inline void sonarBloque(Audio::GestoBloque gesto, BlockType b, float volumen) {
     if (b == BLOCK_AIR || !g_audioMixer.isReady()) return;
+    volumen *= opF(Opciones::GOLPES_VOLUMEN);          // SONIDO > GOLPES Y BLOQUES
+    if (volumen <= 0.0f) return;
     g_sonidosBloque.sonar(g_audioMixer, gesto, blockToStepMaterial(b), idDeVoz(b), volumen);
 }
 
@@ -33471,6 +36255,7 @@ struct GameState {
     // Puntero y no valor porque necesita la seed del mundo, que no se conoce
     // hasta cargar o crear la partida. Se construye en iniciarFauna().
     std::unique_ptr<Fauna::MundoPecaries> pecaries;
+    Colibries::Mundo colibries;   // ⭐ los colibries (fauna/Colibri.h); no se guardan, se re-derivan
 
     // Acumulador de tiempo de juego, en segundos. Lo consume la ventana
     // temporal de la repoblacion, que es lo que impide farmear pecaries
@@ -33856,14 +36641,33 @@ struct GameState {
             // veces mientras las otras cinco lo hacen el 20%. Anadir una
             // especie y olvidar esta lista es el error que ya se cometio una
             // vez con el encino, el oyamel y el ocote.
-            case BLOCK_LEAVES_PATULA:
-            case BLOCK_LEAVES_PINONERO:
-            case BLOCK_LEAVES_ALTURAS:
-            case BLOCK_LEAVES_PSEUDOSTROBUS:
                 if ((rand() % 100) < 20) {
                     return brokenBlock;   // su propia hoja, no la del pino
                 }
                 return BLOCK_AIR;
+
+            // ⭐ LOS ARBOLES NUEVOS DAN PALOS. PEDIDO: "que las maderas y
+            // arboles nuevos den lo mismo que [los] demas arboles, o sea,
+            // palos". El pino, el encino, el oyamel y los ocotes llevan RAMAS
+            // dentro de la copa, y una rama rota es un palo. Estas nueve
+            // especies no tienen bloque de rama: de sus copas no salia ni un
+            // palo. Ahora el ramaje va en la propia hoja -- al romperla, o al
+            // pudrirse sin arbol: un 20% suelta su hoja, como todas, y otro
+            // 15% suelta un palo.
+            case BLOCK_LEAVES_MEZQUITE:
+            case BLOCK_LEAVES_DALBERGIA:
+            case BLOCK_LEAVES_CAMPECHE:
+            case BLOCK_LEAVES_PARKINSONIA:
+            case BLOCK_LEAVES_GUAYACAN:
+            case BLOCK_LEAVES_PATULA:
+            case BLOCK_LEAVES_PINONERO:
+            case BLOCK_LEAVES_ALTURAS:
+            case BLOCK_LEAVES_PSEUDOSTROBUS: {
+                const int dado = rand() % 100;
+                if (dado < 20) return brokenBlock;
+                if (dado < 35) return BLOCK_STICK;
+                return BLOCK_AIR;
+            }
 
             // La celda de hoja+rama del ocote chino suelta la HOJA, no la
             // celda entera: un item "hojas con rama dentro" no tendria
@@ -33947,8 +36751,10 @@ struct GameState {
     // ⭐ DEJAR UN ITEM EN EL SUELO (ver ItemsTirados.h): el nopal y el maguey
     // ya no se convierten en bloque. `donde` es de donde sale y `impulso` la
     // velocidad con la que se suelta (un empujoncito hacia donde se mira).
-    void dejarItem(Vec3 donde, BlockType tipo, Vec3 impulso = Vec3(0.0f, 0.0f, 0.0f)) {
-        ItemEntity it(donde, tipo);
+    // `vida` = el desgaste de la herramienta que se deja (0 = sin estrenar):
+    // dejarla y recogerla no la repara.
+    void dejarItem(Vec3 donde, BlockType tipo, Vec3 impulso = Vec3(0.0f, 0.0f, 0.0f), int vida = 0) {
+        ItemEntity it(donde, tipo, vida);
         it.tirado = true;
         it.pickupDelay = 0.0f;
         it.giro = (float)(rand() % 360);
@@ -33985,6 +36791,15 @@ struct GameState {
                 c.x = items[i].position.x; c.y = items[i].position.y; c.z = items[i].position.z;
                 c.vx = items[i].velocity.x; c.vy = items[i].velocity.y; c.vz = items[i].velocity.z;
                 c.enSuelo = items[i].onGround;
+                {
+                    const Materia::Fisica f = Materia::fisicaDe(items[i].blockType);
+                    c.rebote = f.rebote; c.roce = f.roce; c.empuje = f.empuje;
+                    // Un BLOQUE dejado (ver seDejaComoCubo): cae a plomo, casi
+                    // no rebota, no resbala y hay que empujarlo con ganas.
+                    if (seDejaComoCubo(items[i].blockType)) {
+                        c.rebote *= 0.35f; c.roce *= 1.8f; c.empuje *= 0.45f;
+                    }
+                }
                 cuerpos.push_back(c);
             }
             if (!cuerpos.empty()) {
@@ -34009,9 +36824,70 @@ struct GameState {
                                    empujan.data(), (int)empujan.size());
                 for (size_t k = 0; k < cual.size(); ++k) {
                     ItemEntity& it = items[cual[k]];
+                    // ⭐ LA MATERIA: el polvo que cae se desparrama (mas cuanto
+                    // mas fuerte cae) y lo que rueda, gira al moverse.
+                    const Materia::Fisica fm = Materia::fisicaDe(it.blockType);
+                    if (fm.seDesparrama && !it.onGround && cuerpos[k].enSuelo)
+                        it.aplastado = Materia::desparramadoAlCaer(it.aplastado, -it.velocity.y);
+                    if (fm.gira > 0.0f && cuerpos[k].enSuelo) {
+                        const float anda = std::sqrt(cuerpos[k].vx * cuerpos[k].vx + cuerpos[k].vz * cuerpos[k].vz);
+                        it.giro = std::fmod(it.giro + anda * deltaTime * fm.gira, 360.0f);
+                    }
                     it.position = Vec3(cuerpos[k].x, cuerpos[k].y, cuerpos[k].z);
                     it.velocity = Vec3(cuerpos[k].vx, cuerpos[k].vy, cuerpos[k].vz);
                     it.onGround = cuerpos[k].enSuelo;
+                }
+            }
+        }
+        // ⭐ EL BARRO DEJADO: SE APLASTA AL PISARLO Y SE SECA AL SOL
+        // (las reglas, en BarroAlSol.h). A los dos minutos de sol es un
+        // ladrillo, que ya solo se empuja.
+        {
+            static float relojSol = 0.0f;
+            relojSol += deltaTime;
+            const bool tocaMirarElSol = relojSol >= 0.5f;
+            const float dtSol = relojSol;
+            if (tocaMirarElSol) relojSol = 0.0f;
+            const float hora = (float)horaDelMundo();
+            // El polvo dejado tambien se aplana al pisarlo (y asi se queda).
+            for (ItemEntity& it : items) {
+                if (!it.tirado || !it.onGround || it.aplastado >= 1.0f) continue;
+                if (!Materia::fisicaDe(it.blockType).seDesparrama) continue;
+                const float dxP = player.position.x - it.position.x, dzP = player.position.z - it.position.z;
+                const float dyP = player.position.y - it.position.y;
+                if (dxP * dxP + dzP * dzP < 0.55f * 0.55f && dyP > -0.2f && dyP < 0.45f)
+                    it.aplastado = Materia::desparramadoAlPisar(it.aplastado, deltaTime);
+            }
+            for (ItemEntity& it : items) {
+                if (!it.tirado || (it.blockType != BLOCK_PEDAZO_BARRO && it.blockType != BLOCK_PEDAZO_ARCILLA)) continue;
+                const float alto = ItemsTirados::GROSOR * BarroAlSol::TAMANO * BarroAlSol::escalaAlto(it.aplastado);
+                const bool pisan = BarroAlSol::pisado(player.position.x - it.position.x, player.position.z - it.position.z,
+                                                      player.position.y - it.position.y, alto,
+                                                      ItemsTirados::MEDIO * BarroAlSol::TAMANO, 0.30f);
+                it.aplastado = BarroAlSol::aplastadoTras(it.aplastado, pisan, deltaTime);
+                if (!tocaMirarElSol || it.blockType != BLOCK_PEDAZO_BARRO) continue;      // la arcilla no se cuece sola
+                (void)hora;
+                const int ix = (int)std::floor(it.position.x), iz = (int)std::floor(it.position.z);
+                const int iy0 = (int)std::floor(it.position.y + 0.1f);
+                int iy = (int)std::floor(it.position.y + 0.5f);
+                if (!world.chunkCargadoEn(ix, iz)) continue;
+                bool cielo = true;
+                for (; cielo && iy < CHUNK_HEIGHT; ++iy)
+                    if (world.getBlock(ix, iy, iz) != BLOCK_AIR) cielo = false;
+                // ⭐ "AL SOL O EN UN LUGAR SECO SIN AGUA": se seca donde sea
+                // (bajo techo y de noche tambien) si no tiene agua pegada --en
+                // su casilla, debajo o a los lados-- ni le llueve encima.
+                bool agua = false;
+                for (int dx = -1; dx <= 1 && !agua; ++dx)
+                    for (int dz = -1; dz <= 1 && !agua; ++dz)
+                        for (int dy = -1; dy <= 0 && !agua; ++dy)
+                            agua = esAguaCualquiera(world.getBlock(ix + dx, iy0 + dy, iz + dz));
+                it.secado = BarroAlSol::secadoTras(
+                    it.secado, BarroAlSol::seSeca(agua, cielo && g_mojadoLluvia > 0.02f), dtSol);
+                if (BarroAlSol::yaEsLadrillo(it.secado)) {
+                    it.blockType = BLOCK_LADRILLO_BARRO;
+                    it.aplastado = 0.0f;
+                    it.secado = 0.0f;
                 }
             }
         }
@@ -34101,6 +36977,7 @@ struct GameState {
     // a ella, igual que el terreno.
     void iniciarFauna() {
         pecaries = std::make_unique<Fauna::MundoPecaries>(world.getSeed());
+        colibries = Colibries::Mundo();   // los del mundo anterior no pasan a este
         tiempoJuegoFauna = 0.0;
     }
 
@@ -34145,7 +37022,7 @@ struct GameState {
         //
         // Los chunks ya poblados se descartan solos dentro de alCargarChunk
         // (lleva su propio registro), asi que repetir la pasada es barato.
-        constexpr int MAX_CHUNKS_FAUNA_POR_FRAME = 4;
+        const int MAX_CHUNKS_FAUNA_POR_FRAME = opN(Opciones::FAUNA_CHUNKS);   // RENDIMIENTO
         int poblados = 0;
         for (const auto& par : world.getChunks()) {
             if (poblados >= MAX_CHUNKS_FAUNA_POR_FRAME) break;
@@ -34160,7 +37037,21 @@ struct GameState {
         {
             static float acumulado = 0.0f;
             acumulado += deltaTime;
-            const int hz = Opciones::hzAnimales(g_opciones);
+            int hz = Opciones::hzAnimales(g_opciones);
+            // ⭐ CON LA OPTIMIZACION POTENTE: si el juego va por debajo de su
+            // objetivo de FPS, los animales piensan a 30 Hz hasta que vuelva
+            // a ir sobrado (medido: 4-5 ms por cuadro con una manada cerca).
+            // La opcion sigue siendo el techo: nunca van mas rapido que ella.
+            {
+                static float dtSuave = 1.0f / 100.0f;
+                static bool ahorrando = false;
+                dtSuave += (deltaTime - dtSuave) * 0.05f;
+                const float fps = dtSuave > 1e-5f ? 1.0f / dtSuave : 1000.0f;
+                const float objetivo = (float)(g_perfil.fpsMinimo > 0 ? g_perfil.fpsMinimo : 100);
+                if (fps < objetivo * 1.05f) ahorrando = true;
+                else if (fps > objetivo * 1.35f) ahorrando = false;
+                if (g_opciones[Opciones::OPTIMIZACION] && ahorrando && (hz == 0 || hz > 30)) hz = 30;
+            }
             if (hz == 0 || acumulado >= 1.0f / (float)hz) {
                 pecaries->actualizar(acumulado, adaptador);
                 acumulado = 0.0f;
@@ -34174,6 +37065,29 @@ struct GameState {
         // (RENDER_DISTANCE * CHUNK_SIZE = 80 bloques) para que un animal no
         // desaparezca justo al borde de lo visible.
         pecaries->descargarLejos(player.position.x, player.position.z, 220.0f);
+
+        // ⭐ LOS COLIBRIES (fauna/Colibri.h). PEDIDO: "implementa el generador
+        // de colibri". Aparecen solos junto a flores abiertas, de dia; comen,
+        // defienden su mancha, huyen del jugador y pasan la noche en torpor.
+        {
+            struct AdaptadorColibri : Colibries::IMundo {
+                World* w; TerrainGen::WorldGeneratorAAA* g;
+                BlockType bloque(int x, int y, int z) const override { return w->getBlock(x, y, z); }
+                bool cargado(int x, int z) const override {
+                    Chunk* c = w->getChunk(w->worldToChunkPos(Vec3((float)x, 0.0f, (float)z)));
+                    return c != nullptr && c->isGenerated;
+                }
+                int sueloEn(int x, int z) const override {
+                    const int h = g ? g->GetTerrainHeight(x, z) : 64;
+                    for (int y = h + 14; y > h - 24 && y > 0; --y)
+                        if (Colibries::solido(w->getBlock(x, y, z))) return y;
+                    return -1;
+                }
+            } adC;
+            adC.w = &world; adC.g = gen;
+            colibries.actualizar(deltaTime, adC, (float)horaDelMundo(),
+                                 player.position.x, player.position.y, player.position.z);
+        }
 
         // ⭐ COLISION CON EL JUGADOR
         //
@@ -34923,10 +37837,34 @@ struct BlockDrop {
 //
 // Por defecto (0,0,0) para no tocar las llamadas que no son de mineral: hay
 // cuatro repartidas por la rotura de columnas y la vegetacion.
+std::vector<BlockDrop> getBlockDropsBase(BlockType blockType, int bx, int by, int bz);
+
+// ⭐ CUANTOS SE VEN, CUANTOS SE RECOGEN (SueltoEnSuelo.h). PEDIDO: "dependiendo
+// de cuantos palos se ven en el modelo, el jugador obtendra esa cantidad de
+// items, si se ven 3, le dara 3, y lo mismo con las piedritas y pedernal".
+// Solo cuando se sabe DONDE estaba (la posicion es la semilla del dibujo):
+// sin posicion, una pieza, como antes.
+constexpr int DROP_SIN_POSICION = INT_MIN;
 std::vector<BlockDrop> getBlockDrops(BlockType blockType,
-                                     int bx = 0, int by = 0, int bz = 0) {
+                                     int bx = DROP_SIN_POSICION, int by = 0, int bz = 0) {
+    const bool conPosicion = (bx != DROP_SIN_POSICION);
+    std::vector<BlockDrop> drops = getBlockDropsBase(blockType, conPosicion ? bx : 0, by, bz);
+    if (conPosicion && esGuijarro(blockType)) {
+        const int n = Suelto::cuantos(blockType == BLOCK_PALOS_SUELO, bx, by, bz);
+        for (BlockDrop& d : drops) d.count *= n;
+    }
+    return drops;
+}
+
+std::vector<BlockDrop> getBlockDropsBase(BlockType blockType, int bx, int by, int bz) {
     blockType = plantaSeca(blockType);
     std::vector<BlockDrop> drops;
+
+    // Un bloque de la quimica se suelta a si mismo.
+    if (Quimica::enRango(blockType)) {
+        drops.push_back({blockType, 1, 1.0f});
+        return drops;
+    }
 
     // Un bloque COMPUESTO no suelta "un compuesto": lo que da lo decide la
     // ruta de rotura, que sabe QUE COMPONENTE se ha golpeado (una punta
@@ -34988,7 +37926,8 @@ std::vector<BlockDrop> getBlockDrops(BlockType blockType,
     // Un horno encendido se recoge APAGADO: el fuego no se lleva en el
     // inventario. Si no, al picarlo saldria un item "horno encendido" que al
     // colocarlo ya vendria ardiendo sin combustible.
-    if (blockType == BLOCK_HORNO_ENCENDIDO) blockType = BLOCK_HORNO;
+    // (Y mire a donde mire: en el inventario solo hay un horno.)
+    if (esHorno(blockType)) blockType = BLOCK_HORNO;
 
     // La tierra empapada se recoge SECA, por lo mismo: el agua que llevaba
     // dentro se queda en el suelo, no viaja en el inventario. (Es la segunda
@@ -34997,6 +37936,11 @@ std::vector<BlockDrop> getBlockDrops(BlockType blockType,
     if (estaMojado(blockType)) blockType = versionSeca(blockType);
 
     switch (blockType) {
+        // Los palos caidos dan palos (tantos como se ven: ver getBlockDrops).
+        case BLOCK_PALOS_SUELO:
+            drops.push_back({BLOCK_STICK, 1, 1.0f});
+            break;
+
         // ⭐ LOS GUIJARROS SUELTAN SU ITEM, NO EL BLOQUE
         //
         // El bloque del suelo es un monton de cantos 3D; el ITEM es el
@@ -35330,7 +38274,8 @@ void updateMining(GameState* state, float deltaTime) {
         const int idTocado = state->pecaries->pecariApuntado(
             origin.x, origin.y, origin.z,
             direction.x, direction.y, direction.z,
-            GameState::ALCANCE_GOLPE_FAUNA + alcanceExtraDeArma(state->inventory.getSelectedBlock()));
+            GameState::ALCANCE_GOLPE_FAUNA * opF(Opciones::ALCANCE_FAUNA) +
+                alcanceExtraDeArma(state->inventory.getSelectedBlock()));
 
         if (idTocado >= 0) {
             state->golpeSoltado = false;   // consumido hasta que suelte
@@ -35481,6 +38426,16 @@ void updateMining(GameState* state, float deltaTime) {
     float breakTime = getBlockBreakTimeForMode(blockType,
                                                state->currentGameMode,
                                                herramienta);
+    // Las herramientas de cobre, un 30 % mas deprisa en lo suyo (lo que tarda
+    // segundos; lo que la herramienta no sabe hacer sigue costando minutos).
+    if (breakTime < 30.0f) {
+        // MINADO > VENTAJA DEL METAL: lo que se acortan los tiempos con cobre
+        // o hierro (al 0 % el metal pica como la piedra; al 200 %, el doble).
+        const float ventaja = 1.0f - ritmoDeHerramienta(herramienta);
+        breakTime *= (std::max)(0.05f, 1.0f - ventaja * opF(Opciones::COBRE_RAPIDEZ));
+    }
+    // MINADO > RAPIDEZ AL PICAR.
+    breakTime /= opF(Opciones::VELOCIDAD_MINADO);
 
     // Si el bloque es instantáneo (TALLGRASS) o muy rápido
     if (breakTime < 0.1f) {
@@ -35527,7 +38482,7 @@ void updateMining(GameState* state, float deltaTime) {
             if (state->currentGameMode != 1 && j.tipo != BLOCK_AIR) {
                 const Vec3 cae(result.blockPos.x + 0.5f, result.blockPos.y + 0.5f, result.blockPos.z + 0.5f);
                 if (Formas::esPieza(j.tipo)) {
-                    state->spawnItem(cae, Formas::conGiro(j.tipo, 0));
+                    state->spawnItem(cae, Formas::alRecoger(j.tipo));
                 } else {
                     for (const auto& d : getBlockDrops(j.tipo)) {
                         if (d.chance < 1.0f) continue;
@@ -35591,6 +38546,27 @@ void updateMining(GameState* state, float deltaTime) {
         //
         // Es la misma regla que las celdas compartidas, pero por COMPONENTE:
         // el raycast ya dijo cual se estaba mirando (result.piezaIndice).
+        // ================================================================
+        // ⭐ UN CRISTAL DE MINERAL: DA MAS CUANTO MAS GRANDE
+        // ⚠️ VA ANTES DE LA RAMA DE LOS COMPUESTOS. Un cristal ES un bloque
+        // compuesto, y esa rama (la de las plantas) se lo llevaba primero: lo
+        // quitaba sin soltar nada. Por eso "los minerales no sueltan sus items".
+        // ================================================================
+        // PEDIDO: "puedes romper cada cristal por separado y dependiendo de
+        // que tan pequeno o grande te dara diferente cantidad del mineral".
+        // La piedra que lo sostiene no se toca.
+        if (Mineral::esCristal(blockType)) {
+            contarMinado(state, blockType, bx, by, bz);
+            const Vec3 posCristal(bx + 0.5f, by + 0.5f, bz + 0.5f);
+            for (int i = 0; i < Mineral::cuantoDa(blockType); ++i)
+                state->spawnItem(posCristal, Mineral::itemDe(Mineral::especieDe(blockType)));
+            state->world.setBlock(bx, by, bz, BLOCK_AIR);
+            state->isMining = false;
+            state->miningProgress = 0.0f;
+            state->miningParticleTimer = 0.0f;
+            return;
+        }
+
         if (Compuesto::esCompuesto(blockType)) {
             const int comp = result.piezaIndice;
 
@@ -35776,7 +38752,7 @@ void updateMining(GameState* state, float deltaTime) {
                             state->spawnItem(pos, BLOCK_PENCA_AGAVE_AZUL);
                     }
                 } else if (fam == Compuesto::FAM_FORMA) {
-                    state->spawnItem(pos, Formas::conGiro(blockType, 0));
+                    state->spawnItem(pos, Formas::alRecoger(blockType));
                 } else if (Compuesto::AgaveRigido::esRigido(fam)) {
                     // ⭐ CADA MAGUEY DA SU PENCA. PEDIDO: "que cada maguey
                     // tenga su item". Antes el espadin, el salmiana y los
@@ -36294,7 +39270,11 @@ int itemTiradoMirado(GameState* state) {
 bool recogerItemTirado(GameState* state) {
     const int i = itemTiradoMirado(state);
     if (i < 0) return false;
-    if (!state->inventory.addItem(state->items[(size_t)i].blockType, 1)) return false;   // sin sitio
+    if (esHerramientaGastable(state->items[(size_t)i].blockType)) {
+        // Con la vida que tenia al dejarla (addItem apila y la perderia).
+        state->inventory.addHerramienta(state->items[(size_t)i].blockType,
+                                        state->items[(size_t)i].vidaMedios);
+    } else if (!state->inventory.addItem(state->items[(size_t)i].blockType, 1)) return false;   // sin sitio
     g_estad.contar(Estadisticas::ITEMS_RECOGIDOS);
     state->items.erase(state->items.begin() + i);
     return true;
@@ -36334,9 +39314,18 @@ void renderText(const char* text, float x, float y, float size);
 void renderChar(char c, float x, float y, float size);
 
 // El modelo inflado de cada textura (ver ModeloItem3D.h), hecho una vez.
+// ⭐ EL DETALLE DEL MODELO DE UN ITEM, SEGUN LO LEJOS QUE ESTE.
+// MEDIDO (HD 4000, nota del banco): 19 items sueltos costaban 24 ms por cuadro,
+// mas que el mundo entero: cada uno es su silueta levantada en una rejilla de
+// 64 x 64 (hasta ~16.000 triangulos) y se dibujaban TODOS, estuvieran donde
+// estuvieran. De lejos un item ocupa unos pocos pixeles: con una rejilla de
+// 10 x 10 se ve igual, y de cerca basta un punto por pixel en vez de cuatro.
+// 0 = entero (el que se lleva en la mano), 1 = suelto y cerca (cuatro veces
+// menos triangulos), 2 = suelto y lejos (cien veces menos).
+static int g_item3dLod = 0;
 const ModeloItem3D::Malla& modeloInflado(const std::string& ruta, ModeloItem3D::Forma forma) {
     static std::unordered_map<std::string, ModeloItem3D::Malla> cache;
-    const std::string clave = ruta + "#" + std::to_string((int)forma);
+    const std::string clave = ruta + "#" + std::to_string((int)forma) + "#" + std::to_string(g_item3dLod);
     auto it = cache.find(clave);
     if (it != cache.end()) return it->second;
     std::vector<unsigned char> opaco;
@@ -36344,8 +39333,9 @@ const ModeloItem3D::Malla& modeloInflado(const std::string& ruta, ModeloItem3D::
     ModeloItem3D::Malla m;
     if (SiluetaItem::leerAlpha(ruta.c_str(), opaco, w, h)) {
         int rw = 0, rh = 0;
-        const std::vector<unsigned char> chica = ModeloItem3D::reducir(opaco, w, h, 32, rw, rh);
-        m = ModeloItem3D::construir(chica, rw, rh, ModeloItem3D::radioPara(forma, rw > rh ? rw : rh));
+        const std::vector<unsigned char> chica = ModeloItem3D::reducir(opaco, w, h, g_item3dLod == 2 ? 10 : 32, rw, rh);
+        m = ModeloItem3D::construir(chica, rw, rh, ModeloItem3D::radioPara(forma, rw > rh ? rw : rh),
+                                     g_item3dLod == 0 ? 2 : 1);
     }
     return cache.emplace(clave, std::move(m)).first->second;
 }
@@ -36365,7 +39355,255 @@ const ModeloItem3D::Malla& modeloInflado(const std::string& ruta, ModeloItem3D::
 // pedacitos) se giran 45 grados para que el mango, que en las texturas va de
 // la esquina de abajo a la de arriba, cruce el puno y la cabeza salga por el
 // lado del pulgar; los bloques se apoyan en la palma, mas pequenos.
+// ⭐ LOS ITEMS SUELTOS SE DIBUJAN DE UNA LISTA YA HECHA.
+//
+// MEDIDO en la HD 4000: con CUATRO pinas de pino dejadas en el suelo, dibujar
+// los items sueltos costaba 10-14 ms por cuadro (unos 3 ms cada una), mas que
+// el mundo entero. Cada item es un modelo de miles de vertices (su silueta
+// levantada pixel a pixel) y se mandaba a OpenGL vertice a vertice, entero, en
+// cada cuadro. El modelo no cambia: solo cambia con que luz se ve.
+//
+// Ahora, la primera vez que se dibuja un item con una luz se graba en una
+// lista de OpenGL (una por tipo de item y escalon de luz, 21 escalones), y a
+// partir de ahi dibujarlo es UNA llamada. El que va en la mano sigue como
+// antes (se deforma al usarlo). El primer dibujo de cada tipo va directo, sin
+// grabar: es el que carga la textura, y eso no puede quedar dentro de la lista.
+bool isPlaceableItem(BlockType type);   // definida mas abajo
+// ¿Este item, dejado en el mundo, es un CUBO? Lo son los bloques macizos que
+// se colocan (tierra, piedra, troncos, tablones...). No lo son los items, ni
+// lo que se deja acostado desde siempre (pencas, barro...), ni la quimica, que
+// tiene su propio modelo por clase de materia.
+inline bool seDejaComoCubo(BlockType t) {
+    return isPlaceableItem(t) && isBlockSolid(t) && !seTiraAlColocar(t) && !Quimica::enRango(t);
+}
+void dibujarItem3DDirecto(BlockType tipoItem, float luzIt, bool enMano);
+// ============================================================================
+// ⭐ LA FORMA DE LA MATERIA (MateriaItem.h)
+// ============================================================================
+// Un item con clase de materia no se dibuja como la silueta de su icono: lleva
+// el modelo de su clase (un monton, un racimo de cubos, un canto, una barra, un
+// guijarro, un frasco) con la textura de SU icono pintada encima.
+//
+// `g_itemTumbado`: quien llama lo ha tumbado ya (los dejados en el suelo van
+// girados para que el plano del dibujo quede horizontal). El modelo de materia
+// tiene volumen y su propio "arriba", asi que hay que saberlo.
+static bool g_itemTumbado = false;
+// De que trozo del icono sale la textura: un cuadrado centrado en la figura y
+// todo el dentro de ella, para no pintar el modelo con el fondo transparente.
+struct MuestraDeIcono { float u = 0.5f, v = 0.5f, ru = 0.0f, rv = 0.0f; bool hay = false; };
+static const MuestraDeIcono& muestraDeIcono(BlockType t) {
+    static std::unordered_map<int, MuestraDeIcono> cache;
+    auto it = cache.find((int)t);
+    if (it != cache.end()) return it->second;
+    MuestraDeIcono m;
+    const std::string ruta = g_itemTextures.rutaDe((int)t);
+    std::vector<unsigned char> opaco;
+    int w = 0, h = 0;
+    if (!ruta.empty() && SiluetaItem::leerAlpha(ruta.c_str(), opaco, w, h) && w > 0 && h > 0) {
+        double sx = 0.0, sy = 0.0, n = 0.0;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (opaco[(size_t)y * w + x]) { sx += x; sy += y; n += 1.0; }
+        if (n > 0.0) {
+            const int cx = (int)(sx / n), cy = (int)(sy / n);
+            // El cuadrado mas grande alrededor del centro que sigue (casi) todo dentro.
+            int r = 1;
+            const int tope = (std::min)(w, h) / 3;
+            for (int prueba = 2; prueba <= tope; ++prueba) {
+                int dentro = 0, total = 0;
+                for (int y = cy - prueba; y <= cy + prueba; ++y)
+                    for (int x = cx - prueba; x <= cx + prueba; ++x) {
+                        ++total;
+                        if (x >= 0 && y >= 0 && x < w && y < h && opaco[(size_t)y * w + x]) ++dentro;
+                    }
+                if (dentro * 100 < total * 97) break;
+                r = prueba;
+            }
+            m.u = ((float)cx + 0.5f) / (float)w;
+            m.v = 1.0f - ((float)cy + 0.5f) / (float)h;      // la textura va con el eje vertical al reves
+            m.ru = (float)r / (float)w;
+            m.rv = (float)r / (float)h;
+            m.hay = r >= 2;
+        }
+    }
+    return cache.emplace((int)t, m).first->second;
+}
+static void dibujarMateria(BlockType t, Materia::Clase clase, float luzIt, bool enMano) {
+    const MateriaModelo::Modelo mo = Materia::modeloDe(t);
+    if (!mo.tris || mo.n <= 0) return;
+    const float W = Materia::anchoDe(clase) * (enMano ? 0.80f : 1.0f);
+    const MuestraDeIcono& mu = muestraDeIcono(t);
+    const bool conTextura = mu.hay && clase != Materia::FRASCO;
+    float col[3] = { 0.78f, 0.78f, 0.78f };
+    if (Quimica::enRango(t)) {
+        const Quimica::Color cq = Quimica::colorDe(t);
+        col[0] = cq.r / 255.0f; col[1] = cq.g / 255.0f; col[2] = cq.b / 255.0f;
+    }
+    glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    if (conTextura) {
+        glEnable(GL_TEXTURE_2D);
+        if (g_textureManager) g_textureManager->bindForUI((GLuint)g_itemTextures.resolve((int)t));
+    } else {
+        glDisable(GL_TEXTURE_2D);
+    }
+    if (enMano) glTranslatef(0.0f, 0.0f, 0.2f * 0.35f);
+    const bool tumbado = g_itemTumbado && !enMano;
+    const float medio = 0.5f * mo.alto;
+    glBegin(GL_TRIANGLES);
+    for (int k = 0; k < mo.n; ++k) {
+        const MateriaModelo::Tri& tr = mo.tris[k];
+        // Por donde se proyecta la textura: por el eje hacia el que mas mira la cara.
+        const float ax = tr.p[3] - tr.p[0], ay = tr.p[4] - tr.p[1], az = tr.p[5] - tr.p[2];
+        const float bx = tr.p[6] - tr.p[0], by = tr.p[7] - tr.p[1], bz = tr.p[8] - tr.p[2];
+        const float nx = std::fabs(ay * bz - az * by), ny = std::fabs(az * bx - ax * bz), nz = std::fabs(ax * by - ay * bx);
+        const int eje = (ny >= nx && ny >= nz) ? 1 : (nx >= nz ? 0 : 2);
+        float f = luzIt * tr.luz;
+        float r = f, g = f, b = f;
+        if (!conTextura) { r *= col[0]; g *= col[1]; b *= col[2]; }
+        if (tr.parte == 1) { r = f * 0.80f; g = f * 0.90f; b = f * 0.94f; }            // vidrio
+        else if (tr.parte == 2) { r = f * 0.56f; g = f * 0.39f; b = f * 0.24f; }       // corcho
+        glColor3f(r > 1.0f ? 1.0f : r, g > 1.0f ? 1.0f : g, b > 1.0f ? 1.0f : b);
+        for (int v = 0; v < 3; ++v) {
+            const float mx = tr.p[v * 3], my = tr.p[v * 3 + 1], mz = tr.p[v * 3 + 2];
+            if (conTextura) {
+                const float s = eje == 0 ? mz : mx;
+                const float q = eje == 1 ? mz : (my - medio);
+                glTexCoord2f(mu.u + mu.ru * 1.8f * s, mu.v + mu.rv * 1.8f * q);
+            }
+            if (tumbado) glVertex3f(mx * W, -mz * W, my * W - 0.5f * ItemsTirados::GROSOR);
+            else         glVertex3f(mx * W, (my - medio) * W, mz * W);
+        }
+    }
+    glEnd();
+    glPopAttrib();
+    if (g_textureManager) g_textureManager->invalidateBindCache();
+}
+
+// ============================================================================
+// EL TAZON EN 3D, CON SU LIQUIDO
+// ============================================================================
+// PEDIDO: "que los tazones sean 3D y sean de su forma pero el agua sea 3D, o
+// sea, que tenga las texturas pero cambie la forma a la adaptada a la idea".
+//
+// Un cuenco torneado: un perfil (radio, altura) girado en 14 gajos, con pared
+// por fuera y por dentro. Va vestido con la madera de SU icono (la del tazon
+// vacio de su misma madera, para que el azul del agua del dibujo no acabe en
+// las paredes). Si lleva agua o aguamiel, dentro va el liquido: un disco con su
+// color, translucido y un poco abombado en el borde (el menisco).
+static void dibujarTazon(BlockType t, float luzIt, bool enMano) {
+    const BlockType vacio = esTazonVacio(t) ? t : juegoDeTazon(juegoDelTazon(t)).vacio;
+    const MuestraDeIcono& mu = muestraDeIcono(vacio);
+    const float W = enMano ? 0.36f : 0.44f;
+    //                              radio  altura
+    static const float PF[9][2] = { {0.00f, 0.00f}, {0.30f, 0.00f}, {0.44f, 0.10f}, {0.50f, 0.24f}, {0.50f, 0.30f},
+                                    {0.45f, 0.30f}, {0.41f, 0.15f}, {0.27f, 0.07f}, {0.00f, 0.07f} };
+    constexpr int GAJOS = 14;
+    constexpr float ALTO = 0.30f, DOS_PI = 6.2831853f;
+    const bool tumbado = g_itemTumbado && !enMano;
+    auto V = [&](float x, float y, float z) {
+        if (tumbado) glVertex3f(x * W, -z * W, y * W - 0.5f * ItemsTirados::GROSOR);
+        else         glVertex3f(x * W, (y - 0.5f * ALTO) * W, z * W);
+    };
+    glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_COLOR_BUFFER_BIT);
+    glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST);
+    if (mu.hay) {
+        glEnable(GL_TEXTURE_2D);
+        if (g_textureManager) g_textureManager->bindForUI((GLuint)g_itemTextures.resolve((int)vacio));
+    } else {
+        glDisable(GL_TEXTURE_2D);
+    }
+    if (enMano) glTranslatef(0.0f, 0.0f, 0.2f * 0.35f);
+    glBegin(GL_TRIANGLES);
+    for (int s = 0; s < GAJOS; ++s) {
+        const float a0 = DOS_PI * (float)s / (float)GAJOS, a1 = DOS_PI * (float)(s + 1) / (float)GAJOS;
+        const float c0 = std::cos(a0), s0 = std::sin(a0), c1 = std::cos(a1), s1 = std::sin(a1);
+        // Una luz de lado, para que se lea redondo.
+        const float lado = 0.78f + 0.22f * std::cos(0.5f * (a0 + a1) - 0.9f);
+        for (int k = 0; k < 8; ++k) {
+            const float r0 = PF[k][0], y0 = PF[k][1], r1 = PF[k + 1][0], y1 = PF[k + 1][1];
+            const bool dentro = k >= 5;
+            float f = luzIt * lado * (dentro ? 0.78f : 1.0f) * (k == 0 ? 0.70f : 1.0f);
+            if (f > 1.0f) f = 1.0f;
+            if (mu.hay) glColor3f(f, f, f); else glColor3f(f * 0.62f, f * 0.45f, f * 0.28f);
+            auto P = [&](float r, float y, float cs, float sn) {
+                if (mu.hay) glTexCoord2f(mu.u + mu.ru * 1.7f * r * cs, mu.v + mu.rv * 1.7f * r * sn);
+                V(r * cs, y, r * sn);
+            };
+            P(r0, y0, c0, s0); P(r1, y1, c0, s0); P(r1, y1, c1, s1);
+            P(r0, y0, c0, s0); P(r1, y1, c1, s1); P(r0, y0, c1, s1);
+        }
+    }
+    glEnd();
+    // El liquido.
+    const bool agua = esTazonConAgua(t), miel = esTazonConAguamiel(t);
+    if (agua || miel) {
+        glDisable(GL_TEXTURE_2D);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        const float lr = agua ? 0.22f : 0.86f, lg = agua ? 0.52f : 0.66f, lb = agua ? 0.88f : 0.26f;
+        const float f = luzIt > 1.0f ? 1.0f : luzIt;
+        constexpr float NIVEL = 0.245f, RADIO = 0.435f;
+        glBegin(GL_TRIANGLES);
+        for (int s = 0; s < GAJOS; ++s) {
+            const float a0 = DOS_PI * (float)s / (float)GAJOS, a1 = DOS_PI * (float)(s + 1) / (float)GAJOS;
+            // El centro, mas claro (el brillo); el borde sube un pelo: el menisco.
+            glColor4f(f * (lr + 0.25f), f * (lg + 0.22f), f * (lb + 0.10f > 1.0f ? 1.0f : lb + 0.10f), 0.80f);
+            V(0.0f, NIVEL, 0.0f);
+            glColor4f(f * lr, f * lg, f * lb, 0.86f);
+            V(RADIO * std::cos(a0), NIVEL + 0.012f, RADIO * std::sin(a0));
+            V(RADIO * std::cos(a1), NIVEL + 0.012f, RADIO * std::sin(a1));
+        }
+        glEnd();
+    }
+    glPopAttrib();
+    if (g_textureManager) g_textureManager->invalidateBindCache();
+}
 void dibujarItem3D(BlockType tipoItem, float luzIt, bool enMano) {
+    static const bool sinListas = getenv("VOXELWORLD_SIN_LISTAS") != nullptr;     // para medir
+    if (enMano || sinListas) { dibujarItem3DDirecto(tipoItem, luzIt, enMano); return; }
+    constexpr int ESCALONES = 20;
+    int cubo = (int)(luzIt * (float)ESCALONES + 0.5f);
+    cubo = cubo < 0 ? 0 : (cubo > 2 * ESCALONES ? 2 * ESCALONES : cubo);
+    static std::unordered_map<uint64_t, GLuint> listas;       // 0 = visto una vez, aun sin grabar
+    const uint64_t clave = ((uint64_t)(uint32_t)tipoItem << 9) | (uint64_t)cubo | ((uint64_t)g_item3dLod << 6) |
+                           (g_itemTumbado ? 0x100u : 0u);
+    auto it = listas.find(clave);
+    if (it == listas.end()) {
+        if (listas.size() > 6000) {                           // tope: se tiran todas y se vuelve a empezar
+            for (const auto& par : listas) if (par.second) glDeleteLists(par.second, 1);
+            listas.clear();
+        }
+        listas.emplace(clave, 0u);
+        dibujarItem3DDirecto(tipoItem, luzIt, false);
+        return;
+    }
+    if (it->second == 0u) {
+        const GLuint lista = glGenLists(1);
+        if (lista == 0u) { dibujarItem3DDirecto(tipoItem, luzIt, false); return; }
+        // Que el enlace de la textura quede GRABADO en la lista: si la cuenta de
+        // texturas cree que ya esta enlazada, se lo salta y la lista saldria con
+        // la textura que hubiera en ese momento.
+        if (g_textureManager) g_textureManager->invalidateBindCache();
+        glNewList(lista, GL_COMPILE);
+        dibujarItem3DDirecto(tipoItem, (float)cubo / (float)ESCALONES, false);
+        glEndList();
+        it->second = lista;
+    }
+    glCallList(it->second);
+    // La lista cambia la textura enlazada por debajo de quien lleva la cuenta.
+    if (g_textureManager) g_textureManager->invalidateBindCache();
+}
+void dibujarItem3DDirecto(BlockType tipoItem, float luzIt, bool enMano) {
+    // Los tazones, torneados y con su liquido dentro.
+    if (esTazon(tipoItem)) { dibujarTazon(tipoItem, luzIt, enMano); return; }
+    // Lo que tiene clase de materia lleva la forma de su clase (MateriaItem.h).
+    {
+        const Materia::Clase mc = Materia::claseDe(tipoItem);
+        if (mc != Materia::NINGUNA) { dibujarMateria(tipoItem, mc, luzIt, enMano); return; }
+    }
     // El cuerpo es el del bucle de antes, que leia `item.blockType`.
     const struct { BlockType blockType; } item{ tipoItem };
 
@@ -36559,6 +39797,57 @@ void dibujarItem3D(BlockType tipoItem, float luzIt, bool enMano) {
                     siluetaPNG = "Textures/Items/Daga de Obsidiana.png"; break;
                 case BLOCK_PINA_PINO:
                     siluetaPNG = "Textures/Items/Pina de Pino.png"; break;
+                case BLOCK_PEDAZO_BARRO:
+                    siluetaPNG = "Textures/Items/Pedazo de barro.png"; break;
+                case BLOCK_PEDAZO_ARCILLA:
+                    siluetaPNG = "Textures/Items/Arcilla.png"; break;
+                case BLOCK_HACHA_COBRE:
+                    siluetaPNG = "Textures/Items/Hacha de Cobre.png"; break;
+                case BLOCK_PICO_COBRE:
+                    siluetaPNG = "Textures/Items/Pico de Cobre.png"; break;
+                case BLOCK_PICO_HIERRO:
+                    siluetaPNG = "Textures/Items/Pico de Hierro.png"; break;
+                case BLOCK_HOE:
+                    siluetaPNG = "Textures/Items/Hoz.png"; break;
+                case BLOCK_SMITHSONITA:       siluetaPNG = "Textures/Items/Smithsonita.png"; break;
+                case BLOCK_MINERAL_HIERRO:    siluetaPNG = "Textures/Items/Mineral de Hierro.png"; break;
+                case BLOCK_MINERAL_ESCANDIO:  siluetaPNG = "Textures/Items/Mineral de Escandio.png"; break;
+                case BLOCK_MINERAL_TITANIO:   siluetaPNG = "Textures/Items/Mineral de Titanio.png"; break;
+                case BLOCK_MINERAL_VANADIO:   siluetaPNG = "Textures/Items/Mineral de Vanadio.png"; break;
+                case BLOCK_MINERAL_CROMO:     siluetaPNG = "Textures/Items/Mineral de Cromo.png"; break;
+                case BLOCK_MINERAL_MANGANESO: siluetaPNG = "Textures/Items/Mineral de Manganeso.png"; break;
+                case BLOCK_MINERAL_COBALTO:   siluetaPNG = "Textures/Items/Mineral de Cobalto.png"; break;
+                case BLOCK_MINERAL_NIQUEL:    siluetaPNG = "Textures/Items/Mineral de Niquel.png"; break;
+                case BLOCK_MARTILLO_COBRE:
+                    siluetaPNG = "Textures/Items/Martillo de Cobre.png"; break;
+                case BLOCK_ACERO_HEMATITA_MAGNETITA:
+                    siluetaPNG = "Textures/Items/Acero hematita magnetita.png"; break;
+                case BLOCK_ACERO_LIMONITA_HEMATITA:
+                    siluetaPNG = "Textures/Items/Acero limonita hematita.png"; break;
+                case BLOCK_ACERO_LIMONITA_MAGNETITA:
+                    siluetaPNG = "Textures/Items/Acero limonita magnetita.png"; break;
+                case BLOCK_ACERO_MAGNETITA_PIRITA:
+                    siluetaPNG = "Textures/Items/Acero magnetita pirita.png"; break;
+                case BLOCK_ACERO_PIRITA_LIMONITA:
+                    siluetaPNG = "Textures/Items/Acero pirita limonita.png"; break;
+                case BLOCK_LINGOTE_COBRE:
+                    siluetaPNG = "Textures/Items/Lingote de cobre.png"; break;
+                case BLOCK_LINGOTE_ZINC:
+                    siluetaPNG = "Textures/Items/Lingote de zinc.png"; break;
+                case BLOCK_LINGOTE_LATON:
+                    siluetaPNG = "Textures/Items/Lingote de laton.png"; break;
+                case BLOCK_LINGOTE_HIERRO:
+                    siluetaPNG = "Textures/Items/Lingote de hierro.png"; break;
+                case BLOCK_LINGOTE_ACERO:
+                    siluetaPNG = "Textures/Items/Lingote de acero.png"; break;
+                case BLOCK_CAL:
+                    siluetaPNG = "Textures/Items/Cal.png"; break;
+                case BLOCK_CENIZA:
+                    siluetaPNG = "Textures/Items/Ceniza.png"; break;
+                case BLOCK_MORTERO:
+                    siluetaPNG = "Textures/Items/Mortero.png"; break;
+                case BLOCK_LADRILLO_BARRO:
+                    siluetaPNG = "Textures/Items/Ladrillo cocido.png"; break;
                 case BLOCK_MARTILLO_PEDERNAL:
                     siluetaPNG = "Textures/Items/Martillo de Pedernal afilado.png"; break;
 
@@ -36601,6 +39890,8 @@ void dibujarItem3D(BlockType tipoItem, float luzIt, bool enMano) {
                     siluetaPNG = "Textures/Blocks/Agave fourcroydes.png"; break;
                 case BLOCK_AGAVE_AMERICANA_PENCA:
                     siluetaPNG = "Textures/Blocks/Agave Americana.png"; break;
+                case BLOCK_MAGUEY_TOBAZICHE_PENCA:
+                    siluetaPNG = "Textures/Blocks/Agave Tobaziche.png"; break;
                 // Las flores cortadas: su silueta, con grosor.
                 case BLOCK_FLOR_CEMPASUCHIL:
                     siluetaPNG = "Textures/Items/Cempasuchil.png"; break;
@@ -36665,7 +39956,15 @@ void dibujarItem3D(BlockType tipoItem, float luzIt, bool enMano) {
             {
                 std::string ruta = siluetaPNG ? gamePath("resourcepacks/") + siluetaPNG
                                               : g_itemTextures.rutaDe((int)item.blockType);
-                if (!ruta.empty() && (siluetaPNG || item3D || !isBlockSolid(item.blockType))) {
+                // ⭐ TODO ITEM CON IMAGEN PROPIA TIENE SU MODELO 3D.
+                // PEDIDO: "haz que todos los items que falten de tener modelo
+                // 3D propio tengan". Antes solo lo tenian los de la lista de
+                // arriba (item3D) y los de `siluetaPNG`; los demas --lingotes,
+                // aceros, cal, ceniza, polvos, tazones...-- caian a la rama de
+                // los bloques y salian como un cubo. Ahora basta con que el
+                // item tenga su PNG en Items/ y no sea un bloque que se coloca.
+                if (!ruta.empty() && (siluetaPNG || item3D || !isBlockSolid(item.blockType) ||
+                                      !isPlaceableItem(item.blockType) || Quimica::enRango(item.blockType))) {
                     using ModeloItem3D::Forma;
                     const BlockType t = item.blockType;
                     const Forma forma =
@@ -37118,6 +40417,21 @@ void dropSelectedItem(GameState* state) {
     Vec3 forward = state->player.getForward();
     Vec3 spawnPos = playerEye + (forward * 1.5f); // 1.5 bloques adelante
 
+    // ⭐ UN BLOQUE SOLTADO CON Q SE QUEDA DONDE CAE.
+    // PEDIDO: "con los bloques sea el mismo codigo [que dejar suelto un item]
+    // pero que sea cuando lo sueltas con Q, aun se mantenga el boton de click
+    // derecho". El clic derecho sigue COLOCANDO el bloque; la Q lo deja como
+    // objeto: un cubo pequeno que sale hacia donde se mira, cae, se posa y se
+    // amontona, no se recoge solo al pasar (se recoge con F) y se guarda con
+    // el mundo. Lo que no es un bloque se sigue soltando como siempre.
+    if (seDejaComoCubo(itemType)) {
+        Vec3 sale = playerEye + (forward * 0.7f);
+        sale.y -= 0.25f;
+        state->dejarItem(sale, itemType, Vec3(forward.x * 4.2f, forward.y * 4.2f + 1.6f, forward.z * 4.2f));
+        state->inventory.consumeSelected();
+        return;
+    }
+
     // Spawnear el item en el mundo
     state->spawnItem(spawnPos, itemType, vidaSoltada);
 
@@ -37145,11 +40459,24 @@ void renderChar(char c, float x, float y, float size);
 // Es idempotente: registerItem/registerItemHandle ignoran los items ya
 // resueltos, así que llamarla de nuevo (p.ej. tras cambiar de mundo) no crea
 // recursos nuevos ni provoca I/O.
+// ⭐ A RATOS. Cargar los ~230 iconos de golpe eran 2,5 s de menu congelado
+// (medido). Con `g_prewarmLimite` puesto, la funcion carga hasta esa hora y
+// vuelve con `g_prewarmFalta`; la siguiente llamada sigue donde iba.
+// `g_prewarmListar` solo apunta las rutas, sin cargar nada (para Predecod).
+static double g_prewarmLimite = 0.0;
+static bool g_prewarmFalta = false;
+static std::vector<std::string>* g_prewarmListar = nullptr;
 void prewarmItemTextures() {
     if (g_textureManager == nullptr) return;
 
     if (!g_itemTextures.isInitialized()) {
         g_itemTextures.init(g_textureManager, uiLoadTextureCB, uiCreateTextureCB);
+        // Los 5000 de la quimica: su icono se carga la primera vez que se ve.
+        g_itemTextures.perezosa = [](int id, std::string& ruta) {
+            if (!Quimica::es((BlockType)id)) return false;
+            ruta = gamePath("resourcepacks/") + Quimica::rutaDeIcono((BlockType)id);
+            return true;
+        };
     }
 
     const std::string itemsDir = gamePath("resourcepacks/Textures/Items/");
@@ -37160,7 +40487,6 @@ void prewarmItemTextures() {
         { BLOCK_DIRT_POWDER, "Polvo de Tierra.png" },
         { BLOCK_STICK,       "Palo.png"            },
         { BLOCK_COAL_ITEM,   "carbon.png"          },
-        { BLOCK_RAW_ZINC,    "zinc crudo.png"      },
         { BLOCK_RAW_COPPER,  "cobre crudo.png"     },
         // La TUNA se ve como item PLANO 2D (entra por isCrossSprite, que ya
         // dibuja el icono como un quad y no como un cubo isometrico). Se
@@ -37199,7 +40525,29 @@ void prewarmItemTextures() {
         { BLOCK_OBSIDIANA_AFILADA, "Obsidiana afilada.png"               },
         { BLOCK_PEDAZO_TIERRA, "Polvo de Tierra.png"                     },
         { BLOCK_PEDAZO_CALIZA, "pedazo de piedra caliza.png"             },
-        { BLOCK_PEDAZO_COBRE,  "cobre crudo.png"                         },
+        { BLOCK_PEDAZO_COBRE,  "Pepita de cobre.png"                     },
+        // Lo que el jugador anadio: herramientas de cobre y aceros de dos minerales.
+        { BLOCK_HACHA_COBRE,    "Hacha de Cobre.png"                     },
+        { BLOCK_PICO_COBRE,     "Pico de Cobre.png"                      },
+        { BLOCK_PICO_HIERRO,    "Pico de Hierro.png"                     },
+        { BLOCK_HOE,            "Hoz.png"                                },
+        // Los minerales nuevos (y el zinc crudo, con la imagen de su mineral).
+        { BLOCK_RAW_ZINC,          "Mineral de Zink.png"                 },
+        { BLOCK_SMITHSONITA,       "Smithsonita.png"                     },
+        { BLOCK_MINERAL_HIERRO,    "Mineral de Hierro.png"               },
+        { BLOCK_MINERAL_ESCANDIO,  "Mineral de Escandio.png"             },
+        { BLOCK_MINERAL_TITANIO,   "Mineral de Titanio.png"              },
+        { BLOCK_MINERAL_VANADIO,   "Mineral de Vanadio.png"              },
+        { BLOCK_MINERAL_CROMO,     "Mineral de Cromo.png"                },
+        { BLOCK_MINERAL_MANGANESO, "Mineral de Manganeso.png"            },
+        { BLOCK_MINERAL_COBALTO,   "Mineral de Cobalto.png"              },
+        { BLOCK_MINERAL_NIQUEL,    "Mineral de Niquel.png"               },
+        { BLOCK_MARTILLO_COBRE, "Martillo de Cobre.png"                  },
+        { BLOCK_ACERO_HEMATITA_MAGNETITA, "Acero hematita magnetita.png" },
+        { BLOCK_ACERO_LIMONITA_HEMATITA,  "Acero limonita hematita.png"  },
+        { BLOCK_ACERO_LIMONITA_MAGNETITA, "Acero limonita magnetita.png" },
+        { BLOCK_ACERO_MAGNETITA_PIRITA,   "Acero magnetita pirita.png"   },
+        { BLOCK_ACERO_PIRITA_LIMONITA,    "Acero pirita limonita.png"    },
         // ⭐ LOS CANTOS DE MINERAL DE HIERRO.
         //
         // Sus bloques existian desde hace tiempo (BLOCK_PEDAZO_HEMATITE y
@@ -37216,6 +40564,10 @@ void prewarmItemTextures() {
         // la haria pasar por otro mineral, que es peor que el generico.
         { BLOCK_PEDAZO_HEMATITE, "../Blocks/Hematita.png"                 },
         { BLOCK_PEDAZO_LIMONITA, "../Blocks/Limonita.png"                 },
+        // Lo que dan los cristales de pirita y de magnetita.
+        { BLOCK_PIRITA,          "../Blocks/Mineral de Pirita 3D.png"     },
+        { BLOCK_PEDAZO_ARCILLA,  "Arcilla.png"                            },
+        { BLOCK_PEDAZO_MAGNETITA, "../Blocks/Magnetita.png"               },
         { BLOCK_HILO_IXTLE,    "Hilo de Ixtle.png"                       },
         { BLOCK_FLOR_CEMPASUCHIL, "Cempasuchil.png"                      },
         { BLOCK_FLOR_NOCHEBUENA,  "Nochebuena.png"                       },
@@ -37239,6 +40591,16 @@ void prewarmItemTextures() {
         { BLOCK_LANZA_PEDERNAL, "Lanza de pedernal afilado.png"                  },
         { BLOCK_DAGA_OBSIDIANA, "Daga de Obsidiana.png"                          },
         { BLOCK_PINA_PINO,      "Pina de Pino.png"                               },
+        // Lo que sale del horno.
+        { BLOCK_LINGOTE_COBRE,  "Lingote de cobre.png"                           },
+        { BLOCK_LINGOTE_ZINC,   "Lingote de zinc.png"                            },
+        { BLOCK_LINGOTE_LATON,  "Lingote de laton.png"                           },
+        { BLOCK_LINGOTE_HIERRO, "Lingote de hierro.png"                          },
+        { BLOCK_LINGOTE_ACERO,  "Lingote de acero.png"                           },
+        { BLOCK_CAL,            "Cal.png"                                        },
+        { BLOCK_CENIZA,         "Ceniza.png"                                     },
+        { BLOCK_MORTERO,        "Mortero.png"                                    },
+        { BLOCK_LADRILLO_BARRO, "Ladrillo cocido.png"                            },
         { BLOCK_MARTILLO_PEDERNAL, "Martillo de Pedernal afilado.png"            },
         { BLOCK_NOPAL_SECO,    "../Blocks/Penca de nopal de castilla seco sin espinas.png" },
         { BLOCK_ESPINAS_NOPAL, "Espinas de Nopal de castilla.png"        },
@@ -37269,9 +40631,22 @@ void prewarmItemTextures() {
         { BLOCK_TAZON_PSEUDOSTROBUS_AGUAMIEL, "Tazon madera de Pino de pseudostrobus con aguamiel.png" },
     };
 
-    for (const ItemTex& it : ITEM_TEXTURES) {
-        const std::string path = itemsDir + it.file;
-        g_itemTextures.registerItem((int)it.id, path.c_str());
+    if (g_prewarmListar) {
+        for (const ItemTex& it : ITEM_TEXTURES) g_prewarmListar->push_back(itemsDir + it.file);
+        return;
+    }
+    {
+        static size_t iTex = 0;
+        const size_t nTex = sizeof(ITEM_TEXTURES) / sizeof(ITEM_TEXTURES[0]);
+        g_prewarmFalta = false;
+        for (; iTex < nTex; ++iTex) {
+            const std::string path = itemsDir + ITEM_TEXTURES[iTex].file;
+            if (g_prewarmLimite > 0.0 && (glfwGetTime() > g_prewarmLimite || Predecod::falta(path))) {
+                g_prewarmFalta = true;
+                return;
+            }
+            g_itemTextures.registerItem((int)ITEM_TEXTURES[iTex].id, path.c_str());
+        }
     }
 
     // ---- El resto de bloques: se usa su textura de cara superior ----
@@ -37344,6 +40719,19 @@ void prewarmItemTextures() {
         g_textureManager->getBlockTexture(BLOCK_TUNA_ROJA, 0);
     }
 
+    {
+        int sinModelo = 0;
+        for (int id = 1; id <= (int)BLOCK_TYPE_MAX; ++id) {
+            const BlockType bt = (BlockType)id;
+            if (isPlaceableItem(bt) || esNivelParcial(bt)) continue;
+            if (!g_itemTextures.rutaDe(id).empty()) continue;
+            const char* nom = NombreItem::nombreDeItem(bt);
+            if (!nom) continue;
+            ++sinModelo;
+            std::cout << "[MODELO3D] sin imagen propia: " << id << " " << nom << std::endl;
+        }
+        std::cout << "[MODELO3D] items no colocables sin modelo propio: " << sinModelo << std::endl;
+    }
     std::cout << "ItemTextureManager: " << g_itemTextures.getValidCount()
               << "/" << g_itemTextures.getCachedCount()
               << " items con textura valida" << std::endl;
@@ -38084,6 +41472,12 @@ void apuntarHojaPudriendose(int x, int y, int z) {
 // sostenida por una cadena que pasaba justo por el bloque que se acaba de
 // romper, asi que tambien hay que mirarla.
 void revisarHojasSueltas(World& world, int x, int y, int z) {
+    // PEDIDO: "elimina lo de que los bloques de hojas de arboles desaparezcan".
+    // Las hojas que se quedan sin tronco cerca ya no se apuntan para pudrirse:
+    // se quedan donde estan hasta que alguien las rompa. (Talar un arbol sigue
+    // tumbandolo entero: eso lo hace desprenderEstructura, no esto.)
+    (void)world; (void)x; (void)y; (void)z;
+    return;
     constexpr int R = HOJA_ALCANCE + 1;
 
     for (int dx = -R; dx <= R; ++dx)
@@ -39018,6 +42412,75 @@ void actualizarVida(GameState* state, float deltaTime) {
     // jugador haya roto vuelve a salir: la planta sigue creciendo.
     {
         // ====================================================================
+        // ⭐ LA LLUVIA MOJA Y DEJA CHARCOS
+        // ====================================================================
+        // PEDIDO: "que cuando llueva deje charcos que se encharcan o que
+        // fluyen, y pon mas oscuro [...] todo lo que quede tiempo en la
+        // lluvia". Las reglas estan en Charcos.h y AguaFlujo.h; aqui se
+        // aplican al mundo, cada medio segundo:
+        //   - lo mojado sube mientras llueve y baja al escampar; cuando
+        //     cambia de paso, los chunks se redibujan mas oscuros o mas claros;
+        //   - lloviendo, nacen charcos sobre el suelo macizo a la intemperie;
+        //   - sin lluvia, los charcos de lluvia se van secando.
+        {
+            static double ultimaLluvia = -1e9;
+            static uint32_t dadoLluvia = 0x9E3779B9u;
+            const double ahoraL = state->tiempoJugadoSegundos;
+            double dtL = ahoraL - ultimaLluvia;
+            if (dtL >= Charcos::TANDA_S || dtL < 0.0) {
+                if (dtL < 0.0 || dtL > 5.0) dtL = Charcos::TANDA_S;
+                ultimaLluvia = ahoraL;
+                auto azarL = [&]() {
+                    dadoLluvia ^= dadoLluvia << 13; dadoLluvia ^= dadoLluvia >> 17; dadoLluvia ^= dadoLluvia << 5;
+                    return dadoLluvia;
+                };
+                // La nieve y el granizo no encharcan.
+                const float llueve = nieveAqui() > 0.05f ? 0.0f : aguaAqui();
+                g_mojadoLluvia = Charcos::mojadoTras(g_mojadoLluvia, llueve, (float)dtL);
+                const int pasoL = Charcos::pasoDe(g_mojadoLluvia);
+                if (pasoL != g_mojadoPaso) {
+                    g_mojadoPaso = pasoL;
+                    for (const auto& par : state->world.getChunks())
+                        if (par.second) par.second->needsRebuild = true;
+                }
+
+                World& mundoL = state->world;
+                const Vec3 pjL = state->player.position;
+                const int jx = (int)std::floor(pjL.x), jy = (int)std::floor(pjL.y), jz = (int)std::floor(pjL.z);
+                const unsigned ladoL = (unsigned)(2 * Charcos::RADIO + 1);
+                const bool secando = llueve < Charcos::ESCAMPA;
+                const int muestras = llueve >= Charcos::LLUEVE ? Charcos::MUESTRAS
+                                                               : (secando ? Charcos::MUESTRAS_SECAR : 0);
+                for (int m = 0; m < muestras; ++m) {
+                    const int x = jx + (int)(azarL() % ladoL) - Charcos::RADIO;
+                    const int z = jz + (int)(azarL() % ladoL) - Charcos::RADIO;
+                    if (!mundoL.chunkCargadoEn(x, z) || !mundoL.chunkCargadoEn(x + 1, z) ||
+                        !mundoL.chunkCargadoEn(x - 1, z) || !mundoL.chunkCargadoEn(x, z + 1) ||
+                        !mundoL.chunkCargadoEn(x, z - 1))
+                        continue;
+                    // Lo mas alto de la columna: ahi cae la lluvia.
+                    int y = (std::min)(CHUNK_HEIGHT - 2, jy + 48);
+                    const int yBajo = (std::max)(2, jy - 24);
+                    while (y > yBajo && mundoL.getBlock(x, y, z) == BLOCK_AIR) --y;
+                    if (y <= yBajo) continue;
+                    const BlockType arriba = mundoL.getBlock(x, y, z);
+                    if (secando) {
+                        // Escampo: el charco de lluvia se seca.
+                        if (Compuesto::Agua::esCharcoDeLluvia(arriba)) mundoL.setBlock(x, y, z, BLOCK_AIR);
+                        continue;
+                    }
+                    if (!esBloqueMacizoOpaco(arriba)) continue;        // ni agua, ni hojas, ni plantas
+                    int cerrados = 0;
+                    static const int LD[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+                    for (const auto& l : LD)
+                        if (esBloqueMacizoOpaco(mundoL.getBlock(x + l[0], y + 1, z + l[1]))) ++cerrados;
+                    if (!Charcos::naceCharco(x, z, cerrados, llueve, azarL())) continue;
+                    mundoL.setBlock(x, y + 1, z, Compuesto::Agua::charco(true));
+                    mundoL.scheduleWaterUpdate(x, y + 1, z);
+                }
+            }
+        }
+        // ====================================================================
         // ⭐ LAS PINAS CAEN DE LOS PINOS
         // ====================================================================
         // PEDIDO: "haz que esto este en el suelo o caiga de las hojas de los
@@ -39185,8 +42648,19 @@ void actualizarVida(GameState* state, float deltaTime) {
                         esNivelParcial(sueloSemilla) ? bloqueBaseDe(sueloSemilla) : sueloSemilla));
                 for (size_t j = 0; j < k && j < orden.size(); ++j) {
                     const CeldaNopal& c = orden[j];
-                    if (state->world.getBlock(c.x, c.y, c.z) == BLOCK_AIR)
-                        state->world.setBlock(c.x, c.y, c.z, bloqueDeNopalQueCrece(c.b));
+                    if (state->world.getBlock(c.x, c.y, c.z) != BLOCK_AIR) continue;    // tapada: no brota
+                    // ⭐ La tuna, solo si su penca llego a brotar. El plano se
+                    // hace sin mirar lo que el jugador haya puesto despues: si
+                    // un bloque ocupa el sitio de la penca, esa penca no sale
+                    // (la linea de arriba) y su tuna quedaba sola en el aire.
+                    if (esTuna(c.b)) {
+                        bool conPenca = false;
+                        static const int L6[6][3] = { {1,0,0}, {-1,0,0}, {0,1,0}, {0,-1,0}, {0,0,1}, {0,0,-1} };
+                        for (const auto& d : L6)
+                            if (isNopal(state->world.getBlock(c.x + d[0], c.y + d[1], c.z + d[2]))) { conPenca = true; break; }
+                        if (!conPenca) continue;
+                    }
+                    state->world.setBlock(c.x, c.y, c.z, bloqueDeNopalQueCrece(c.b));
                 }
                 if (f >= 1.0) {
                     g_nopalesCreciendo[i] = g_nopalesCreciendo.back();
@@ -39593,7 +43067,7 @@ void actualizarVidaCuerpo(GameState* state, float dt) {
                     const int wy = py + y;
                     if (wy < 0 || wy >= CHUNK_HEIGHT) continue;
                     const BlockType b = state->world.getBlock(px + x, wy, pz + z);
-                    if (b == BLOCK_LAVA || b == BLOCK_HORNO_ENCENDIDO) {
+                    if (b == BLOCK_LAVA || esHornoEncendido(b)) {
                         const float d2 = (float)(x * x + y * y + z * z);
                         fuego = std::fmax(fuego, 1.0f / (1.0f + 0.25f * d2));
                     }
@@ -39693,7 +43167,7 @@ void actualizarVidaCuerpo(GameState* state, float dt) {
                 if (a.vidaMedios <= 0 || a.conducta != Fauna::ConductaPecari::DEFENSA) continue;
                 const float dx = a.x - j.position.x, dz = a.z - j.position.z, dy = a.y - j.position.y;
                 if (dx * dx + dz * dz > 1.9f * 1.9f || std::fabs(dy) > 2.0f) continue;
-                g_barras.danar(6.0f + 6.0f * a.escala, Causa::ANIMAL);
+                g_barras.danar((6.0f + 6.0f * a.escala) * opF(Opciones::DANO_ANIMALES), Causa::ANIMAL);
                 entreGolpes = 1.2f;
                 break;
             }
@@ -39746,7 +43220,11 @@ void actualizarVidaCuerpo(GameState* state, float dt) {
 // energia avisa AGOTADO cuando no deja correr.
 static void renderBarrasJugador(int width, int height, float dt) {
     (void)height;
-    const float x = 16.0f, ancho = (std::min)(260.0f, width * 0.30f), alto = 20.0f, paso = 27.0f;
+    // Las medidas salen de OPCIONES > BARRAS (de fabrica: 260 x 20, 7 de aire).
+    const float x = 16.0f, ancho = (std::min)((float)opN(Opciones::BARRAS_ANCHO), width * 0.30f);
+    const float alto = (float)opN(Opciones::BARRAS_ALTO);
+    const float paso = alto + (float)opN(Opciones::BARRAS_SEPARACION);
+    const float umbral = (float)opN(Opciones::BARRAS_UMBRAL);
     struct Fila { const char* nombre; float valor; float r, g, b; };
     const Fila filas[3] = {
         { "VIDA", g_barras.vida, 0.84f, 0.17f, 0.17f },
@@ -39762,15 +43240,15 @@ static void renderBarrasJugador(int width, int height, float dt) {
         glEnd();
     };
     // El panel de fondo.
-    glColor4f(0.03f, 0.03f, 0.05f, 0.50f);
+    glColor4f(0.03f, 0.03f, 0.05f, opF(Opciones::BARRAS_PANEL));
     caja(x - 6.0f, 10.0f, x + ancho + 6.0f, 16.0f + 3 * paso + 1.0f);
     for (int i = 0; i < 3; ++i) {
         const Fila& f = filas[i];
         const float y = 16.0f + i * paso, v = (std::max)(0.0f, (std::min)(100.0f, f.valor));
-        if (estela[i] < v) estela[i] = v;
+        if (estela[i] < v || !opSi(Opciones::BARRAS_ESTELA)) estela[i] = v;
         else estela[i] = (std::max)(v, estela[i] - 35.0f * dt);
         const float lleno = ancho * v / 100.0f, hasta = ancho * estela[i] / 100.0f;
-        const bool bajo = v < 25.0f && i != 1;
+        const bool bajo = v < umbral && i != 1 && opSi(Opciones::BARRAS_PARPADEO);
         const float late = bajo ? 0.65f + 0.35f * std::sin(tiempo * 9.0f) : 1.0f;
         glColor4f(0.0f, 0.0f, 0.0f, 0.85f);                    // el borde
         caja(x - 2.0f, y - 2.0f, x + ancho + 2.0f, y + alto + 2.0f);
@@ -39786,19 +43264,23 @@ static void renderBarrasJugador(int width, int height, float dt) {
         glEnd();
         glColor4f(1.0f, 1.0f, 1.0f, 0.22f);                    // el brillo de arriba
         caja(x, y, x + lleno, y + 3.0f);
-        glColor4f(0.0f, 0.0f, 0.0f, 0.30f);                    // las marcas de 25 en 25
-        for (int k = 1; k < 4; ++k) caja(x + ancho * k / 4.0f - 0.5f, y, x + ancho * k / 4.0f + 0.5f, y + alto);
-        // El nombre a la izquierda y los puntos a la derecha.
+        if (opSi(Opciones::BARRAS_MARCAS)) {
+            glColor4f(0.0f, 0.0f, 0.0f, 0.30f);                // las marcas de 25 en 25
+            for (int k = 1; k < 4; ++k) caja(x + ancho * k / 4.0f - 0.5f, y, x + ancho * k / 4.0f + 0.5f, y + alto);
+        }
+        // El nombre a la izquierda y los puntos a la derecha. La letra crece
+        // con la barra (11 en la de 20 de alto).
         char num[16];
         std::snprintf(num, sizeof(num), "%d", (int)std::ceil(v - 0.001f));
-        const float letra = 11.0f, ty = y + (alto - letra) / 2.0f;
+        const float letra = (std::max)(7.0f, alto * 0.55f), ty = y + (alto - letra) / 2.0f;
         const float xn = x + ancho - 6.0f - (float)std::strlen(num) * letra * 0.7f;
+        const bool conNombre = opSi(Opciones::BARRAS_NOMBRES), conNumero = opSi(Opciones::BARRAS_NUMEROS);
         glColor4f(0.0f, 0.0f, 0.0f, 0.85f);
-        renderText(f.nombre, x + 7.0f, ty + 1.0f, letra);
-        renderText(num, xn + 1.0f, ty + 1.0f, letra);
+        if (conNombre) renderText(f.nombre, x + 7.0f, ty + 1.0f, letra);
+        if (conNumero) renderText(num, xn + 1.0f, ty + 1.0f, letra);
         glColor4f(1.0f, 1.0f, 1.0f, 0.97f);
-        renderText(f.nombre, x + 6.0f, ty, letra);
-        renderText(num, xn, ty, letra);
+        if (conNombre) renderText(f.nombre, x + 6.0f, ty, letra);
+        if (conNumero) renderText(num, xn, ty, letra);
     }
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 }
@@ -39812,7 +43294,7 @@ void renderVeloDeDano(int width, int height) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     const float poca = g_barras.vida < 25.0f ? (25.0f - g_barras.vida) / 25.0f * 0.30f : 0.0f;
-    const float a = (std::max)(0.55f * g_barras.golpe, poca);
+    const float a = (std::min)(1.0f, (std::max)(0.55f * g_barras.golpe, poca) * opF(Opciones::HUD_DANO));
     if (a > 0.004f) {
         const float m = (std::min)(W, H) * 0.28f;
         auto borde = [&](float x0, float y0, float x1, float y1, float x2, float y2, float x3, float y3) {
@@ -39829,7 +43311,7 @@ void renderVeloDeDano(int width, int height) {
     }
     if (g_desmayo > 0.0f) {
         const float k = (std::min)(1.0f, g_desmayo / 1.5f);
-        glColor4f(0.0f, 0.0f, 0.0f, 0.75f * k);
+        glColor4f(0.0f, 0.0f, 0.0f, 0.75f * k * opF(Opciones::HUD_DESMAYO));
         glBegin(GL_QUADS);
         glVertex2f(0, 0); glVertex2f(W, 0); glVertex2f(W, H); glVertex2f(0, H);
         glEnd();
@@ -39850,6 +43332,165 @@ void renderVeloDeDano(int width, int height) {
 //
 // La temperatura: una linea gruesa con tres bolas (frio, templado, calor) y
 // un marcador que se mueve por ella con el color del nivel; encima, el nombre.
+
+// ============================================================================
+// LA BRUJULA
+// ============================================================================
+// PEDIDO: "anade una linea que este hasta arriba, entre las estadisticas de
+// salud, resistencia etc y [la] temperatura; sera blanca y mostrara los puntos
+// cardinales completos, de forma uniforme y profesional".
+//
+// Una cinta: la linea blanca con una marca cada 15 grados (mas larga cada 45)
+// y los ocho rumbos (N, NE, E, SE, S, SO, O, NO) que se deslizan al girar. En el
+// centro, fija, la senal de hacia donde se mira, y debajo el rumbo en grados.
+// Los extremos se desvanecen. +X es el este y +Z el sur, como en todo el juego.
+// ⭐ REDISENADA. PEDIDO: "mejora el diseno de los puntos cardinales para que
+// sea mas comodo a la vista y uniforme". Lo que cansaba: letras de dos tamanos
+// que no quedaban centradas sobre su marca, marcas de dos gruesos, un fondo en
+// degradado que cambiaba con el cielo y demasiados rumbos a la vez.
+// Ahora es una placa como las de las barras y el termometro (fondo oscuro
+// parejo y borde fino), y dentro TODO mide lo mismo: los ocho rumbos con la
+// misma letra, centrados al pixel sobre su marca y a la misma altura; las
+// marcas del mismo grueso (solo cambia el largo: 15, 45 y 90 grados); se ven
+// 75 grados a cada lado en vez de 100, asi que hay aire entre rumbo y rumbo.
+// Los cardinales van en blanco pleno, los intermedios mas apagados y el norte
+// en rojo suave. En el centro, una muesca fija arriba y abajo, y los grados.
+// ============================================================================
+// ⭐ EL INSPECTOR HIDROGRAFICO (F8) — PHWE
+// ============================================================================
+// PEDIDO: "permite inspeccionar cualquier posicion del mundo y determinar si
+// contiene agua, a que cuerpo pertenece y cual es su profundidad real".
+// La respuesta sale de PHWE::consultar (terrain/Hidrografia.h): del generador,
+// no de los bloques, asi que es lo que el mundo DEBERIA tener ahi; al lado va
+// lo que hay de verdad en los bloques, para ver si coinciden.
+bool g_hidroDebug = false;
+static void renderHidroDebug(int width) {
+    if (!g_hidroDebug || !g_gameState || !g_gameState->world.getWorldGen()) return;
+    World& w = g_gameState->world;
+    const Vec3 p = g_gameState->player.position;
+    const int bx = (int)std::floor(p.x), bz = (int)std::floor(p.z);
+    const PHWE::Consulta q = PHWE::consultar(w.getWorldGen()->Terrain(), (float)bx + 0.5f, (float)bz + 0.5f);
+    // Lo que hay en los bloques de esta columna: la celda de agua mas alta y la mas baja.
+    int arriba = -1, abajo = -1, huecos = 0;
+    if (w.chunkCargadoEn(bx, bz)) {
+        for (int y = CHUNK_HEIGHT - 1; y >= 1; --y) {
+            const BlockType b = w.getBlock(bx, y, bz);
+            if (esAguaCualquiera(b)) { if (arriba < 0) arriba = y; abajo = y; }
+            else if (arriba >= 0 && b == BLOCK_AIR && y > abajo - 1 && y < arriba) ++huecos;
+        }
+        // Aire ENTRE el agua de arriba y la de abajo: lo que no debe existir.
+        huecos = 0;
+        for (int y = abajo + 1; y < arriba; ++y) if (w.getBlock(bx, y, bz) == BLOCK_AIR) ++huecos;
+    }
+    char L[9][96];
+    int n = 0;
+    std::snprintf(L[n++], 96, "PHWE  X %d  Z %d", bx, bz);
+    std::snprintf(L[n++], 96, "CUERPO  %s", PHWE::nombreDe(q.tipo));
+    if (q.hayAgua()) {
+        std::snprintf(L[n++], 96, "ID  %llX", (unsigned long long)q.id);
+        std::snprintf(L[n++], 96, "SUPERFICIE %.1f  FONDO %.1f", q.superficie, q.fondo);
+        std::snprintf(L[n++], 96, "HONDO AQUI %.1f M", q.profundidad);
+        const float hp = PHWE::profundidadEn(q, p.y);
+        const float dens = PHWE::densidadDe(PHWE::salinidadDe(q.tipo));
+        std::snprintf(L[n++], 96, "TU: %.1f M  %s", hp, hp > 0.0f ? PHWE::nombreDe(PHWE::zonaDe(hp)) : "FUERA DEL AGUA");
+        std::snprintf(L[n++], 96, "PRESION %.0f KPA  LUZ %d%%", PHWE::presionEn(hp, dens) / 1000.0f, (int)(PHWE::luzEn(hp) * 100.0f));
+    }
+    if (arriba >= 0) std::snprintf(L[n++], 96, "BLOQUES: AGUA Y %d A %d  AIRE DENTRO %d", abajo, arriba, huecos);
+    else std::snprintf(L[n++], 96, "BLOQUES: SIN AGUA");
+    std::snprintf(L[n++], 96, "VHFE ACTIVAS %d", w.motorHidraulico().celdasActivas());
+    const float x0 = (float)width - 330.0f, y0 = 120.0f, alto = 12.0f + 15.0f * (float)n;
+    glDisable(GL_TEXTURE_2D);
+    glColor4f(0.04f, 0.05f, 0.08f, 0.72f);
+    glBegin(GL_QUADS);
+    glVertex2f(x0, y0); glVertex2f(x0 + 318.0f, y0); glVertex2f(x0 + 318.0f, y0 + alto); glVertex2f(x0, y0 + alto);
+    glEnd();
+    for (int k = 0; k < n; ++k) {
+        if (k == 0) glColor4f(0.45f, 0.80f, 1.0f, 1.0f); else glColor4f(1.0f, 1.0f, 1.0f, 0.95f);
+        renderText(L[k], x0 + 8.0f, y0 + 7.0f + 15.0f * (float)k, 10.0f);
+    }
+    glDisable(GL_TEXTURE_2D);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+static void renderBrujula(int width, const Vec3& adelante) {
+    // Las medidas y lo que se ve salen de OPCIONES > BRUJULA.
+    const float izq = 16.0f + (std::min)((float)opN(Opciones::BARRAS_ANCHO), width * 0.30f) + 30.0f;   // tras las barras
+    const float der = (float)width - 30.0f - (float)opN(Opciones::TERMO_ANCHO) - (float)opN(Opciones::TERMO_MARGEN); // antes del termometro
+    if (der - izq < 160.0f) return;
+    const float cx = std::floor(0.5f * (izq + der));
+    const float medio = std::floor((std::min)(0.5f * (der - izq), (float)opN(Opciones::BRUJULA_ANCHO)));
+    const float Y0 = 12.0f, ALTO = (float)opN(Opciones::BRUJULA_ALTO);       // la placa
+    const float VISTA = (float)opN(Opciones::BRUJULA_GRADOS);                 // grados a cada lado
+    const float LETRA = (float)opN(Opciones::BRUJULA_LETRA);
+    const float placa = opF(Opciones::BRUJULA_PLACA), borde = opF(Opciones::BRUJULA_BORDE);
+    float rumbo = std::atan2(adelante.x, -adelante.z) * 57.29578f;              // 0 = norte, 90 = este
+    if (rumbo < 0.0f) rumbo += 360.0f;
+    glDisable(GL_TEXTURE_2D);
+    auto caja = [](float x0, float y0, float x1, float y1) {
+        glBegin(GL_QUADS);
+        glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
+        glEnd();
+    };
+    // Lo que mide un texto con la fuente del juego (cada letra avanza 0,7; la ultima ocupa 0,6).
+    auto anchoDe = [](const char* s, float tam) {
+        const int n = (int)std::strlen(s);
+        return n <= 0 ? 0.0f : ((float)(n - 1) * 0.7f + 0.6f) * tam;
+    };
+    const float x0 = cx - medio, x1 = cx + medio, y1 = Y0 + ALTO;
+    // La placa: fondo parejo y borde fino.
+    glColor4f(0.04f, 0.05f, 0.08f, placa);
+    caja(x0, Y0, x1, y1);
+    glColor4f(1.0f, 1.0f, 1.0f, borde);
+    caja(x0, Y0, x1, Y0 + 1.0f); caja(x0, y1 - 1.0f, x1, y1);
+    caja(x0, Y0, x0 + 1.0f, y1); caja(x1 - 1.0f, Y0, x1, y1);
+
+    static const char* RUMBOS[8] = { "N", "NE", "E", "SE", "S", "SO", "O", "NO" };
+    const float yMarca = y1 - 3.0f;                 // de donde suben las marcas
+    const float yLetra = Y0 + 5.0f;
+    for (int g = 0; g < 360; g += 15) {
+        float d = (float)g - rumbo;
+        while (d > 180.0f) d -= 360.0f;
+        while (d < -180.0f) d += 360.0f;
+        if (d < -VISTA || d > VISTA) continue;
+        const float x = std::floor(cx + d / VISTA * (medio - 14.0f) + 0.5f);
+        // Llenas casi todo el ancho; solo se apagan al llegar al borde.
+        float a = (1.0f - std::fabs(d) / VISTA) / 0.18f;
+        if (a > 1.0f) a = 1.0f;
+        const bool rumboMayor = (g % 45) == 0, cardinal = (g % 90) == 0;
+        if (!rumboMayor && !opSi(Opciones::BRUJULA_MARCAS)) continue;
+        const float largo = cardinal ? 7.0f : (rumboMayor ? 5.0f : 3.0f);
+        glColor4f(1.0f, 1.0f, 1.0f, (rumboMayor ? 0.85f : 0.45f) * a);
+        caja(x - 1.0f, yMarca - largo, x + 1.0f, yMarca);
+        if (!rumboMayor) continue;
+        if (!cardinal && !opSi(Opciones::BRUJULA_INTERMEDIOS)) continue;
+        const char* nombre = RUMBOS[g / 45];
+        const float tx = std::floor(x - 0.5f * anchoDe(nombre, LETRA) + 0.5f);
+        if (g == 0 && opSi(Opciones::BRUJULA_NORTE_ROJO))
+            glColor4f(1.0f, 0.45f, 0.40f, a);                          // el norte: es el que se busca
+        else glColor4f(1.0f, 1.0f, 1.0f, (cardinal ? 0.96f : 0.62f) * a);
+        renderText(nombre, tx, yLetra, LETRA);
+        glDisable(GL_TEXTURE_2D);
+    }
+    // La muesca fija del centro, arriba y abajo de la placa.
+    glColor4f(1.0f, 0.86f, 0.35f, 1.0f);
+    glBegin(GL_TRIANGLES);
+    glVertex2f(cx - 5.0f, Y0 - 1.0f); glVertex2f(cx + 5.0f, Y0 - 1.0f); glVertex2f(cx, Y0 + 5.0f);
+    glVertex2f(cx - 5.0f, y1 + 1.0f); glVertex2f(cx + 5.0f, y1 + 1.0f); glVertex2f(cx, y1 - 5.0f);
+    glEnd();
+    // Y el rumbo en grados, en su propia plaquita.
+    if (opSi(Opciones::BRUJULA_NUMERO)) {
+        char grados[8];
+        std::snprintf(grados, sizeof(grados), "%03d", ((int)(rumbo + 0.5f)) % 360);
+        const float lg = 10.0f, ag = anchoDe(grados, lg);
+        glColor4f(0.04f, 0.05f, 0.08f, placa);
+        caja(cx - 0.5f * ag - 6.0f, y1 + 3.0f, cx + 0.5f * ag + 6.0f, y1 + 3.0f + lg + 6.0f);
+        glColor4f(1.0f, 1.0f, 1.0f, 0.92f);
+        renderText(grados, std::floor(cx - 0.5f * ag + 0.5f), y1 + 6.0f, lg);
+    }
+    glDisable(GL_TEXTURE_2D);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
 void renderVidaCuerpo(GameState* state, int width, int height, float dt) {
     if (!state || state->screenState != SCREEN_IN_GAME) return;
     glDisable(GL_DEPTH_TEST);
@@ -39860,7 +43501,9 @@ void renderVidaCuerpo(GameState* state, int width, int height, float dt) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    renderBarrasJugador(width, height, dt);
+    if (opSi(Opciones::HUD_BARRAS)) renderBarrasJugador(width, height, dt);
+    if (g_gameState && opSi(Opciones::HUD_BRUJULA)) renderBrujula(width, g_gameState->player.getForward());
+    renderHidroDebug(width);
 
     // --- LA TEMPERATURA ---
     // PEDIDO: "haz un poco mas pequeno y mejorado el diseno del medidor de
@@ -39870,10 +43513,11 @@ void renderVidaCuerpo(GameState* state, int width, int height, float dt) {
     // degradado y brillo, una marca fina por nivel (mas larga en TEMPLADO),
     // un copo y una llama pequenos en los extremos en vez de bolas, y una
     // aguja blanca con su flecha del color del nivel.
-    {
-        const float ancho = 170.0f, alto = 9.0f;
-        const float xb = width - 30.0f, xa = xb - ancho;
-        const float y = 74.0f;                       // el centro del canal; debajo del aviso de GUARDANDO
+    if (opSi(Opciones::HUD_TERMOMETRO)) {
+        // Las medidas y lo que se ve salen de OPCIONES > TERMOMETRO.
+        const float ancho = (float)opN(Opciones::TERMO_ANCHO), alto = (float)opN(Opciones::TERMO_ALTO);
+        const float xb = width - (float)opN(Opciones::TERMO_MARGEN), xa = xb - ancho;
+        const float y = (float)opN(Opciones::TERMO_ALTURA);   // el centro del canal; debajo del aviso de GUARDANDO
         auto caja = [](float x0, float y0, float x1, float y1) {
             glBegin(GL_QUADS);
             glVertex2f(x0, y0); glVertex2f(x1, y0); glVertex2f(x1, y1); glVertex2f(x0, y1);
@@ -39888,10 +43532,12 @@ void renderVidaCuerpo(GameState* state, int width, int height, float dt) {
         const float px0 = xa - 14.0f, px1 = xb + 14.0f, py0 = y - 22.0f, py1 = y + 28.0f;
         glColor4f(0.0f, 0.0f, 0.0f, 0.55f);
         caja(px0 - 1.0f, py0 - 1.0f, px1 + 1.0f, py1 + 1.0f);
-        glColor4f(0.05f, 0.05f, 0.08f, 0.62f);
+        glColor4f(0.05f, 0.05f, 0.08f, opF(Opciones::TERMO_PANEL));
         caja(px0, py0, px1, py1);
-        glColor4f(cm.r, cm.g, cm.b, 0.85f);
-        caja(px0, py0, px1, py0 + 2.0f);
+        if (opSi(Opciones::TERMO_FILO)) {
+            glColor4f(cm.r, cm.g, cm.b, 0.85f);
+            caja(px0, py0, px1, py0 + 2.0f);
+        }
 
         // El canal: borde negro y el degradado del azul al blanco y al rojo.
         const float y0 = y - alto / 2.0f, y1 = y + alto / 2.0f;
@@ -39910,14 +43556,14 @@ void renderVidaCuerpo(GameState* state, int width, int height, float dt) {
         glColor4f(1.0f, 1.0f, 1.0f, 0.25f);          // el brillo de arriba
         caja(xa, y0, xb, y0 + 2.0f);
         // Una marca por nivel; la del centro (TEMPLADO), mas larga.
-        for (int k = 1; k < 10; ++k) {
+        for (int k = 1; k < 10 && opSi(Opciones::TERMO_MARCAS); ++k) {
             const float xk = xa + ancho * k / 10.0f;
             glColor4f(0.0f, 0.0f, 0.0f, k == 5 ? 0.75f : 0.32f);
             caja(xk - 0.5f, k == 5 ? y0 - 2.0f : y0, xk + 0.5f, k == 5 ? y1 + 2.0f : y1);
         }
 
         // Los extremos: un copo a la izquierda y una llama a la derecha.
-        {
+        if (opSi(Opciones::TERMO_ICONOS)) {
             const float cx = xa - 1.0f, cy = y + 17.0f, r = 5.0f;
             glLineWidth(1.5f);
             glColor4f(fr.r * 0.6f + 0.4f, fr.g * 0.6f + 0.4f, fr.b * 0.4f + 0.6f, 1.0f);
@@ -39941,25 +43587,29 @@ void renderVidaCuerpo(GameState* state, int width, int height, float dt) {
         // La aguja: donde esta el cuerpo. Blanca con borde negro, y encima la
         // flecha del color del nivel.
         const float xm = xa + ancho * (std::max)(0.0f, (std::min)(1.0f, 0.5f + t / 10.0f));
-        glColor4f(0.0f, 0.0f, 0.0f, 0.95f);
-        caja(xm - 3.0f, y0 - 4.0f, xm + 3.0f, y1 + 4.0f);
-        glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-        caja(xm - 1.5f, y0 - 3.0f, xm + 1.5f, y1 + 3.0f);
-        glColor4f(0.0f, 0.0f, 0.0f, 0.95f);
-        glBegin(GL_TRIANGLES);
-        glVertex2f(xm, y0 - 3.0f); glVertex2f(xm - 7.0f, y0 - 13.0f); glVertex2f(xm + 7.0f, y0 - 13.0f);
-        glColor4f(cm.r, cm.g, cm.b, 1.0f);
-        glVertex2f(xm, y0 - 5.5f); glVertex2f(xm - 4.5f, y0 - 11.5f); glVertex2f(xm + 4.5f, y0 - 11.5f);
-        glEnd();
+        if (opSi(Opciones::TERMO_AGUJA)) {
+            glColor4f(0.0f, 0.0f, 0.0f, 0.95f);
+            caja(xm - 3.0f, y0 - 4.0f, xm + 3.0f, y1 + 4.0f);
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            caja(xm - 1.5f, y0 - 3.0f, xm + 1.5f, y1 + 3.0f);
+            glColor4f(0.0f, 0.0f, 0.0f, 0.95f);
+            glBegin(GL_TRIANGLES);
+            glVertex2f(xm, y0 - 3.0f); glVertex2f(xm - 7.0f, y0 - 13.0f); glVertex2f(xm + 7.0f, y0 - 13.0f);
+            glColor4f(cm.r, cm.g, cm.b, 1.0f);
+            glVertex2f(xm, y0 - 5.5f); glVertex2f(xm - 4.5f, y0 - 11.5f); glVertex2f(xm + 4.5f, y0 - 11.5f);
+            glEnd();
+        }
 
         // El nombre del nivel, centrado bajo el canal, con su sombra.
-        const char* nombre = TemperaturaJugador::nombreNivel(g_temperatura.nivel());
-        const float letra = 11.0f;
-        const float tx = xa + ancho / 2.0f - (float)std::strlen(nombre) * letra * 0.35f, ty = y + 11.0f;
-        glColor4f(0.0f, 0.0f, 0.0f, 0.85f);
-        renderText(nombre, tx + 1.0f, ty + 1.0f, letra);
-        glColor4f(cm.r * 0.5f + 0.5f, cm.g * 0.5f + 0.5f, cm.b * 0.5f + 0.5f, 1.0f);
-        renderText(nombre, tx, ty, letra);
+        if (opSi(Opciones::TERMO_NOMBRE)) {
+            const char* nombre = TemperaturaJugador::nombreNivel(g_temperatura.nivel());
+            const float letra = 11.0f;
+            const float tx = xa + ancho / 2.0f - (float)std::strlen(nombre) * letra * 0.35f, ty = y + 11.0f;
+            glColor4f(0.0f, 0.0f, 0.0f, 0.85f);
+            renderText(nombre, tx + 1.0f, ty + 1.0f, letra);
+            glColor4f(cm.r * 0.5f + 0.5f, cm.g * 0.5f + 0.5f, cm.b * 0.5f + 0.5f, 1.0f);
+            renderText(nombre, tx, ty, letra);
+        }
     }
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 }
@@ -40038,6 +43688,9 @@ void renderHotbar(Inventory* inventory, int width, int height) {
     mezclar((uint64_t)(uint32_t)inventory->selectedSlot);
     mezclar((uint64_t)(uint32_t)width);
     mezclar((uint64_t)(uint32_t)height);
+    // Las opciones de OPCIONES > HOTBAR: si cambian, se vuelve a grabar.
+    for (int id = Opciones::HOTBAR_CASILLA; id <= Opciones::HOTBAR_DESGASTE; ++id)
+        mezclar((uint64_t)(uint32_t)g_opciones[id]);
 
     framesIgual = (f == firmaVista) ? framesIgual + 1 : 0;
     firmaVista = f;
@@ -40112,11 +43765,14 @@ void renderHotbarDirecto(Inventory* inventory, int width, int height) {
     glLoadIdentity();
     glMatrixMode(GL_MODELVIEW);
 
-    float slotSize = 50.0f;
-    float spacing = 4.0f;
+    // Las medidas y lo que se ve salen de OPCIONES > HOTBAR.
+    float slotSize = (float)opN(Opciones::HOTBAR_CASILLA);
+    float spacing = (float)opN(Opciones::HOTBAR_SEPARACION);
     float totalWidth = 9 * slotSize + 8 * spacing;
     float startX = (width - totalWidth) / 2.0f;
-    float startY = height - 80.0f;
+    float startY = height - (float)opN(Opciones::HOTBAR_ALTURA);
+    const float fondo = opF(Opciones::HOTBAR_FONDO), fondoElegida = opF(Opciones::HOTBAR_SELECCION);
+    const bool bordes = opSi(Opciones::HOTBAR_BORDES);
 
     // Renderizar los 9 slots del hotbar
     for (int i = 0; i < 9; i++) {
@@ -40133,9 +43789,9 @@ void renderHotbarDirecto(Inventory* inventory, int width, int height) {
         // Fondo del slot (gris oscuro semi-transparente)
         if (i == inventory->selectedSlot) {
             // Slot seleccionado (más claro y con borde blanco)
-            glColor4f(0.5f, 0.5f, 0.5f, 0.8f);
+            glColor4f(0.5f, 0.5f, 0.5f, fondoElegida);
         } else {
-            glColor4f(0.2f, 0.2f, 0.2f, 0.7f);
+            glColor4f(0.2f, 0.2f, 0.2f, fondo);
         }
 
         glBegin(GL_QUADS);
@@ -40154,17 +43810,21 @@ void renderHotbarDirecto(Inventory* inventory, int width, int height) {
             glLineWidth(2);
         }
 
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(x, y);
-        glVertex2f(x + slotSize, y);
-        glVertex2f(x + slotSize, y + slotSize);
-        glVertex2f(x, y + slotSize);
-        glEnd();
+        // Sin BORDES, la elegida se sigue marcando con su borde blanco.
+        if (bordes || i == inventory->selectedSlot) {
+            glBegin(GL_LINE_LOOP);
+            glVertex2f(x, y);
+            glVertex2f(x + slotSize, y);
+            glVertex2f(x + slotSize, y + slotSize);
+            glVertex2f(x, y + slotSize);
+            glEnd();
+        }
+        glLineWidth(1.0f);
 
         // Renderizar el bloque (si hay)
         InventorySlot& slot = inventory->slots[i];
         if (!slot.isEmpty()) {
-            float blockSize = 40.0f;
+            float blockSize = slotSize * opF(Opciones::HOTBAR_ICONO);   // 40 en la casilla de 50
             float blockX = x + (slotSize - blockSize) / 2.0f;
             float blockY = y + (slotSize - blockSize) / 2.0f - 5.0f;
 
@@ -40194,7 +43854,7 @@ void renderHotbarDirecto(Inventory* inventory, int width, int height) {
             // El ancho es la vida que queda; el resto se ve como el canal
             // oscuro del fondo, así que se lee de un vistazo.
             const float vidaFrac = inventory->vidaFraccionSlot(i);
-            if (vidaFrac >= 0.0f) {
+            if (vidaFrac >= 0.0f && opSi(Opciones::HOTBAR_DESGASTE)) {
                 const float margen  = 6.0f;
                 const float anchoTot = slotSize - margen * 2.0f;
                 const float altura   = 4.0f;
@@ -40231,7 +43891,9 @@ void renderHotbarDirecto(Inventory* inventory, int width, int height) {
             // Contador de items (si hay más de 1)
             // El contador se dibuja DESPUÉS del icono, así que queda siempre
             // por encima de la textura (requisito 13).
-            if (isInfiniteStack(slot.count)) {
+            if (!opSi(Opciones::HOTBAR_CANTIDAD)) {
+                // HOTBAR > CANTIDAD en NO: sin contador.
+            } else if (isInfiniteStack(slot.count)) {
                 // ⭐ Stack inagotable (creativo): símbolo ∞ en vez de número.
                 glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
                 drawInfinitySymbol(x + slotSize - 14.0f,
@@ -40267,10 +43929,12 @@ void renderHotbarDirecto(Inventory* inventory, int width, int height) {
         }
 
         // Número del slot (1-9)
-        glColor4f(0.8f, 0.8f, 0.8f, 0.9f);
-        char numStr[2];
-        snprintf(numStr, sizeof(numStr), "%d", i + 1);
-        renderText(numStr, x + 3, y + 3, 10);
+        if (opSi(Opciones::HOTBAR_NUMEROS)) {
+            glColor4f(0.8f, 0.8f, 0.8f, 0.9f);
+            char numStr[2];
+            snprintf(numStr, sizeof(numStr), "%d", i + 1);
+            renderText(numStr, x + 3, y + 3, 10);
+        }
     }
 
     // ---- DEBUG_HOTBAR: estadísticas globales ----
@@ -40570,7 +44234,7 @@ void renderPlayerHand(BlockType heldBlock, float swingProgress, float deltaTime)
 // Es generico: no pregunta que bloque es, dibuja la forma que le den. Un
 // bloque nuevo se marca solo con declarar su caja en el proveedor.
 void renderBlockOutline(Vec3i blockPos, Vec3 cameraPos, Vec3i normal) {
-    if (!g_gameState) return;
+    if (!g_gameState || !opSi(Opciones::CONTORNO)) return;
     (void)normal;   // ya no hace falta: se marcan TODAS las caras visibles
 
     const BlockType bsel = g_gameState->world.getBlock(
@@ -40600,9 +44264,23 @@ void renderBlockOutline(Vec3i blockPos, Vec3 cameraPos, Vec3i normal) {
     // con la cara del bloque, sin que parezca flotando.
     constexpr float SELECTION_OFFSET = 0.003f;
 
-    glDisable(GL_DEPTH_TEST);
+    // ⭐ DISCRETO: ENTERO, GRIS OSCURO, FINO Y DIFUMINADO
+    //
+    // PEDIDO: "haz que el selector de bloques con la mirada cubra todo el
+    // bloque o nivel o bloque modificado, pero sea de color gris oscuro muy
+    // delgado y no tan visible y muy difuminado".
+    //
+    // Se trazan las doce aristas de cada pieza (la caja ENTERA, no solo las
+    // caras de delante), con la profundidad encendida para que lo que queda
+    // detras del propio bloque no se vea a traves de el. El difuminado son
+    // tres pasadas suavizadas del mismo gris: dos anchas casi transparentes,
+    // que hacen de halo, y una fina en el centro.
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    glEnable(GL_LINE_SMOOTH);
+    glHint(GL_LINE_SMOOTH_HINT, GL_NICEST);
 
     const float bx = (float)blockPos.x;
     const float by = (float)blockPos.y;
@@ -40657,7 +44335,9 @@ void renderBlockOutline(Vec3i blockPos, Vec3 cameraPos, Vec3i normal) {
                 const float dx = cameraPos.x - fx;
                 const float dy = cameraPos.y - fy;
                 const float dz = cameraPos.z - fz;
-                if (nx * dx + ny * dy + nz * dz <= 0.0f) continue;  // de espaldas
+                // Las de espaldas tambien se trazan (la caja entera): las
+                // tapa la profundidad si el bloque es macizo.
+                (void)(nx * dx + ny * dy + nz * dz);
 
                 glBegin(GL_LINE_LOOP);
                 if (f == 0) {              // arriba
@@ -40684,18 +44364,20 @@ void renderBlockOutline(Vec3i blockPos, Vec3 cameraPos, Vec3i normal) {
         }
     };
 
-    // Pasada 1: la sombra, que da el borde.
-    glColor4f(0.04f, 0.04f, 0.07f, 0.9f);
-    glLineWidth(4.0f);
-    trazarCara();
-
-    // Pasada 2: la linea clara. Un blanco algo calido, que destaca sobre el
-    // verde y el gris del terreno sin parecer un foco.
-    glColor4f(0.98f, 0.98f, 0.92f, 0.95f);
-    glLineWidth(1.6f);
-    trazarCara();
+    // El halo (dos pasadas anchas y tenues) y la linea fina.
+    // MINADO > OPACIDAD y GROSOR DEL CONTORNO (NORMAL = las medidas de siempre).
+    static const float PASADAS[3][2] = { { 5.0f, 0.045f }, { 2.8f, 0.09f }, { 1.0f, 0.30f } };
+    const float opacidad = opF(Opciones::CONTORNO_OPACIDAD);
+    const float grueso = Opciones::grosorLinea(g_opciones[Opciones::CONTORNO_GROSOR]) / 1.5f;
+    for (const auto& pasada : PASADAS) {
+        glColor4f(0.13f, 0.13f, 0.14f, (std::min)(1.0f, pasada[1] * opacidad));
+        glLineWidth((std::max)(1.0f, pasada[0] * grueso));
+        trazarCara();
+    }
 
     glLineWidth(1.0f);
+    glDisable(GL_LINE_SMOOTH);
+    glDepthMask(GL_TRUE);
     glDisable(GL_BLEND);
     glEnable(GL_DEPTH_TEST);
 }
@@ -40717,6 +44399,7 @@ void renderBlockOutline(Vec3i blockPos, Vec3 cameraPos, Vec3i normal) {
 //      espalda a la camara no se dibujan.
 void renderBlockCrack(Vec3i blockPos, float progress) {
     if (progress <= 0.0f || !g_textureManager || !g_gameState) return;
+    if (!opSi(Opciones::GRIETAS)) return;   // MINADO > GRIETAS AL PICAR
 
     // Obtener textura de destrucción según el progreso
     GLuint crackTexture = g_textureManager->getDestroyStageTexture(progress);
@@ -40841,6 +44524,8 @@ void renderBlockCrack(Vec3i blockPos, float progress) {
 
 // ⭐ SISTEMA DE ITEMS: Determinar si un item es colocable en el mundo
 bool isPlaceableItem(BlockType type) {
+    // De la quimica solo se colocan los bloques.
+    if (Quimica::enRango(type)) return Quimica::esBloque(type);
     // Items puros (no colocables) - solo para inventario y crafteo
     switch (type) {
         case BLOCK_DIRT_POWDER:  // Polvo de tierra - item puro
@@ -40863,6 +44548,31 @@ bool isPlaceableItem(BlockType type) {
         case BLOCK_LANZA_PEDERNAL:
         case BLOCK_DAGA_OBSIDIANA:
         case BLOCK_PINA_PINO:       // La pina - item puro
+        case BLOCK_PEDAZO_ARCILLA:  // Se deja en el suelo (seTiraAlColocar), no se coloca como bloque
+        case BLOCK_HACHA_COBRE:     // Herramientas de cobre
+        case BLOCK_PICO_COBRE:
+        case BLOCK_PICO_HIERRO:
+        case BLOCK_SMITHSONITA:     // Los minerales nuevos - items puros
+        case BLOCK_MINERAL_HIERRO: case BLOCK_MINERAL_ESCANDIO: case BLOCK_MINERAL_TITANIO:
+        case BLOCK_MINERAL_VANADIO: case BLOCK_MINERAL_CROMO: case BLOCK_MINERAL_MANGANESO:
+        case BLOCK_MINERAL_COBALTO: case BLOCK_MINERAL_NIQUEL:
+        case BLOCK_MARTILLO_COBRE:
+        case BLOCK_ACERO_HEMATITA_MAGNETITA:   // Los aceros - items puros
+        case BLOCK_ACERO_LIMONITA_HEMATITA:
+        case BLOCK_ACERO_LIMONITA_MAGNETITA:
+        case BLOCK_ACERO_MAGNETITA_PIRITA:
+        case BLOCK_ACERO_PIRITA_LIMONITA:
+        case BLOCK_PIRITA:          // Lo que dan los cristales - items puros
+        case BLOCK_PEDAZO_MAGNETITA:
+        case BLOCK_LINGOTE_COBRE:   // Lo que sale del horno - items puros
+        case BLOCK_LINGOTE_ZINC:
+        case BLOCK_LINGOTE_LATON:
+        case BLOCK_LINGOTE_HIERRO:
+        case BLOCK_LINGOTE_ACERO:
+        case BLOCK_CAL:
+        case BLOCK_CENIZA:
+        case BLOCK_MORTERO:
+        case BLOCK_LADRILLO_BARRO:
         case BLOCK_MARTILLO_PEDERNAL: // Martillo de pedernal - herramienta
         case BLOCK_ESPINAS_NOPAL:   // Espinas - item puro
         case BLOCK_AGUAMIEL:        // Aguamiel - liquido, se recoge con tazon
@@ -41012,6 +44722,7 @@ BlockType enteroQueSustituyeNivel(BlockType enMano, BlockType nivel) {
 }
 
 void abrirRefineria(GameState* state);   // definida mas abajo, con la pantalla de la mesa
+void abrirHorno(GameState* state, const Vec3i& pos);   // idem, con la del horno
 void placeBlock(GameState* state) {
     if (state->placeCooldown > 0) return;
 
@@ -41027,8 +44738,48 @@ void placeBlock(GameState* state) {
             state->placeCooldown = 0.30f;
             return;
         }
+        // ⭐ CLIC DERECHO SOBRE EL HORNO (apagado o encendido): se abre el suyo.
+        if (mira.hit) {
+            const BlockType b = state->world.getBlock(mira.blockPos.x, mira.blockPos.y, mira.blockPos.z);
+            if (esHorno(b)) {
+                abrirHorno(state, mira.blockPos);
+                state->placeCooldown = 0.30f;
+                return;
+            }
+        }
     }
     if (!state->inventory.hasSelectedBlock()) return;
+    // ========================================================================
+    // ⭐ EL HACHA REBAJA LA MADERA, CAPA A CAPA
+    // ========================================================================
+    // PEDIDO: "si con el hacha le haces clic derecho solo a los bloques de
+    // troncos y tablones y todo lo de madera, le quita una fila de pixeles
+    // [...] y te suelta capas de madera que puedes volver a anadir al
+    // bloque". Las reglas, en Formas::rebajadoPorHacha. Gasta un uso del hacha.
+    if (esHacha(state->inventory.getSelectedBlock())) {
+        const RaycastResult miraH = raycastBlock(state->world, ojoDelJugador(state->player),
+                                                 state->player.getForward(), 5.0f);
+        if (miraH.hit) {
+            const BlockType tocada = state->world.getBlock(miraH.blockPos.x, miraH.blockPos.y, miraH.blockPos.z);
+            BlockType queda = BLOCK_AIR, suelta = BLOCK_AIR;
+            if (Formas::rebajadoPorHacha(tocada, queda, suelta)) {
+                AccionDelJugador marcaHacha;
+                state->world.setBlock(miraH.blockPos.x, miraH.blockPos.y, miraH.blockPos.z, queda);
+                state->spawnItem(Vec3((float)miraH.blockPos.x + 0.5f, (float)miraH.blockPos.y + 1.05f,
+                                      (float)miraH.blockPos.z + 0.5f), suelta);
+                sonarBloque(Audio::GestoBloque::COLOCAR, tocada, 0.55f);
+                // Un uso del hacha, como al refinar en la mesa.
+                InventorySlot& hacha = state->inventory.slots[state->inventory.selectedSlot];
+                if (hacha.vidaMedios <= 0) hacha.vidaMedios = vidaMaximaHerramienta(hacha.blockType);
+                hacha.vidaMedios -= 2;
+                if (hacha.vidaMedios <= 0) { hacha.vidaMedios = 0; hacha.count -= 1; }
+                hacha.normalizar();
+                state->placeCooldown = 0.28f;
+                return;
+            }
+        }
+    }
+
     // ========================================================================
     // ⭐ EL MARTILLO GIRA LA PIEZA
     // ========================================================================
@@ -41042,11 +44793,23 @@ void placeBlock(GameState* state) {
                                                  state->player.getForward(), 5.0f);
         if (miraM.hit) {
             const BlockType tocada = state->world.getBlock(miraM.blockPos.x, miraM.blockPos.y, miraM.blockPos.z);
-            if (Formas::esPieza(tocada)) {
-                const BlockType girada = Formas::siguienteOrientacion(tocada);
+            // La pieza, girada. Y un bloque entero o un nivel de bloque,
+            // tambien: se vuelve pieza con su misma forma y se gira (PEDIDO:
+            // "que tambien aplique con bloques enteros o con todos los
+            // niveles de bloques").
+            // El horno tambien: un cuarto de vuelta, encendido o apagado.
+            if (esHorno(tocada)) {
+                const BlockType girado = hornoCon(giroDeHorno(tocada) + 1, esHornoEncendido(tocada));
+                state->world.setBlock(miraM.blockPos.x, miraM.blockPos.y, miraM.blockPos.z, girado);
+                sonarBloque(Audio::GestoBloque::COLOCAR, girado, 0.45f);
+                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
+                return;
+            }
+            const BlockType girada = Formas::giradoPorMartillo(tocada);
+            if (girada != BLOCK_AIR) {
                 state->world.setBlock(miraM.blockPos.x, miraM.blockPos.y, miraM.blockPos.z, girada);
                 sonarBloque(Audio::GestoBloque::COLOCAR, girada, 0.45f);
-                state->placeCooldown = 0.25f;
+                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                 return;
             }
         }
@@ -41067,6 +44830,38 @@ void placeBlock(GameState* state) {
         }
     } contarColocadoAlSalir{ state, state->inventory.getSelectedBlock(),
                              state->inventory.slots[state->inventory.selectedSlot].count };
+
+    // ⭐ UN GUIJARRO PUESTO CUESTA LO QUE MUESTRA (SueltoEnSuelo.h).
+    // Al romperlo da tantos items como cantos se ven (de 1 a 5 segun la
+    // casilla). Si colocarlo costara 1, poner y quitar duplicaria piedras. Asi
+    // que al salir: si en la celda apuntada aparecio un guijarro, se gastan los
+    // que faltan; si no los hay, no se coloca y se devuelve lo gastado.
+    // Una sola guarda para las muchas salidas de esta funcion.
+    struct GuijarroCuestaLoQueMuestra {
+        GameState* s; Vec3i pos; bool valida; BlockType antes; int cuenta;
+        ~GuijarroCuestaLoQueMuestra() {
+            if (!valida) return;
+            const BlockType ahora = s->world.getBlock(pos.x, pos.y, pos.z);
+            if (ahora == antes || !esGuijarro(ahora)) return;
+            InventorySlot& c = s->inventory.slots[s->inventory.selectedSlot];
+            if (c.count >= cuenta) return;                 // creativo: la pila no baja
+            const int faltan = Suelto::cuantos(ahora == BLOCK_PALOS_SUELO, pos.x, pos.y, pos.z) - 1;
+            if (faltan <= 0) return;
+            if (c.count >= faltan) { c.remove(faltan); return; }
+            s->world.setBlock(pos.x, pos.y, pos.z, antes);  // no alcanza: no se pone
+            s->inventory.addItem(ahora, cuenta - c.count);
+        }
+    };
+    GuijarroCuestaLoQueMuestra guijarroCuesta = [&]() {
+        const BlockType enMano = state->inventory.getSelectedBlock();
+        if (!esGuijarro(enMano)) return GuijarroCuestaLoQueMuestra{ state, {}, false, BLOCK_AIR, 0 };
+        const RaycastResult r = raycastBlock(state->world, ojoDelJugador(state->player),
+                                             state->player.getForward(), 5.0f);
+        if (!r.hit) return GuijarroCuestaLoQueMuestra{ state, {}, false, BLOCK_AIR, 0 };
+        return GuijarroCuestaLoQueMuestra{ state, r.previousPos, true,
+                   state->world.getBlock(r.previousPos.x, r.previousPos.y, r.previousPos.z),
+                   state->inventory.slots[state->inventory.selectedSlot].count };
+    }();
 
     // ========================================================================
     // ⭐ APILAR BAJO LOS PIES TE SUBE ENCIMA, NO TE ATASCA
@@ -41230,7 +45025,7 @@ void placeBlock(GameState* state) {
                 marcarNivelDelJugador(x, esc[i].y, z);
         }
         state->inventory.consumeSelected();
-        state->placeCooldown = 0.25f;
+        state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
         for (int i = 0; i < n; ++i) subirSiApilaBajoLosPies(x, esc[i].y, z);
         return true;
     };
@@ -41330,7 +45125,7 @@ void placeBlock(GameState* state) {
         // es infinito de todos modos, pero la regla vale igual.
         if (puestos > 0) {
             state->inventory.consumeSelected();
-            state->placeCooldown = 0.25f;
+            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
         }
         return;
     }
@@ -41380,7 +45175,9 @@ void placeBlock(GameState* state) {
                 const BlockType b = state->world.getBlock(bx, by, bz);
                 if (b == BLOCK_AIR) continue;
 
-                if (b == BLOCK_WATER) {
+                // PEDIDO: "al hacer clic derecho con cualquier tazon a cualquier
+                // nivel de agua y agua completa, el tazon lo obtiene".
+                if (esAguaCualquiera(b)) {
                     // ⭐ SOLO SE LLENA EN EL RIO UN TAZON VACIO.
                     //
                     // Ahora esta rama la alcanzan tambien los tazones que ya
@@ -41394,14 +45191,15 @@ void placeBlock(GameState* state) {
                     // Minecraft.
                     // El tazon vacio se cambia por el mismo tazon con agua.
                     const BlockType lleno = tazonLleno(selectedBlock);
-                    state->inventory.consumeSelected();
+                    // Un charco cabe entero en el tazon: se lo lleva. El rio y
+                    // el agua que corre no se gastan.
+                    if (Compuesto::Agua::esCharco(b)) state->world.setBlock(bx, by, bz, BLOCK_AIR);
+                    // El tazon lleno se queda en la misma casilla de la mano.
+                    if (!state->inventory.cambiarSeleccionado(lleno))
+                        state->spawnItem(Vec3(state->player.position.x, state->player.position.y + 1.0f,
+                                              state->player.position.z), lleno);
 
-                    const Vec3 pj(state->player.position.x,
-                                  state->player.position.y + 1.0f,
-                                  state->player.position.z);
-                    state->spawnItem(pj, lleno);
-
-                    state->placeCooldown = 0.25f;
+                    state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                     return;
                 }
 
@@ -41438,23 +45236,86 @@ void placeBlock(GameState* state) {
             // pierde, que es lo que haria cualquiera al cambiarla por algo
             // mejor.
             const BlockType conJugo = tazonConAguamiel(selectedBlock);
-            state->inventory.consumeSelected();
-            const Vec3 pj(state->player.position.x,
-                          state->player.position.y + 1.0f,
-                          state->player.position.z);
-            state->spawnItem(pj, conJugo);
+            if (!state->inventory.cambiarSeleccionado(conJugo))
+                state->spawnItem(Vec3(state->player.position.x, state->player.position.y + 1.0f,
+                                      state->player.position.z), conJugo);
 
-            state->placeCooldown = 0.25f;
+            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
             return;
+        }
+        // ====================================================================
+        // ⭐ VERTER EL TAZON: UN CHARCO EN EL SUELO
+        // ====================================================================
+        // PEDIDO: "y puede colocar el jugador un nivel minimo de agua en el
+        // suelo". Con un tazon con agua, el clic derecho sobre un bloque
+        // deja un charco (agua de nivel minimo) en la casilla libre de
+        // delante, y el tazon se queda vacio. El charco baja o escurre si
+        // puede, y moja la tierra que tenga debajo.
+        // ⭐ SOBRE UN NIVEL O UN BLOQUE MODIFICADO, EL AGUA ENTRA EN SU CASILLA.
+        // PEDIDO: "haz que [los niveles y bloques modificados] tambien puedan
+        // tener agua". La pieza no se pierde: pasa a estar JUNTADA a la
+        // casilla (CeldasJuntas, como cuando se juntan dos piezas) y el agua
+        // ocupa el resto. Si el agua se va, la pieza vuelve a ser el bloque
+        // de la casilla (ver las casillas huerfanas en el dibujo).
+        if (esTazonConAgua(selectedBlock) && r.hit) {
+            const Vec3i c = r.blockPos;
+            const BlockType hay = state->world.getBlock(c.x, c.y, c.z);
+            // ⚠️ NO sobre un bloque hecho de niveles: el agua ocupaba SU casilla y,
+            // al moverse, se lo llevaba por delante ("el agua al ser colocada
+            // desaparece el bloque hecho por niveles de abajo"). Ahi el agua va
+            // a la casilla de encima, por la rama de abajo.
+            if (cosaQueSeJunta(hay) && !esAguaCualquiera(hay) && !esNivelParcial(hay) && !esCeldaDeCapas(hay) &&
+                g_celdasJuntas.juntar(c.x, c.y, c.z, hay, 0.0f)) {
+                state->world.setBlock(c.x, c.y, c.z, Compuesto::Agua::charco(false));
+                state->world.scheduleWaterUpdate(c.x, c.y, c.z);
+                const BlockType vacio = tazonVaciado(selectedBlock);
+                if (!state->inventory.cambiarSeleccionado(vacio))
+                    state->spawnItem(Vec3(state->player.position.x, state->player.position.y + 1.0f,
+                                          state->player.position.z), vacio);
+                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
+                return;
+            }
+        }
+        if (esTazonConAgua(selectedBlock) && r.hit) {
+            Vec3i donde = r.previousPos;
+            {
+                // Apuntando a una capa, el agua va encima de ella.
+                const BlockType tocada = state->world.getBlock(r.blockPos.x, r.blockPos.y, r.blockPos.z);
+                if ((esNivelParcial(tocada) || esCeldaDeCapas(tocada)) &&
+                    state->world.getBlock(r.blockPos.x, r.blockPos.y + 1, r.blockPos.z) == BLOCK_AIR)
+                    donde = Vec3i(r.blockPos.x, r.blockPos.y + 1, r.blockPos.z);
+            }
+            if (state->world.getBlock(donde.x, donde.y, donde.z) == BLOCK_AIR) {
+                state->world.setBlock(donde.x, donde.y, donde.z, Compuesto::Agua::charco(false));
+                state->world.scheduleWaterUpdate(donde.x, donde.y, donde.z);
+                const BlockType vacio = tazonVaciado(selectedBlock);
+                if (!state->inventory.cambiarSeleccionado(vacio))
+                    state->spawnItem(Vec3(state->player.position.x, state->player.position.y + 1.0f,
+                                          state->player.position.z), vacio);
+                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
+                return;
+            }
         }
         // Sin aguamiel delante, el tazon no hace nada (no se coloca).
         return;
     }
 
     // ⭐ Verificar si el item seleccionado es colocable
-    if (!isPlaceableItem(selectedBlock)) {
-        return;  // No se puede colocar este item
-    }
+    // ⭐ LO QUE SE DEJA EN EL SUELO PASA AUNQUE "NO SEA COLOCABLE". El barro, la
+    // arcilla, el ladrillo y la pina no son bloques (isPlaceableItem dice que
+    // no), pero se DEJAN como item con fisica mas abajo (seTiraAlColocar). Esta
+    // salida iba antes de esa rama y se los comia: por eso no se podian poner.
+    //
+    // ⭐ Y AHORA TODOS. PEDIDO: "a todos anadeles la habilidad de colocarlos
+    // sueltos, como el nopal y maguey pero adaptado a la forma y modelo 3D y
+    // estado material del item". Lo que NO es un bloque -- un mineral, un
+    // lingote, un polvo, un frasco de liquido o de gas, una herramienta, una
+    // tuna -- ya no se queda en la mano al hacer clic derecho: se deja en el
+    // mundo con su modelo 3D y la fisica de su materia (ver Materia::fisicaDe:
+    // el polvo se desparrama, la pepita rueda, el lingote cae a plomo, el
+    // frasco queda de pie). Los usos propios de cada item (comer, llenar el
+    // tazon, encender...) van antes y ya han salido de la funcion.
+    const bool seDejaSuelto = seTiraAlColocar(selectedBlock) || !isPlaceableItem(selectedBlock);
 
     Vec3 origin = ojoDelJugador(state->player);
     Vec3 direction = state->player.getForward();
@@ -41481,7 +45342,7 @@ void placeBlock(GameState* state) {
     // ningun bloque. El item sale en el punto exacto al que se apunta, un
     // poco separado de la cara tocada, y desde ahi cae y se posa (o se
     // amontona sobre los que ya haya): ver ItemsTirados.h y dejarItem.
-    if (result.hit && seTiraAlColocar(selectedBlock)) {
+    if (result.hit && seDejaSuelto) {
         Vec3 punto(origin.x + direction.x * result.distance,
                    origin.y + direction.y * result.distance,
                    origin.z + direction.z * result.distance);
@@ -41492,12 +45353,19 @@ void placeBlock(GameState* state) {
         punto.y = (std::max)((float)c.y, (std::min)(c.y + 0.9f, punto.y)) + 0.06f;
         // Se suelta con un empujoncito hacia donde se mira: cae, resbala un
         // poco y se para, o rebota en la pared que tenga delante.
+        // La herramienta se deja con su desgaste (se lee ANTES de consumir).
+        int vidaDejada = 0;
+        if (esHerramientaGastable(selectedBlock))
+            vidaDejada = state->inventory.at(state->inventory.selectedSlot).vidaMedios;
         state->dejarItem(punto, selectedBlock,
-                         Vec3(direction.x * 1.6f, 0.6f, direction.z * 1.6f));
+                         Vec3(direction.x * 1.6f, 0.6f, direction.z * 1.6f), vidaDejada);
         state->inventory.consumeSelected();
-        state->placeCooldown = 0.25f;
+        // Las pencas y el barro se dejan seguidas; lo demas, de una en una y
+        // con calma: mantener el clic no vacia el inventario en el suelo.
+        state->placeCooldown = seTiraAlColocar(selectedBlock) ? 0.25f : 0.45f;
         return;
     }
+    if (!isPlaceableItem(selectedBlock)) return;      // no es un bloque y no habia donde dejarlo
 
     // ========================================================================
     // ⭐⭐ JUNTAR EN LA MISMA CASILLA
@@ -41543,12 +45411,28 @@ void placeBlock(GameState* state) {
                 if (!g_celdasJuntas.juntar(c.x, c.y, c.z, nuevo, y0)) continue;
                 sonarBloque(Audio::GestoBloque::COLOCAR, nuevo, 0.60f);
                 state->inventory.consumeSelected();
-                state->placeCooldown = 0.25f;
+                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                 return;
             }
         }
     }
     if (result.hit) {
+        // ⭐ UN BLOQUE COMPLETO REEMPLAZA AL NIVEL SELECCIONADO. PEDIDO: "que los
+        // bloques completos puedan reemplazar el bloque de la casilla
+        // seleccionada". Si se apunta a una capa parcial llevando un bloque
+        // entero en la mano, el bloque ocupa ESA casilla y la capa que habia
+        // cae al suelo como item, en vez de irse el bloque a la casilla de al
+        // lado o quedarse encima.
+        {
+            const BlockType capa = state->world.getBlock(result.blockPos.x, result.blockPos.y, result.blockPos.z);
+            if (esNivelParcial(capa) && !esNivelParcial(selectedBlock) && isBlockSolid(selectedBlock) &&
+                !isCrossSprite(selectedBlock) && alturaDe(selectedBlock) >= 1.0f) {
+                state->world.setBlock(result.blockPos.x, result.blockPos.y, result.blockPos.z, BLOCK_AIR);
+                state->dejarItem(Vec3((float)result.blockPos.x + 0.5f, (float)result.blockPos.y + 0.25f,
+                                      (float)result.blockPos.z + 0.5f), capa);
+                result.previousPos = result.blockPos;
+            }
+        }
         Vec3i placePos = result.previousPos;
 
         // ================================================================
@@ -41636,7 +45520,7 @@ void placeBlock(GameState* state) {
                         state->world.setBlock(result.blockPos.x, result.blockPos.y,
                                               result.blockPos.z, entero);
                         state->inventory.consumeSelected();
-                        state->placeCooldown = 0.25f;
+                        state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                         subirSiApilaBajoLosPies(result.blockPos.x, result.blockPos.y,
                                                 result.blockPos.z);
                         return;
@@ -41761,7 +45645,7 @@ void placeBlock(GameState* state) {
                                 marcarNivelDelJugador(arriba.x, arriba.y,
                                                       arriba.z);
                             state->inventory.consumeSelected();
-                            state->placeCooldown = 0.25f;
+                            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                             // `arriba` puede ser la celda de los propios pies
                             // (apuntando al suelo que se pisa): entonces la
                             // capa nueva nace dentro del jugador.
@@ -41797,7 +45681,7 @@ void placeBlock(GameState* state) {
                                                       result.blockPos.y,
                                                       result.blockPos.z);
                                 state->inventory.consumeSelected();
-                                state->placeCooldown = 0.25f;
+                                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                                 subirSiApilaBajoLosPies(result.blockPos.x,
                                                         result.blockPos.y,
                                                         result.blockPos.z);
@@ -41855,7 +45739,7 @@ void placeBlock(GameState* state) {
                                 }
 
                                 state->inventory.consumeSelected();
-                                state->placeCooldown = 0.25f;
+                                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                                 subirSiApilaBajoLosPies(result.blockPos.x,
                                                         result.blockPos.y,
                                                         result.blockPos.z);
@@ -41942,7 +45826,7 @@ void placeBlock(GameState* state) {
                                               result.blockPos.y,
                                               result.blockPos.z, pegado);
                         state->inventory.consumeSelected();
-                        state->placeCooldown = 0.25f;
+                        state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                         subirSiApilaBajoLosPies(result.blockPos.x,
                                                 result.blockPos.y,
                                                 result.blockPos.z);
@@ -42007,7 +45891,7 @@ void placeBlock(GameState* state) {
                                 marcarNivelDelJugador(arriba.x, arriba.y,
                                                       arriba.z);
                                 state->inventory.consumeSelected();
-                                state->placeCooldown = 0.25f;
+                                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                                 subirSiApilaBajoLosPies(arriba.x, arriba.y,
                                                         arriba.z);
                             } else {
@@ -42018,7 +45902,7 @@ void placeBlock(GameState* state) {
                                                       result.blockPos.z,
                                                       base);
                                 state->inventory.consumeSelected();
-                                state->placeCooldown = 0.25f;
+                                state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                                 // La celda pasa de 7/8 a llena justo bajo los
                                 // pies: es el caso que mas atasca.
                                 subirSiApilaBajoLosPies(result.blockPos.x,
@@ -42036,7 +45920,7 @@ void placeBlock(GameState* state) {
                                               result.blockPos.y,
                                               result.blockPos.z);
                         state->inventory.consumeSelected();
-                        state->placeCooldown = 0.25f;
+                        state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                         // La capa acaba de crecer: si era la que pisa el
                         // jugador, sube con ella en vez de quedarse dentro.
                         subirSiApilaBajoLosPies(result.blockPos.x,
@@ -42367,6 +46251,10 @@ void placeBlock(GameState* state) {
             // pone: la escalera sube alejandose de el y la pared queda al fondo.
             if (Formas::esPieza(blockToPlace))
                 blockToPlace = Formas::alColocar(blockToPlace, direction.x, direction.z, result.normal.y, alturaApuntada);
+            // ⭐ EL HORNO SE COLOCA CON LA BOCA HACIA EL JUGADOR, como en
+            // Minecraft: mira al lado contrario de la mirada de quien lo pone.
+            if (blockToPlace == BLOCK_HORNO)
+                blockToPlace = hornoCon(giroDeHornoAlColocar(direction.x, direction.z), false);
 
             // ================================================================
             // DOS BLOQUES EN EL MISMO ESPACIO
@@ -42388,7 +46276,7 @@ void placeBlock(GameState* state) {
                                           result.blockPos.y,
                                           result.blockPos.z, junto);
                     state->inventory.consumeSelected();
-                    state->placeCooldown = 0.25f;
+                    state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                     return;
                 }
             }
@@ -42697,7 +46585,7 @@ void placeBlock(GameState* state) {
                         marcarNivelDelJugador(placePos.x, placePos.y - 1,
                                               placePos.z);
                         state->inventory.consumeSelected();
-                        state->placeCooldown = 0.25f;
+                        state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                         // Esta rama sube la capa de ABAJO, que es justo la
                         // celda donde se apoyan los pies al mirar al suelo.
                         subirSiApilaBajoLosPies(placePos.x, placePos.y - 1,
@@ -42739,7 +46627,7 @@ void placeBlock(GameState* state) {
                         }
 
                         state->inventory.consumeSelected();
-                        state->placeCooldown = 0.25f;
+                        state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                         subirSiApilaBajoLosPies(placePos.x, placePos.y - 1,
                                                 placePos.z);
                         return;
@@ -42833,7 +46721,7 @@ void placeBlock(GameState* state) {
                             }
 
                             state->inventory.consumeSelected();
-                            state->placeCooldown = 0.25f;
+                            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                             subirSiApilaBajoLosPies(placePos.x, placePos.y - 1,
                                                     placePos.z);
                             return;
@@ -42906,7 +46794,7 @@ void placeBlock(GameState* state) {
                                                       ocupante, entero);
                             state->world.setBlock(placePos.x, placePos.y, placePos.z, entero);
                             state->inventory.consumeSelected();
-                            state->placeCooldown = 0.25f;
+                            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                             subirSiApilaBajoLosPies(placePos.x, placePos.y, placePos.z);
                             return;
                         }
@@ -42916,7 +46804,7 @@ void placeBlock(GameState* state) {
                             state->world.setBlock(placePos.x, placePos.y,
                                                   placePos.z, pegado);
                             state->inventory.consumeSelected();
-                            state->placeCooldown = 0.25f;
+                            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
                             subirSiApilaBajoLosPies(placePos.x, placePos.y,
                                                     placePos.z);
                         } else {
@@ -43080,7 +46968,7 @@ void placeBlock(GameState* state) {
                                               g_tiempoJugadoSegundos });
                 }
             }
-            state->placeCooldown = 0.25f;  // 250ms cooldown
+            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);  // 250ms cooldown
 
             // PENCA QUE SE CAE: si se coloca sobre suelo firme, se apunta
             // para que caiga girando en vez de aparecer tumbada de golpe.
@@ -43850,6 +47738,10 @@ void renderText(const char* text, float x, float y, float size) {
     const float charWidth = size * 0.7f;  // Ancho total incluyendo espacio
     float currentX = x;
     const std::string s(text);
+    // ⭐ UNA LLAMADA POR TEXTO, NO UNA POR LETRA. renderChar y dibujarGlifoBits
+    // solo hacen glBegin/glVertex/glEnd (verificado), asi que sus cuadros se
+    // pueden juntar. Ver render/Inmediato.h, "LA REGLA DEL GRUPO".
+    Render::Inmediato::Grupo lote(Render::Inmediato::grabadora());
     for (size_t i = 0; i < s.size();) {
         const unsigned cp = Utf8::mayuscula(Utf8::leer(s, i));
         if (glifoDeSiempre(cp)) renderChar((char)cp, currentX, y, size);
@@ -43863,6 +47755,7 @@ void renderTextoTal(const char* text, float x, float y, float size) {
     const float charWidth = size * 0.7f;
     float currentX = x;
     const std::string s(text);
+    Render::Inmediato::Grupo lote(Render::Inmediato::grabadora());   // una llamada por texto
     for (size_t i = 0; i < s.size();) {
         dibujarGlifoBits(Utf8::leer(s, i), currentX, y, size);
         currentX += charWidth;
@@ -43906,6 +47799,7 @@ void saveWorld(GameState* state, bool isAutoSave = false);
 // La pantalla de la cuenta (definida mas abajo, junto al menu principal).
 // Mientras no se haya entrado, el teclado y el raton son suyos.
 bool cuentaPideEntrada();
+bool opcionesEscVuelveALaPared();     // pantalla de opciones (mas abajo)
 void cuentaChar(unsigned int codepoint);
 void cuentaTecla(int key, int action);
 void cuentaClic(float mx, float my, int width, int height);
@@ -43915,6 +47809,13 @@ bool cuentaClicInsignia(float mx, float my, int width, int height);
 void charCallback(GLFWwindow* window, unsigned int codepoint) {
     if (!g_gameState) return;
     if (cuentaPideEntrada()) { cuentaChar(codepoint); return; }
+
+    // El buscador del catalogo creativo: lo que se teclea va a su caja.
+    if (g_catalogo.e.escribiendo && g_gameState->inventoryOpen && g_gameState->screenState == SCREEN_IN_GAME) {
+        if (Utf8::largo(g_catalogo.e.busca) < 28 && Utf8::seEscribe(codepoint))
+            Utf8::anadir(g_catalogo.e.busca, codepoint);
+        return;
+    }
 
     // Solo procesar si estamos editando el nombre del mundo
     if ((g_gameState->isEditingWorldName && g_gameState->screenState == SCREEN_WORLD_SELECT) ||
@@ -44039,6 +47940,204 @@ static void bordeRef(float x0, float y0, float x1, float y1) {
     glEnd();
 }
 void drawItemIcon(BlockType blockType, float cx, float cy, float size);
+
+// ============================================================================
+// ⭐ EL CATALOGO DEL CREATIVO, EN PANTALLA
+// ============================================================================
+// PEDIDO: "que redisenes el orden del inventario solo en modo creativo, que
+// este dividido en 5 secciones y cada seccion tiene 100 bloques [...] y anade
+// un buscador que funciona como los demas botones de escribir".
+//
+// Un panel a la IZQUIERDA del inventario (que se queda donde estaba, con su
+// crafteo): cinco pestanas, la caja de buscar, la cabecera -- con las flechas
+// de las mini secciones en los metales -- y una pagina de 10 x 10. Que hay en
+// cada seccion y como se busca esta en CatalogoCreativo.h, con sus tests.
+static Catalogo::Panel panelCatalogo(int width) {
+    return Catalogo::panel(InventarioLayout::startX((float)width));
+}
+// La busqueda se rehace solo cuando cambia el texto.
+static void catalogoAlDia() {
+    Catalogo::Estado& e = g_catalogo.e;
+    if (e.busca == e.buscaHecha) return;
+    if (!g_catalogo.indexado) {
+        Catalogo::indexar(g_catalogo.datos, g_catalogo.indice, NombreItem::nombreDeItem);
+        g_catalogo.indexado = true;
+    }
+    e.hallados = Catalogo::buscar(g_catalogo.datos, g_catalogo.indice, e.busca);
+    e.buscaHecha = e.busca;
+    e.scroll = 0;
+}
+// Lo que hay en el catalogo bajo el raton (para el nombre flotante).
+static bool catalogoBajoCursor(float mx, float my, int width, BlockType& tipo, float& x, float& y, float& lado) {
+    const Catalogo::Panel p = panelCatalogo(width);
+    const int celda = Catalogo::celdaEn(p, mx, my);
+    if (celda < 0) return false;
+    const std::vector<BlockType>& lista = g_catalogo.e.lista(g_catalogo.datos);
+    const size_t i = (size_t)g_catalogo.e.scroll * Catalogo::COLUMNAS + (size_t)celda;
+    if (i >= lista.size()) return false;
+    tipo = lista[i];
+    x = p.x + (float)(celda % Catalogo::COLUMNAS) * p.paso;
+    y = p.gridY + (float)(celda / Catalogo::COLUMNAS) * p.paso;
+    lado = p.lado;
+    return true;
+}
+static void dibujarCatalogo(GLFWwindow* window, int width) {
+    catalogoAlDia();
+    Catalogo::Estado& e = g_catalogo.e;
+    const Catalogo::Datos& d = g_catalogo.datos;
+    const Catalogo::Panel p = panelCatalogo(width);
+    double mxd = 0.0, myd = 0.0;
+    glfwGetCursorPos(window, &mxd, &myd);
+    const float mx = (float)mxd, my = (float)myd;
+    const bool buscando = !e.busca.empty();
+
+    glDisable(GL_TEXTURE_2D);
+    glLineWidth(1.0f);
+    glColor4f(0.05f, 0.05f, 0.08f, 0.82f);
+    rectRef(p.x - 6.0f, p.tabY - 6.0f, p.x + p.ancho + 6.0f, p.pieY + 20.0f);
+    glColor4f(0.55f, 0.55f, 0.60f, 0.9f);
+    bordeRef(p.x - 6.0f, p.tabY - 6.0f, p.x + p.ancho + 6.0f, p.pieY + 20.0f);
+
+    // Las cinco pestanas.
+    const int encima = Catalogo::pestanaEn(p, mx, my);
+    for (int s = 0; s < Catalogo::N_SECCIONES; ++s) {
+        const float x = p.x + (float)s * p.tabPaso;
+        const bool activa = !buscando && s == e.seccion;
+        if (activa) glColor4f(0.62f, 0.52f, 0.18f, 1.0f);
+        else if (s == encima) glColor4f(0.36f, 0.36f, 0.42f, 1.0f);
+        else glColor4f(0.22f, 0.22f, 0.26f, 1.0f);
+        rectRef(x, p.tabY, x + p.tabW, p.tabY + p.tabH);
+        glColor4f(0.85f, 0.85f, 0.85f, 1.0f);
+        bordeRef(x, p.tabY, x + p.tabW, p.tabY + p.tabH);
+        const char* n = Catalogo::nombreCorto(s);
+        const float tam = 10.0f;
+        if (activa) glColor4f(1.0f, 1.0f, 1.0f, 1.0f); else glColor4f(0.82f, 0.82f, 0.82f, 1.0f);
+        renderText(n, x + (p.tabW - InventarioLayout::anchoTexto((int)strlen(n), tam)) * 0.5f, p.tabY + 6.0f, tam);
+        glDisable(GL_TEXTURE_2D);
+    }
+
+    // La caja de buscar.
+    glColor4f(0.10f, 0.10f, 0.13f, 1.0f);
+    rectRef(p.x, p.buscaY, p.x + p.ancho, p.buscaY + p.buscaH);
+    if (e.escribiendo) glColor4f(1.0f, 0.82f, 0.25f, 1.0f); else glColor4f(0.70f, 0.70f, 0.74f, 1.0f);
+    bordeRef(p.x, p.buscaY, p.x + p.ancho, p.buscaY + p.buscaH);
+    if (!buscando && !e.escribiendo) {
+        glColor4f(0.55f, 0.55f, 0.58f, 1.0f);
+        renderText("BUSCAR (CLIC AQUI PARA ESCRIBIR)", p.x + 8.0f, p.buscaY + 6.0f, 11.0f);
+    } else {
+        std::string s = e.busca;
+        if (e.escribiendo && std::fmod(glfwGetTime(), 1.0) < 0.5) s += "_";
+        glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        renderText(s.c_str(), p.x + 8.0f, p.buscaY + 5.0f, 12.0f);
+    }
+    glDisable(GL_TEXTURE_2D);
+
+    // La cabecera: que se esta viendo, y las flechas de las mini secciones.
+    const std::vector<BlockType>& lista = e.lista(d);
+    const std::vector<Catalogo::Mini>* minisAqui = d.minisDe(e.seccion);
+    const bool porMinis = !buscando && minisAqui != nullptr;
+    char titulo[160];
+    if (buscando) snprintf(titulo, sizeof(titulo), "RESULTADOS  %d", (int)lista.size());
+    else if (porMinis) {
+        const int m = e.miniAqui(d);
+        snprintf(titulo, sizeof(titulo), "%s  %d/%d", Catalogo::tituloDeMini((*minisAqui)[(size_t)m]).c_str(), m + 1, (int)minisAqui->size());
+    } else snprintf(titulo, sizeof(titulo), "%s  %d", Catalogo::nombreLargo(e.seccion), (int)lista.size());
+    glColor4f(1.0f, 0.82f, 0.30f, 1.0f);
+    {
+        const float tam = 11.0f;
+        renderText(titulo, p.x + (p.ancho - InventarioLayout::anchoTexto((int)strlen(titulo), tam)) * 0.5f, p.cabY + 5.0f, tam);
+    }
+    glDisable(GL_TEXTURE_2D);
+    if (porMinis) {
+        const int f = Catalogo::flechaEn(p, mx, my);
+        for (int lado = -1; lado <= 1; lado += 2) {
+            const float x0 = lado < 0 ? p.x : p.x + p.ancho - 24.0f;
+            if (f == lado) glColor4f(0.62f, 0.52f, 0.18f, 1.0f); else glColor4f(0.24f, 0.24f, 0.28f, 1.0f);
+            rectRef(x0, p.cabY, x0 + 24.0f, p.cabY + p.cabH);
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            renderText(lado < 0 ? "<" : ">", x0 + 8.0f, p.cabY + 4.0f, 12.0f);
+            glDisable(GL_TEXTURE_2D);
+        }
+    }
+
+    // La pagina: 10 x 10.
+    const int celdaEncima = Catalogo::celdaEn(p, mx, my);
+    const size_t primero = (size_t)e.scroll * Catalogo::COLUMNAS;
+    for (int k = 0; k < Catalogo::POR_PAGINA; ++k) {
+        const float x = p.x + (float)(k % Catalogo::COLUMNAS) * p.paso;
+        const float y = p.gridY + (float)(k / Catalogo::COLUMNAS) * p.paso;
+        const size_t i = primero + (size_t)k;
+        const bool hay = i < lista.size();
+        glDisable(GL_TEXTURE_2D);
+        if (hay && k == celdaEncima) glColor4f(0.50f, 0.50f, 0.56f, 0.95f);
+        else if (hay) glColor4f(0.28f, 0.28f, 0.31f, 0.92f);
+        else glColor4f(0.15f, 0.15f, 0.17f, 0.85f);
+        rectRef(x, y, x + p.lado, y + p.lado);
+        if (hay) {
+            drawItemIcon(lista[i], x + p.lado * 0.5f, y + p.lado * 0.5f, p.lado * 0.78f);
+            glDisable(GL_TEXTURE_2D);
+        }
+    }
+
+    // El pie: por donde se va.
+    {
+        char pie[120];
+        const int n = (int)lista.size();
+        const int a = n > 0 ? (int)primero + 1 : 0;
+        const int b = (std::min)(n, (int)primero + Catalogo::POR_PAGINA);
+        snprintf(pie, sizeof(pie), "%d-%d DE %d   RUEDA: BAJAR   MAYUS+CLIC: A LA BARRA", a, b, n);
+        glColor4f(0.72f, 0.72f, 0.72f, 1.0f);
+        renderText(pie, p.x, p.pieY + 5.0f, 9.0f);
+        glDisable(GL_TEXTURE_2D);
+    }
+}
+// Un clic en el panel. Devuelve true si era suyo.
+static bool clicCatalogo(float mx, float my, int width, bool mayus) {
+    Catalogo::Estado& e = g_catalogo.e;
+    const Catalogo::Datos& d = g_catalogo.datos;
+    const Catalogo::Panel p = panelCatalogo(width);
+    if (!Catalogo::enPanel(p, mx, my)) { e.escribiendo = false; return false; }
+    const int s = Catalogo::pestanaEn(p, mx, my);
+    if (s >= 0) { e.irA(s); return true; }
+    if (Catalogo::enBuscador(p, mx, my)) { e.escribiendo = true; return true; }
+    e.escribiendo = false;
+    if (e.busca.empty() && d.minisDe(e.seccion) != nullptr) {
+        const int f = Catalogo::flechaEn(p, mx, my);
+        if (f != 0) { e.otraMini(d, f); return true; }
+    }
+    const int celda = Catalogo::celdaEn(p, mx, my);
+    if (celda < 0) return true;
+    InventorySlot& mano = g_gameState->heldSlot;
+    // Con algo en el cursor, soltarlo sobre el catalogo es DESECHARLO.
+    if (!mano.isEmpty()) { mano.vaciar(); return true; }
+    const std::vector<BlockType>& lista = e.lista(d);
+    const size_t i = (size_t)e.scroll * Catalogo::COLUMNAS + (size_t)celda;
+    if (i >= lista.size()) return true;
+    if (mayus) {
+        // Directo a la primera casilla libre (la barra va primero).
+        Inventory& inv = g_gameState->inventory;
+        for (int k = 0; k < Inventory::SLOTS && k < inv.total(); ++k)
+            if (inv.slots[(size_t)k].isEmpty()) {
+                inv.slots[(size_t)k].blockType = lista[i];
+                inv.slots[(size_t)k].count = INFINITE_COUNT;
+                inv.slots[(size_t)k].vidaMedios = 0;
+                break;
+            }
+    } else {
+        mano.blockType = lista[i];
+        mano.count = INFINITE_COUNT;
+        mano.vidaMedios = 0;
+    }
+    return true;
+}
+// La rueda sobre el panel. Devuelve true si era suya.
+static bool ruedaCatalogo(float mx, float my, int width, double yoffset) {
+    const Catalogo::Panel p = panelCatalogo(width);
+    if (!Catalogo::enPanel(p, mx, my)) return false;
+    catalogoAlDia();
+    if (yoffset != 0.0) g_catalogo.e.rueda(g_catalogo.datos, yoffset > 0.0 ? -2 : 2);
+    return true;
+}
 
 void dibujarRefineria(GLFWwindow* window, int width, int height) {
     const RefineriaUI u = refineriaUI(width, height);
@@ -44227,8 +48326,442 @@ void abrirRefineria(GameState* state) {
     state->mouseRightPressed = false;
 }
 
+// ============================================================================
+// ⭐ LA PANTALLA DEL HORNO
+// ============================================================================
+// PEDIDO: "que al darle clic derecho te abra una seccion donde tenga 6
+// casillas, 3 del lado derecho y las otras 3 del lado izquierdo": a la DERECHA
+// los dos ingredientes y, debajo, el combustible; a la IZQUIERDA los tres
+// productos. Va donde la rejilla de crafteo, al lado del inventario.
+//
+// El horno guarda lo suyo (g_hornos) y sigue cociendo con la pantalla cerrada:
+// al cerrarla no vuelve nada al inventario.
+static_assert(Horno::TOPE_PILA == MAX_STACK_SIZE, "la casilla del horno cabe lo que una del inventario");
+struct HornoLayout {
+    float xSal, xEnt, y[3], lado;
+};
+static HornoLayout hornoLayout(int width) {
+    using namespace InventarioLayout;
+    HornoLayout u;
+    u.lado = CRAFT_SLOT_SIZE;
+    u.xSal = craftStartX((float)width);
+    u.xEnt = u.xSal + 170.0f;
+    u.y[0] = CRAFT_START_Y;
+    u.y[1] = CRAFT_START_Y + 65.0f;
+    u.y[2] = CRAFT_START_Y + 130.0f;
+    return u;
+}
+static const char* nombreDeIngrediente(int ing) {
+    switch (ing) {
+        case Horno::CUALQUIER_TRONCO: return "TRONCO";
+        case Horno::CUALQUIER_TABLON: return "TABLONES";
+        case Horno::CUALQUIER_HOJA:   return "HOJAS";
+        case Horno::CUALQUIER_RAMA:   return "RAMA";
+        default:                      return NombreItem::nombreDeItem((BlockType)ing);
+    }
+}
+
+void dibujarHorno(GLFWwindow* window, int width, int height) {
+    (void)height;
+    const HornoLayout u = hornoLayout(width);
+    Horno::Estado& e = g_hornos[g_hornoUI.pos];
+    double mxd, myd;
+    glfwGetCursorPos(window, &mxd, &myd);
+    const float mx = (float)mxd, my = (float)myd;
+    auto dentro = [&](float x, float y, float w, float h) { return mx >= x && mx <= x + w && my >= y && my <= y + h; };
+    auto centrado = [&](const char* t, float cx, float y, float tam) {
+        renderText(t, cx - (float)strlen(t) * tam * 0.35f, y, tam);
+    };
+    const float L = u.lado;
+    glDisable(GL_TEXTURE_2D);
+
+    // La cabecera: tapa el titulo del inventario y pone el suyo.
+    glColor4f(0.07f, 0.06f, 0.05f, 1.0f);
+    rectRef(0.0f, 0.0f, (float)width, InventarioLayout::START_Y - 6.0f);
+    glColor4f(1.0f, 0.60f, 0.25f, 1.0f);
+    centrado("HORNO DE BARRO", width / 2.0f, 40.0f, 24.0f);
+
+    // El fondo del panel.
+    const float px0 = u.xSal - 14.0f, px1 = u.xEnt + L + 14.0f;
+    const float py0 = u.y[0] - 34.0f, py1 = u.y[2] + L + 12.0f;
+    glColor4f(0.10f, 0.07f, 0.05f, 0.95f);
+    rectRef(px0, py0, px1, py1);
+    glColor4f(0.80f, 0.45f, 0.22f, 1.0f);
+    bordeRef(px0, py0, px1, py1);
+
+    auto casilla = [&](const Horno::Pila& p, float x, float y, const char* rotulo, bool esSalida) {
+        const bool sobre = dentro(x, y, L, L);
+        glDisable(GL_TEXTURE_2D);
+        glColor4f(sobre ? 0.36f : 0.22f, sobre ? 0.28f : 0.17f, sobre ? 0.20f : 0.13f, 0.96f);
+        rectRef(x, y, x + L, y + L);
+        if (esSalida) glColor4f(1.0f, 0.80f, 0.35f, 1.0f);
+        else glColor4f(0.78f, 0.66f, 0.55f, 1.0f);
+        glLineWidth(2.0f);
+        bordeRef(x, y, x + L, y + L);
+        glLineWidth(1.0f);
+        if (rotulo) {
+            glColor4f(0.88f, 0.82f, 0.72f, 1.0f);
+            centrado(rotulo, x + L / 2.0f, y - 12.0f, 8.0f);
+        }
+        if (!p.vacia()) {
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            drawItemIcon(p.tipo, x + L / 2.0f, y + L / 2.0f, L * 0.7f);
+            glDisable(GL_TEXTURE_2D);
+            if (p.n > 1) {
+                char b[16];
+                snprintf(b, sizeof(b), "%d", p.n);
+                glColor4f(0.0f, 0.0f, 0.0f, 0.9f);
+                renderText(b, x + L - (float)strlen(b) * 8.4f - 3.0f, y + L - 14.0f, 12.0f);
+                glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+                renderText(b, x + L - (float)strlen(b) * 8.4f - 4.0f, y + L - 15.0f, 12.0f);
+            }
+        }
+    };
+    // A la IZQUIERDA lo que sale; a la DERECHA lo que entra y el combustible.
+    for (int i = 0; i < Horno::SALIDAS; ++i) casilla(e.salida[i], u.xSal, u.y[i], i == 0 ? "RESULTADO" : nullptr, true);
+    casilla(e.entrada[0], u.xEnt, u.y[0], "COMBINAR", false);
+    casilla(e.entrada[1], u.xEnt, u.y[1], "CON", false);
+    casilla(e.combustible, u.xEnt, u.y[2], "COMBUSTIBLE", false);
+
+    // La flecha, de derecha a izquierda, que se llena segun cuece.
+    const int ir = Horno::recetaDe(e);
+    const Horno::Aviso aviso = Horno::avisoDe(e);
+    glDisable(GL_TEXTURE_2D);
+    {
+        const float a = u.xSal + L + 16.0f, b = u.xEnt - 12.0f;
+        const float cy = (u.y[0] + u.y[1] + L) / 2.0f;
+        glColor4f(0.30f, 0.26f, 0.22f, 1.0f);
+        rectRef(a + 14.0f, cy - 4.0f, b, cy + 4.0f);
+        glBegin(GL_TRIANGLES);
+        glVertex2f(a, cy); glVertex2f(a + 16.0f, cy - 12.0f); glVertex2f(a + 16.0f, cy + 12.0f);
+        glEnd();
+        if (ir >= 0 && e.avance > 0.0f) {
+            float k = e.avance / Horno::receta(ir).segundos;
+            k = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k);
+            const float hasta = b - (b - a) * k;
+            glColor4f(1.0f, 0.62f, 0.18f, 1.0f);
+            rectRef((std::max)(hasta, a + 14.0f), cy - 4.0f, b, cy + 4.0f);
+            if (hasta < a + 16.0f) {
+                glBegin(GL_TRIANGLES);
+                glVertex2f(a, cy); glVertex2f(a + 16.0f, cy - 12.0f); glVertex2f(a + 16.0f, cy + 12.0f);
+                glEnd();
+            }
+        }
+    }
+    // La llama: una barra junto al combustible que baja segun se consume, del
+    // color del calor que da (rojo bajo, naranja medio, amarillo claro alto).
+    {
+        const float x0 = u.xEnt - 26.0f, x1 = u.xEnt - 12.0f, y0 = u.y[2], y1 = u.y[2] + L;
+        glColor4f(0.20f, 0.16f, 0.13f, 1.0f);
+        rectRef(x0, y0, x1, y1);
+        if (e.ardiendo() && e.fuegoTotal > 0.0f) {
+            float k = e.fuego / e.fuegoTotal;
+            k = k < 0.0f ? 0.0f : (k > 1.0f ? 1.0f : k);
+            if (e.calor >= Horno::CALOR_ALTO) glColor4f(1.0f, 0.92f, 0.45f, 1.0f);
+            else if (e.calor == Horno::CALOR_MEDIO) glColor4f(1.0f, 0.58f, 0.15f, 1.0f);
+            else glColor4f(0.88f, 0.28f, 0.12f, 1.0f);
+            rectRef(x0, y1 - (y1 - y0) * k, x1, y1);
+        }
+        glColor4f(0.80f, 0.45f, 0.22f, 1.0f);
+        bordeRef(x0, y0, x1, y1);
+    }
+
+    // Debajo: que pasa y por que.
+    const float tx = px0, ty = py1 + 10.0f;
+    char linea[160];
+    if (e.ardiendo()) {
+        snprintf(linea, sizeof(linea), "FUEGO: CALOR %s, %d S", Horno::nombreDeCalor(e.calor), (int)(e.fuego + 0.99f));
+        glColor4f(1.0f, 0.70f, 0.30f, 1.0f);
+    } else {
+        const Horno::Combustible c = Horno::combustibleDe(e.combustible.tipo);
+        if (!e.combustible.vacia() && c.sirve())
+            snprintf(linea, sizeof(linea), "%s: CALOR %s, %d S CADA UNO", c.mineral ? "MINERAL" : "VEGETAL",
+                     Horno::nombreDeCalor(c.calor), (int)c.segundos);
+        else
+            snprintf(linea, sizeof(linea), "APAGADO");
+        glColor4f(0.78f, 0.74f, 0.68f, 1.0f);
+    }
+    renderText(linea, tx, ty, 10.0f);
+
+    if (ir >= 0) {
+        const Horno::Receta& r = Horno::receta(ir);
+        snprintf(linea, sizeof(linea), "SALE: %s X%d (CALOR %s)", NombreItem::nombreDeItem(r.sale), r.cuantas,
+                 Horno::nombreDeCalor(r.calor));
+        glColor4f(0.70f, 1.0f, 0.65f, 1.0f);
+        renderText(linea, tx, ty + 16.0f, 10.0f);
+    }
+    const char* msg = nullptr;
+    switch (aviso) {
+        case Horno::FALTA_INGREDIENTE: msg = (e.entrada[0].vacia() && e.entrada[1].vacia())
+                                                 ? "PON DOS COSAS PARA COMBINAR" : nullptr; break;
+        case Horno::NO_COMBINAN:       msg = "ESTAS DOS COSAS NO COMBINAN"; break;
+        case Horno::FALTA_COMBUSTIBLE: msg = "FALTA COMBUSTIBLE"; break;
+        case Horno::FALTA_CALOR:       msg = "FALTA CALOR: USA UN COMBUSTIBLE MAS FUERTE"; break;
+        case Horno::SALIDA_LLENA:      msg = "NO CABE: RECOGE EL RESULTADO"; break;
+        default: break;
+    }
+    if (msg) {
+        glColor4f(0.98f, 0.62f, 0.45f, 1.0f);
+        renderText(msg, tx, ty + (ir >= 0 ? 32.0f : 16.0f), 10.0f);
+    }
+    // Con un solo ingrediente puesto: con que se puede combinar.
+    if (e.entrada[0].vacia() != e.entrada[1].vacia()) {
+        const BlockType puesto = e.entrada[0].vacia() ? e.entrada[1].tipo : e.entrada[0].tipo;
+        float y = ty + 16.0f;
+        int n = 0;
+        std::vector<std::string> dichas;
+        for (int i = 0; i < Horno::NUM_RECETAS && n < 8; ++i) {
+            const Horno::Receta& r = Horno::receta(i);
+            int otro = 0;
+            if (Horno::casa(r.a, puesto)) otro = r.b;
+            else if (Horno::casa(r.b, puesto)) otro = r.a;
+            else continue;
+            if (n == 0) {
+                glColor4f(0.88f, 0.82f, 0.72f, 1.0f);
+                renderText("COMBINA CON:", tx, y, 10.0f);
+                y += 15.0f;
+            }
+            snprintf(linea, sizeof(linea), "%s = %s", nombreDeIngrediente(otro), NombreItem::nombreDeItem(r.sale));
+            // El cobre crudo y el del suelo se llaman igual: una linea basta.
+            if (std::find(dichas.begin(), dichas.end(), std::string(linea)) != dichas.end()) continue;
+            dichas.push_back(linea);
+            glColor4f(0.70f, 0.90f, 1.0f, 1.0f);
+            renderText(linea, tx, y, 9.0f);
+            y += 13.0f;
+            ++n;
+        }
+        if (n == 0) {
+            glColor4f(0.98f, 0.62f, 0.45f, 1.0f);
+            renderText("ESTO NO SE COMBINA CON NADA", tx, y, 10.0f);
+        }
+    }
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+}
+
+// Un clic en la pantalla del horno (fuera de las casillas del inventario).
+void clicHorno(float mx, float my, int width, bool izquierdo) {
+    const HornoLayout u = hornoLayout(width);
+    Horno::Estado& e = g_hornos[g_hornoUI.pos];
+    InventorySlot& mano = g_gameState->heldSlot;
+    const float L = u.lado;
+    auto dentro = [&](float x, float y) { return mx >= x && mx <= x + L && my >= y && my <= y + L; };
+    // Dejar o coger en una casilla de entrada: con el izquierdo todo, con el
+    // derecho de uno en uno. Las herramientas no entran al horno.
+    auto mover = [&](Horno::Pila& c) {
+        if (!mano.isEmpty() && esHerramientaGastable(mano.blockType)) return;
+        if (izquierdo || mano.isEmpty()) {
+            if (!mano.isEmpty() && !c.vacia() && mano.blockType == c.tipo) {
+                const int cabe = (std::min)(Horno::TOPE_PILA - c.n, mano.count);
+                c.n += cabe;
+                mano.count -= cabe;
+            } else {
+                const Horno::Pila vieja = c;
+                c = Horno::Pila();
+                if (!mano.isEmpty()) { c.tipo = mano.blockType; c.n = mano.count; }
+                mano = InventorySlot();
+                if (!vieja.vacia()) { mano.blockType = vieja.tipo; mano.count = vieja.n; }
+            }
+        } else if (c.vacia() || (c.tipo == mano.blockType && c.n < Horno::TOPE_PILA)) {
+            if (c.vacia()) { c.tipo = mano.blockType; c.n = 0; }
+            c.n += 1;
+            mano.count -= 1;
+        }
+        mano.normalizar();
+        c.normalizar();
+    };
+    // De una casilla de resultado solo se saca.
+    auto sacar = [&](Horno::Pila& c) {
+        if (c.vacia()) return;
+        if (mano.isEmpty()) {
+            mano = InventorySlot();
+            mano.blockType = c.tipo;
+            mano.count = c.n;
+            c = Horno::Pila();
+        } else if (mano.blockType == c.tipo) {
+            const int cabe = (std::min)(MAX_STACK_SIZE - mano.count, c.n);
+            mano.count += cabe;
+            c.n -= cabe;
+            c.normalizar();
+        }
+    };
+    for (int i = 0; i < Horno::SALIDAS; ++i)
+        if (dentro(u.xSal, u.y[i])) { sacar(e.salida[i]); return; }
+    for (int i = 0; i < Horno::ENTRADAS; ++i)
+        if (dentro(u.xEnt, u.y[i])) { mover(e.entrada[i]); return; }
+    if (dentro(u.xEnt, u.y[2])) {
+        // Aqui solo entra algo que arda (o se saca lo que hay).
+        if (mano.isEmpty() || Horno::combustibleDe(mano.blockType).sirve()) mover(e.combustible);
+    }
+}
+
+// Abre el horno de esa casilla (el inventario con su panel).
+void abrirHorno(GameState* state, const Vec3i& pos) {
+    GLFWwindow* window = glfwGetCurrentContext();
+    g_hornoUI.abierto = true;
+    g_hornoUI.pos = pos;
+    g_hornos[pos];   // que exista
+    state->inventoryOpen = true;
+    if (g_playerController) g_playerController->getInput().cancelDoubleTapSprint();
+    state->cursorLocked = false;
+    if (window) glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+    state->mouseLeftPressed = false;
+    state->mouseRightPressed = false;
+}
+
+// Los cristales de mineral que se quedan sin su roca: caen, con todo lo suyo.
+// PEDIDO: "los minerales no tienes que romper el bloque de piedra donde esten;
+// si lo haces te da todos los cristales".
+// Para el banco: los tres tipos de item suelto mas repetidos, y cuantos son dejados.
+std::string censoItemsBanco(GameState* state) {
+    std::map<int, int> c;
+    int tirados = 0;
+    for (const ItemEntity& it : state->items) { ++c[(int)it.blockType]; if (it.tirado) ++tirados; }
+    std::vector<std::pair<int, int>> v;
+    for (const auto& par : c) v.push_back({ par.second, par.first });
+    std::sort(v.rbegin(), v.rend());
+    std::string s = "dejados " + std::to_string(tirados);
+    for (size_t i = 0; i < v.size() && i < 4; ++i) {
+        const char* n = NombreItem::nombreDeItem((BlockType)v[i].second);
+        s += ", " + std::to_string(v[i].first) + " " + (n ? n : "?");
+    }
+    return s;
+}
+
+void actualizarCristales(GameState* state) {
+    std::vector<Vec3i> quitadas;
+    {
+        std::lock_guard<std::mutex> lk(g_hornosQuitadosMutex);
+        if (g_rocaQuitada.empty()) return;
+        quitadas.swap(g_rocaQuitada);
+    }
+    static const int D[6][3] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
+    for (const Vec3i& p : quitadas) {
+        for (const auto& d : D) {
+            const int cx = p.x + d[0], cy = p.y + d[1], cz = p.z + d[2];
+            const BlockType b = state->world.getBlock(cx, cy, cz);
+            if (!Mineral::esCristal(b)) continue;
+            int rx, ry, rz;
+            Mineral::rocaDe(Mineral::agarreDe(b), rx, ry, rz);
+            if (cx + rx != p.x || cy + ry != p.y || cz + rz != p.z) continue;     // agarrado a otra
+            const Vec3 pos((float)cx + 0.5f, (float)cy + 0.5f, (float)cz + 0.5f);
+            for (int i = 0; i < Mineral::cuantoDa(b); ++i)
+                state->spawnItem(pos, Mineral::itemDe(Mineral::especieDe(b)));
+            state->world.setBlock(cx, cy, cz, BLOCK_AIR);
+        }
+    }
+}
+
+// ============================================================================
+// ⭐ EL SONIDO DEL HORNO COCIENDO
+// ============================================================================
+// PEDIDO: "anade este sonido al horno cuando esta cocinando [...] y
+// conviertelo en mp3". El sonido es sounds/efectos/horno cocinando.mp3 (sacado
+// del video con tools/mp4_a_mp3.ps1). Suena en bucle mientras haya un horno
+// COCIENDO cerca, mas fuerte cuanto mas cerca, y se apaga al acabar o alejarse.
+// Va por MCI, como la musica (los codecs de mp3 del sistema), con su alias.
+// `cerrar`: al salir del juego.
+constexpr float HORNO_SE_OYE_A_FABRICA = 14.0f;
+float HORNO_SE_OYE_A = HORNO_SE_OYE_A_FABRICA;   // OPCIONES lo ajusta      // bloques
+constexpr float HORNO_VOLUMEN_FABRICA = 0.70f;
+float HORNO_VOLUMEN = HORNO_VOLUMEN_FABRICA;   // OPCIONES lo ajusta
+inline float volumenDeHorno(float distancia) {
+    if (distancia >= HORNO_SE_OYE_A) return 0.0f;
+    const float k = 1.0f - distancia / HORNO_SE_OYE_A;
+    return k * k * (3.0f - 2.0f * k) * HORNO_VOLUMEN;
+}
+void sonarHornos(GameState* state, float dt, bool cerrar) {
+    static bool abierto = false, sinArchivo = false;
+    static float nivel = 0.0f;
+    static int ultimoVolumen = -1;
+    auto apagar = [&]() {
+        if (!abierto) return;
+        mciSendStringW(L"stop vw_horno", nullptr, 0, nullptr);
+        mciSendStringW(L"close vw_horno", nullptr, 0, nullptr);
+        abierto = false;
+        ultimoVolumen = -1;
+    };
+    if (cerrar || !state) { apagar(); return; }
+
+    // El horno que esta cociendo mas cerca.
+    float objetivo = 0.0f;
+    if (state->screenState == SCREEN_IN_GAME && !state->isPaused) {
+        const Vec3 pj = state->player.position;
+        for (const auto& h : g_hornos) {
+            if (!h.second.ardiendo() || Horno::avisoDe(h.second) != Horno::COCIENDO) continue;
+            const float dx = (float)h.first.x + 0.5f - pj.x, dy = (float)h.first.y + 0.5f - (pj.y + 1.0f),
+                        dz = (float)h.first.z + 0.5f - pj.z;
+            const float v = volumenDeHorno(std::sqrt(dx * dx + dy * dy + dz * dz));
+            if (v > objetivo) objetivo = v;
+        }
+    }
+    // Sube y baja suave, no de golpe.
+    const float paso = dt * 3.0f;
+    if (nivel < objetivo) nivel = (std::min)(objetivo, nivel + paso);
+    else nivel = (std::max)(objetivo, nivel - paso);
+
+    if (nivel > 0.0f && !abierto && !sinArchivo) {
+        const std::wstring ruta = std::filesystem::path(gamePath("sounds/efectos/horno cocinando.mp3")).wstring();
+        std::error_code ec;
+        if (!std::filesystem::exists(ruta, ec)) { sinArchivo = true; return; }
+        const std::wstring abrir = L"open \"" + ruta + L"\" type mpegvideo alias vw_horno";
+        if (mciSendStringW(abrir.c_str(), nullptr, 0, nullptr) != 0) { sinArchivo = true; return; }
+        abierto = true;
+        mciSendStringW(L"setaudio vw_horno volume to 0", nullptr, 0, nullptr);
+        mciSendStringW(L"play vw_horno repeat", nullptr, 0, nullptr);
+    }
+    if (!abierto) return;
+    if (nivel <= 0.0f) { apagar(); return; }
+    const int mil = (int)(nivel * 1000.0f);
+    if (mil != ultimoVolumen) {
+        ultimoVolumen = mil;
+        const std::wstring cmd = L"setaudio vw_horno volume to " + std::to_wstring(mil);
+        mciSendStringW(cmd.c_str(), nullptr, 0, nullptr);
+    }
+}
+
+// Los hornos, `dt` segundos despues: cuecen (tambien con la pantalla cerrada),
+// el bloque se enciende o se apaga con su fuego, y el que ya no es un horno
+// suelta lo que tenia dentro.
+void actualizarHornos(GameState* state, float dt) {
+    if (dt <= 0.0f) return;
+    if (dt > 1.0f) dt = 1.0f;
+    std::vector<Vec3i> quitados;
+    {
+        std::lock_guard<std::mutex> lk(g_hornosQuitadosMutex);
+        quitados.swap(g_hornosQuitados);
+    }
+    for (const Vec3i& p : quitados) {
+        auto it = g_hornos.find(p);
+        if (it == g_hornos.end()) continue;
+        const Vec3 donde((float)p.x + 0.5f, (float)p.y + 0.5f, (float)p.z + 0.5f);
+        auto tirar = [&](const Horno::Pila& pila) {
+            for (int i = 0; i < pila.n && !pila.vacia(); ++i) state->spawnItem(donde, pila.tipo);
+        };
+        for (const Horno::Pila& pila : it->second.entrada) tirar(pila);
+        tirar(it->second.combustible);
+        for (const Horno::Pila& pila : it->second.salida) tirar(pila);
+        g_hornos.erase(it);
+        if (g_hornoUI.abierto && g_hornoUI.pos == p) g_hornoUI.abierto = false;
+    }
+    for (auto it = g_hornos.begin(); it != g_hornos.end();) {
+        Horno::Estado& e = it->second;
+        const Vec3i p = it->first;
+        const int hechas = Horno::paso(e, dt);
+        if (hechas > 0) g_estad.sumar(Estadisticas::ITEMS_FABRICADOS, hechas);
+        const BlockType b = state->world.getBlock(p.x, p.y, p.z);
+        // Se enciende o se apaga SIN cambiar hacia donde mira.
+        if (esHorno(b) && esHornoEncendido(b) != e.ardiendo())
+            state->world.setBlock(p.x, p.y, p.z, hornoCon(giroDeHorno(b), e.ardiendo()));
+        const bool abierto = g_hornoUI.abierto && g_hornoUI.pos == p;
+        if (e.vacio() && !e.ardiendo() && !abierto) it = g_hornos.erase(it);
+        else ++it;
+    }
+}
+
 void cerrarInventario(GLFWwindow* window) {
     g_gameState->inventoryOpen = false;
+    // El horno se queda con lo suyo: solo se cierra su pantalla.
+    g_hornoUI.abierto = false;
 
     // Al cerrar la mesa de refineria, lo que quede en sus casillas vuelve al
     // inventario (o cae al suelo si no cabe): no se pierde nada.
@@ -44251,6 +48784,15 @@ void cerrarInventario(GLFWwindow* window) {
     }
 
     // Al cerrar el inventario, devolver el item del cursor al inventario
+    // (Una pila INFINITA del creativo no pasa por addItem: repartiria un
+    // millon de unidades en mas de cinco mil casillas. Va a la primera libre
+    // de las 45, y si no hay, se suelta sin mas: en el catalogo sigue.)
+    if (isInfiniteStack(g_gameState->heldSlot.count)) {
+        Inventory& inv = g_gameState->inventory;
+        for (int k = 0; k < Inventory::SLOTS && k < inv.total(); ++k)
+            if (inv.slots[(size_t)k].isEmpty()) { inv.slots[(size_t)k] = g_gameState->heldSlot; break; }
+        g_gameState->heldSlot.vaciar();
+    }
     if (!g_gameState->heldSlot.isEmpty()) {
         if (!g_gameState->inventory.addItem(g_gameState->heldSlot.blockType, g_gameState->heldSlot.count)) {
             // Si no cabe en el inventario, hacer spawn del item en el mundo
@@ -44265,6 +48807,80 @@ void cerrarInventario(GLFWwindow* window) {
     g_gameState->cursorLocked = true;
     g_gameState->firstMouse = true;
     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
+}
+
+// ¿Se esta escribiendo en un campo de texto de un menu? Cada bandera solo vale
+// en la pantalla donde esta su campo: fuera de ella es un resto y no cuenta.
+static bool campoDeTextoActivo(const GameState* s) {
+    if (!s) return false;
+    if (s->isEditingWorldName && s->screenState == SCREEN_WORLD_SELECT) return true;
+    if ((s->isEditingNewWorldName || s->isEditingNewWorldSeed) && s->screenState == SCREEN_WORLD_CREATE) return true;
+    return false;
+}
+// Al entrar a un mundo no queda ningun campo de texto "abierto".
+static void soltarCamposDeTexto(GameState* s) {
+    if (!s) return;
+    s->isEditingWorldName = false;
+    s->isEditingNewWorldName = false;
+    s->isEditingNewWorldSeed = false;
+    s->renombrandoEnPausa = false;
+    s->backspacePressed = false;
+    g_catalogo.e.escribiendo = false;
+}
+
+// ============================================================================
+// ⭐ LAS TECLAS A LA MEDIDA (OPCIONES > TECLAS y ATAJOS)
+// ============================================================================
+// El juego entero esta escrito con las teclas de fabrica (W, E, F3...). En vez
+// de tocar cada sitio, aqui se TRADUCE la tecla pulsada a la de fabrica de la
+// accion que el jugador le dio: si INVENTARIO va en la I, pulsar I llega como
+// E. Y la tecla de fabrica de una accion movida deja de hacer nada (llega como
+// GLFW_KEY_UNKNOWN), para que la E no siga abriendo el inventario.
+// Solo se traduce jugando: escribiendo un nombre, las letras son letras.
+int g_traduceTecla[GLFW_KEY_LAST + 1];
+bool g_traduceTeclaListo = false;
+
+void rehacerTeclas() {
+    for (int k = 0; k <= GLFW_KEY_LAST; ++k) g_traduceTecla[k] = k;
+    static const int ACCIONES[] = {
+        Opciones::T_ADELANTE, Opciones::T_ATRAS, Opciones::T_IZQUIERDA, Opciones::T_DERECHA,
+        Opciones::T_SALTAR, Opciones::T_INVENTARIO, Opciones::T_SOLTAR, Opciones::T_RECOGER,
+        Opciones::T_GESTO, Opciones::T_DORMIR, Opciones::T_VOLAR, Opciones::T_RECARGAR,
+        Opciones::T_PANTALLA, Opciones::T_OCULTAR_HUD, Opciones::T_DEPURAR, Opciones::T_HITBOX,
+        Opciones::T_HOTBAR_DEBUG, Opciones::T_RENDIMIENTO, Opciones::T_AGUA };
+    // 1) La tecla de fabrica de cada accion movida se queda muda...
+    for (int id : ACCIONES) {
+        const int fabrica = Opciones::codigoTecla(Opciones::def(id).porDefecto);
+        const int elegida = Opciones::tecla(g_opciones, id);
+        if (elegida != fabrica && fabrica >= 0 && fabrica <= GLFW_KEY_LAST)
+            g_traduceTecla[fabrica] = GLFW_KEY_UNKNOWN;
+    }
+    // 2) ...y la elegida hace lo que hacia aquella.
+    for (int id : ACCIONES) {
+        const int fabrica = Opciones::codigoTecla(Opciones::def(id).porDefecto);
+        const int elegida = Opciones::tecla(g_opciones, id);
+        if (elegida != fabrica && elegida >= 0 && elegida <= GLFW_KEY_LAST)
+            g_traduceTecla[elegida] = fabrica;
+    }
+    g_traduceTeclaListo = true;
+}
+
+// Las teclas de depuracion y F11 cambian cosas que tambien estan en las
+// opciones: se anotan alli para que el boton diga lo mismo que el juego.
+void anotarOpcion(int id, int valor) {
+    if (g_opciones[id] == valor) return;
+    g_opciones.v[id] = valor;
+    Opciones::guardar(g_opciones, rutaOpciones());
+}
+void anotarDepuracion() {
+    anotarOpcion(Opciones::DBG_HITBOX, g_playerDebug.showHitbox ? 1 : 0);
+    anotarOpcion(Opciones::DBG_VELOCIDAD, g_playerDebug.showVelocity ? 1 : 0);
+    anotarOpcion(Opciones::DBG_NORMALES, g_playerDebug.showNormals ? 1 : 0);
+    anotarOpcion(Opciones::DBG_DIRECCION, g_playerDebug.showMoveDir ? 1 : 0);
+    anotarOpcion(Opciones::DBG_ESTADO, g_playerDebug.showStateText ? 1 : 0);
+    anotarOpcion(Opciones::DBG_RENDIMIENTO, Profiler::isVisible() ? 1 : 0);
+    anotarOpcion(Opciones::DBG_AGUA, g_hidroDebug ? 1 : 0);
+    anotarOpcion(Opciones::DBG_HOTBAR, DEBUG_HOTBAR ? 1 : 0);
 }
 
 void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods) {
@@ -44405,11 +49021,57 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
     //
     // Es una regla general, no un parche por tecla: cualquier atajo que se
     // añada en el futuro queda protegido sin tocar nada de esto.
-    if (g_gameState->isEditingWorldName ||
-        g_gameState->isEditingNewWorldName ||
-        g_gameState->isEditingNewWorldSeed) {
+    // ⭐ BUG: "cuando creo un nuevo mundo, en survival, el personaje ni nada
+    // me deja interactuar". La pantalla de crear mundo se abre YA escribiendo
+    // el nombre (isEditingNewWorldName = true) y el boton CREAR MUNDO no lo
+    // apagaba. Esta guarda miraba la bandera sin mirar en que pantalla se
+    // estaba, asi que ya dentro del juego seguia tragandose TODAS las teclas:
+    // ni moverse, ni E, ni ESC -- solo quedaba Alt+F4. Y pasaba siempre con un
+    // mundo nuevo, nunca al cargar uno guardado (que no pasa por esa pantalla).
+    //
+    // Tres cierres, para que no pueda volver:
+    //   1. aqui: una bandera de campo solo cuenta en la pantalla de SU campo;
+    //   2. al pulsar CREAR MUNDO se apagan (handleWorldCreateClick);
+    //   3. al entrar a cualquier mundo se apagan todas (soltarCamposDeTexto).
+    if (campoDeTextoActivo(g_gameState)) {
         return;
     }
+    // Lo mismo con el buscador del catalogo creativo: borrar, aceptar y
+    // cancelar; ninguna otra tecla hace de atajo (la E no cierra el inventario
+    // mientras se escribe "cobre").
+    if (g_catalogo.e.escribiendo) {
+        if (!(g_gameState->inventoryOpen && g_gameState->screenState == SCREEN_IN_GAME && !g_gameState->isPaused)) {
+            g_catalogo.e.escribiendo = false;
+        } else {
+            if (key == GLFW_KEY_BACKSPACE && action != GLFW_RELEASE) {
+                if (!g_catalogo.e.busca.empty()) Utf8::borrar(g_catalogo.e.busca);
+            } else if ((key == GLFW_KEY_ENTER || key == GLFW_KEY_KP_ENTER) && action == GLFW_PRESS) {
+                g_catalogo.e.escribiendo = false;
+            } else if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
+                // La primera vacia la busqueda; con la caja ya vacia, la suelta.
+                if (g_catalogo.e.busca.empty()) g_catalogo.e.escribiendo = false;
+                else g_catalogo.e.busca.clear();
+            }
+            return;
+        }
+    }
+
+    // Las teclas que el jugador eligio (ver rehacerTeclas). Despues de los
+    // campos de texto, que reciben la tecla tal cual.
+    if (g_traduceTeclaListo && key >= 0 && key <= GLFW_KEY_LAST) {
+        key = g_traduceTecla[key];
+        if (key == GLFW_KEY_UNKNOWN) return;
+    }
+
+    // F1 (o la que se elija): ocultar o mostrar el HUD, como en el menu de pausa.
+    if (key == GLFW_KEY_F1 && action == GLFW_PRESS && g_gameState->screenState == SCREEN_IN_GAME)
+        g_hudOculto = !g_hudOculto;
+
+    // En una seccion de las opciones, Esc vuelve a la pared de ladrillos (y
+    // solo desde la pared cierra las opciones, como antes).
+    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS &&
+        g_gameState->pauseMenuState == PAUSE_MENU_GRAPHICS && opcionesEscVuelveALaPared())
+        return;
 
     if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS) {
         // ⭐ CON EL INVENTARIO ABIERTO, ESC LO CIERRA (COMO E).
@@ -44469,6 +49131,7 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
     // Tecla F11 para pantalla completa
     if (key == GLFW_KEY_F11 && action == GLFW_PRESS) {
         alternarPantallaCompleta(window);
+        anotarOpcion(Opciones::PANTALLA_COMPLETA, g_isFullscreen ? 1 : 0);
     }
 
     // ========================================================================
@@ -44558,6 +49221,7 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
     // Tecla E para inventario
     if (key == GLFW_KEY_E && action == GLFW_PRESS && !g_gameState->isPaused) {
         g_gameState->inventoryOpen = !g_gameState->inventoryOpen;
+        g_catalogo.e.escribiendo = false;
         if (g_gameState->inventoryOpen) {
             g_estad.contar(Estadisticas::INVENTARIOS);
             // Cancelar el sprint por doble toque: al abrir el inventario el
@@ -44589,12 +49253,18 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
         g_playerDebug.toggleAll();
         std::cout << "Debug del jugador: "
                   << (g_playerDebug.anyEnabled() ? "ACTIVADO" : "desactivado") << std::endl;
+        anotarDepuracion();
     }
 
     // F4: solo la hitbox (menos intrusivo que el HUD completo)
     if (key == GLFW_KEY_F4 && action == GLFW_PRESS) {
         g_playerDebug.showHitbox = !g_playerDebug.showHitbox;
+        anotarDepuracion();
     }
+
+    // F8: el inspector hidrografico (PHWE). Dice que cuerpo de agua cubre la
+    // columna del jugador, su superficie, su fondo y lo hondo que es.
+    if (key == GLFW_KEY_F8 && action == GLFW_PRESS) { g_hidroDebug = !g_hidroDebug; anotarDepuracion(); }
 
     // F7: overlay de rendimiento (FPS, ms por fase, chunks, memoria).
     // El Profiler ya estaba compilado y enlazado, pero no tenia ni un solo
@@ -44604,6 +49274,7 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
         Profiler::toggle();
         std::cout << "Overlay de rendimiento: "
                   << (Profiler::isVisible() ? "ACTIVADO" : "desactivado") << std::endl;
+        anotarDepuracion();
     }
 
     // F6: DEBUG_HOTBAR — diagnóstico del renderizado de items.
@@ -44616,6 +49287,7 @@ void keyCallback(GLFWwindow* window, int key, int scancode, int action, int mods
                   << "/" << g_itemTextures.getCachedCount()
                   << "  | missing usados: " << g_itemTextures.getMissingUsed()
                   << std::endl;
+        anotarDepuracion();
     }
 
     // ⭐⭐⭐ NUEVO: Tecla V para toggle de vuelo libre en modo CREATIVO
@@ -44804,6 +49476,14 @@ void scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
     // van saliendo mas segun se llenan. La rueda es lo que deja llegar a
     // ellas, y se puede seguir bajando indefinidamente.
     if (g_gameState->inventoryOpen) {
+        // En creativo, sobre el catalogo, la rueda es suya.
+        if (g_gameState->currentGameMode == 1) {
+            double rx = 0.0, ry = 0.0;
+            int rw = 0, rh = 0;
+            glfwGetCursorPos(window, &rx, &ry);
+            glfwGetWindowSize(window, &rw, &rh);
+            if (ruedaCatalogo((float)rx, (float)ry, rw, yoffset)) return;
+        }
         Inventory& inv = g_gameState->inventory;
 
         // Hasta donde se puede bajar: la ultima fila que tiene algo, mas un
@@ -44850,47 +49530,98 @@ void scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
 }
 
 // ============================================================================
-// LA PANTALLA DE OPCIONES
+// ⭐ LA PANTALLA DE OPCIONES: UNA PARED DE 32 LADRILLOS
 // ============================================================================
-// Cuatro columnas (imagen, render, rendimiento, atmosfera) con dieciseis
-// botones. En cada uno: flecha izquierda, valor, flecha derecha. Los numericos
-// tienen ademas una barra que se puede arrastrar.
+// PEDIDO: "en las opciones optimizala para 32 botones en forma de pared de
+// ladrillo, y que tenga todos los botones una seccion propia que te lleva a
+// cada uno una seccion con 10 botones".
+//
+// DOS PANTALLAS:
+//   LA PARED     8 hileras de 4 ladrillos, cada hilera corrida medio ladrillo
+//                respecto a la de abajo (el aparejo "a soga" de una pared de
+//                verdad). Cada ladrillo es una SECCION (Opciones::Seccion) y
+//                lleva su nombre. Abajo, VOLVER al menu.
+//   LA SECCION   las 10 opciones de ese ladrillo en 2 columnas de 5, con el
+//                mismo control de siempre: flecha izquierda, valor, flecha
+//                derecha, y barra arrastrable en las numericas. Abajo,
+//                RESTABLECER (solo esta seccion) y VOLVER a la pared. Esc
+//                tambien vuelve a la pared.
+//
+// Que hay en cada seccion y que hace cada opcion vive en ui/Opciones.h (sin
+// OpenGL, con tests). Aqui solo la disposicion, el dibujo y los clics, y las
+// dos cosas las saca de la MISMA funcion de disposicion para que no se
+// desalineen nunca.
 
 int g_opcionArrastrada = -1;
+int g_seccionOpciones = -1;          // -1 = la pared; 0..31 = una seccion abierta
 
 struct CeldaUI { float x, y, w, h; };
 
 struct DisposicionOpciones {
-    CeldaUI celda[Opciones::NUM];
-    CeldaUI columna[Opciones::NUM_GRUPOS];   // solo x, y del titulo de grupo
+    // La pared.
+    CeldaUI ladrillo[Opciones::NUM_SECCIONES];
+    CeldaUI muro;                         // el fondo de mortero
+    float letraLadrillo;
+    // La seccion.
+    CeldaUI celda[Opciones::POR_SECCION];
+    CeldaUI restablecer;
+    // Las dos.
     CeldaUI volver;
     float tituloY;
 };
 
 // Una sola funcion para el dibujo y para los clics: asi no se desalinean.
 DisposicionOpciones disponerOpciones(int width, int height) {
-    DisposicionOpciones d;
-    constexpr float SEPARACION = 14.0f, ALTO = 50.0f, PASO = 58.0f;
-    float ancho = (width - 40.0f - 3 * SEPARACION) / 4.0f;
-    if (ancho > 280.0f) ancho = 280.0f;
-    const float total = 4 * ancho + 3 * SEPARACION;
-    const float x0 = (width - total) / 2.0f;
+    DisposicionOpciones d{};
+    const float W = (float)width, H = (float)height;
 
-    const float altoTotal = 56.0f + 30.0f + 5 * PASO + 24.0f + 50.0f;
-    float y0 = (height - altoTotal) / 2.0f;
+    // ---- La pared ----
+    // 4 ladrillos por hilera mas medio de corrimiento = 4,5 anchos; la junta
+    // (el mortero) es fija. El alto se ajusta para que quepan las 8 hileras.
+    constexpr int POR_HILERA = Opciones::NUM_SECCIONES / 8;
+    constexpr float JUNTA = 7.0f;
+    float lw = (W - 60.0f - (POR_HILERA - 0.5f) * JUNTA) / (POR_HILERA + 0.5f);
+    if (lw > 250.0f) lw = 250.0f;
+    float lh = (H - 56.0f - 24.0f - 50.0f - 40.0f - 7.0f * JUNTA) / 8.0f;
+    if (lh > 48.0f) lh = 48.0f;
+    if (lh < 24.0f) lh = 24.0f;
+    const float anchoMuro = POR_HILERA * lw + (POR_HILERA - 1) * JUNTA + (lw + JUNTA) / 2.0f;
+    const float altoMuro = 8.0f * lh + 7.0f * JUNTA;
+    const float altoTotal = 56.0f + altoMuro + 24.0f + 50.0f;
+    float y0 = (H - altoTotal) / 2.0f;
     if (y0 < 10.0f) y0 = 10.0f;
     d.tituloY = y0;
-    const float yGrupo = y0 + 56.0f;
-    const float yBotones = yGrupo + 30.0f;
-
-    int fila[Opciones::NUM_GRUPOS] = {};
-    for (int g = 0; g < Opciones::NUM_GRUPOS; ++g)
-        d.columna[g] = { x0 + g * (ancho + SEPARACION), yGrupo, ancho, 20.0f };
-    for (int i = 0; i < Opciones::NUM; ++i) {
-        const int g = Opciones::def(i).grupo;
-        d.celda[i] = { d.columna[g].x, yBotones + fila[g]++ * PASO, ancho, ALTO };
+    const float mx = (W - anchoMuro) / 2.0f, my = y0 + 56.0f;
+    d.muro = { mx - JUNTA, my - JUNTA, anchoMuro + 2.0f * JUNTA, altoMuro + 2.0f * JUNTA };
+    for (int s = 0; s < Opciones::NUM_SECCIONES; ++s) {
+        const int fila = s / POR_HILERA, col = s % POR_HILERA;
+        // Las hileras pares empiezan pegadas a la izquierda; las impares,
+        // medio ladrillo mas adentro: la junta vertical cae siempre en el
+        // centro del ladrillo de abajo.
+        const float corre = (fila % 2) ? (lw + JUNTA) / 2.0f : 0.0f;
+        d.ladrillo[s] = { mx + corre + col * (lw + JUNTA), my + fila * (lh + JUNTA), lw, lh };
     }
-    d.volver = { width / 2.0f - 150.0f, yBotones + 5 * PASO + 24.0f, 300.0f, 50.0f };
+    // La letra mas grande que deja el nombre mas largo dentro del ladrillo.
+    size_t largo = 1;
+    for (int s = 0; s < Opciones::NUM_SECCIONES; ++s)
+        largo = (std::max)(largo, Utf8::largo(Opciones::nombreSeccion(s)));
+    d.letraLadrillo = (std::min)((std::min)(14.0f, lh * 0.36f), (lw - 14.0f) / ((float)largo * 0.7f));
+
+    // ---- La seccion: 2 columnas de 5 ----
+    constexpr float SEP = 16.0f, ALTO = 50.0f, PASO = 60.0f;
+    float ancho = (W - 40.0f - SEP) / 2.0f;
+    if (ancho > 330.0f) ancho = 330.0f;
+    const float x0 = (W - (2.0f * ancho + SEP)) / 2.0f;
+    const float yb = y0 + 70.0f;
+    for (int k = 0; k < Opciones::POR_SECCION; ++k)
+        d.celda[k] = { x0 + (k % 2) * (ancho + SEP), yb + (k / 2) * PASO, ancho, ALTO };
+    const float yAbajo = yb + 5.0f * PASO + 18.0f;
+    d.restablecer = { W / 2.0f - 310.0f, yAbajo, 300.0f, 50.0f };
+
+    // VOLVER: en la pared, centrado bajo el muro; en la seccion, junto a
+    // RESTABLECER.
+    if (g_seccionOpciones < 0) d.volver = { W / 2.0f - 150.0f, my + altoMuro + 24.0f, 300.0f, 50.0f };
+    else                       d.volver = { W / 2.0f + 10.0f, yAbajo, 300.0f, 50.0f };
     return d;
 }
 
@@ -44913,15 +49644,187 @@ void aplicarDistanciaBarra(int nuevo) {
         g_gameState->world.pedirRecargaUrgente();
 }
 
+void aplicarOpcionEnVivo(int id);    // lo que no se lee cada frame (mas abajo)
+
 // Lo que no se lee en vivo se aplica aqui, y todo se guarda.
 void opcionCambiada(int id) {
     if (id == Opciones::DISTANCIA) {
         aplicarDistanciaBarra(g_opciones[Opciones::DISTANCIA]);
         return;
     }
-    if (id == Opciones::VSYNC) glfwSwapInterval(g_opciones[Opciones::VSYNC]);
-    if (id == Opciones::FPS_MINIMO) g_perfil.fpsMinimo = Opciones::fpsMinimo(g_opciones);
+    aplicarOpcionEnVivo(id);
     Opciones::guardar(g_opciones, rutaOpciones());
+}
+
+// ============================================================================
+// ⭐ LAS OPCIONES QUE NO SE LEEN CADA FRAME
+// ============================================================================
+// El HUD, la mira, el cielo, el clima o el sonido leen g_opciones al dibujar.
+// Lo demas vive en sistemas con sus propias constantes (la fisica del jugador,
+// las barras, el sueno, la temperatura, los pecaries...): aqui se les pasa
+// cada valor, SIEMPRE desde el de fabrica por el factor (nunca sobre lo que ya
+// tenian, que se iria acumulando). Con todo al 100 % queda lo de siempre.
+void aplicarAjustes() {
+    // ---- El jugador: CAMARA, MOVIMIENTO, SALTO y NADO ----
+    if (g_playerController) {
+        PlayerSys::MovementConfig& mc = g_playerController->getConfig();
+        // Los valores de fabrica, tomados la primera vez.
+        static PlayerSys::MovementConfig base;
+        static bool conBase = false;
+        if (!conBase) { base = mc; conBase = true; }
+        mc.walkSpeed       = base.walkSpeed * opF(Opciones::CAMINAR);
+        mc.sprintSpeed     = base.sprintSpeed * opF(Opciones::CORRER);
+        mc.crouchSpeed     = base.crouchSpeed * opF(Opciones::AGACHADO);
+        mc.sigiloSpeed     = base.sigiloSpeed * opF(Opciones::SIGILO);
+        mc.proneSpeed      = base.proneSpeed * opF(Opciones::TUMBADO);
+        mc.inspeccionSpeed = base.inspeccionSpeed * opF(Opciones::INSPECCION);
+        mc.swimSpeed       = base.swimSpeed * opF(Opciones::NADAR);
+        mc.flySpeed        = base.flySpeed * opF(Opciones::VUELO);
+        mc.flySprintSpeed  = base.flySprintSpeed * opF(Opciones::VUELO_RAPIDO);
+        mc.ladderSpeed     = base.ladderSpeed * opF(Opciones::ESCALERA);
+        mc.jumpHeight      = base.jumpHeight * opF(Opciones::SALTO_ALTURA);
+        mc.sprintJumpBoost = base.sprintJumpBoost * opF(Opciones::IMPULSO_CORRER);
+        mc.gravity         = base.gravity * opF(Opciones::GRAVEDAD);
+        mc.fallGravityMult = base.fallGravityMult * opF(Opciones::CAIDA_MULT);
+        mc.maxFallSpeed    = base.maxFallSpeed * opF(Opciones::CAIDA_MAX);
+        mc.coyoteTime      = base.coyoteTime * opF(Opciones::COYOTE);
+        mc.jumpBufferTime  = base.jumpBufferTime * opF(Opciones::SALTO_ANTICIPADO);
+        mc.groundAccel     = base.groundAccel * opF(Opciones::ACELERACION);
+        mc.groundFriction  = base.groundFriction * opF(Opciones::FRICCION);
+        mc.airAccel        = base.airAccel * opF(Opciones::CONTROL_AIRE);
+        mc.waterJumpSpeed  = base.waterJumpSpeed * opF(Opciones::NADO_SUBIR);
+        mc.waterGravity    = base.waterGravity * opF(Opciones::GRAVEDAD_AGUA);
+        mc.waterAccel      = base.waterAccel * opF(Opciones::ACEL_AGUA);
+        mc.waterFriction   = base.waterFriction * opF(Opciones::FRENO_AGUA);
+        mc.wadeDrag        = (std::min)(0.99f, base.wadeDrag * opF(Opciones::VADEO_FRENO));
+        mc.currentPush     = base.currentPush * opF(Opciones::CORRIENTE);
+        mc.stepHeight      = base.stepHeight * opF(Opciones::ESCALON);
+        mc.stepSmoothTime  = base.stepSmoothTime * opF(Opciones::TIEMPO_ESCALON);
+        mc.postureEyeRate  = base.postureEyeRate * opF(Opciones::RITMO_POSTURA);
+        mc.mouseSensitivity = g_gameState->mouseSensitivity * opF(Opciones::SENSIBILIDAD);
+        mc.invertY         = g_gameState->invertYAxis != opSi(Opciones::INVERTIR_Y);
+        mc.maxPitch        = opN(Opciones::PITCH_MAX) >= 90 ? base.maxPitch : (float)opN(Opciones::PITCH_MAX);
+        mc.enableCameraSmoothing = opSi(Opciones::SUAVIZADO);
+    }
+    // ---- VIDA, ENERGIA y el dano de la TEMPERATURA ----
+    {
+        BarrasJugador::Ajustes& a = BarrasJugador::ajustes;
+        a.caidaLibre = opF(Opciones::CAIDA_LIBRE);     a.danoCaida = opF(Opciones::DANO_CAIDA);
+        a.aire = opF(Opciones::AIRE);                  a.ahogo = opF(Opciones::AHOGO);
+        a.lava = opF(Opciones::LAVA);                  a.fuego = opF(Opciones::FUEGO);
+        a.temperatura = opF(Opciones::TEMP_DANO);      a.extrema = opF(Opciones::TEMP_EXTREMO);
+        a.esperaCurar = opF(Opciones::ESPERA_CURAR);   a.cura = opF(Opciones::CURACION);
+        a.curaDormido = opF(Opciones::CURA_DORMIDO);   a.danoGlobal = opF(Opciones::DANO_RECIBIDO);
+        a.gastoCorrer = opF(Opciones::GASTO_CORRER);   a.gastoNadar = opF(Opciones::GASTO_NADAR);
+        a.gastoGolpear = opF(Opciones::GASTO_GOLPEAR); a.gastoSalto = opF(Opciones::GASTO_SALTO);
+        a.recargaParado = opF(Opciones::RECARGA_PARADO); a.recargaDormido = opF(Opciones::RECARGA_DORMIDO);
+        a.recargaSigilo = opF(Opciones::RECARGA_SIGILO); a.energiaCurar = opF(Opciones::ENERGIA_CURAR);
+        a.energiaCorrer = opF(Opciones::ENERGIA_CORRER); a.recuperarAire = opF(Opciones::RECUPERAR_AIRE);
+    }
+    // ---- DORMIR ----
+    {
+        Dormir::Ajustes& d = Dormir::ajustes;
+        d.duracion = opF(Opciones::DURACION_SUENO);     d.temprano = opF(Opciones::SUENO_MINIMO);
+        d.bajada = opF(Opciones::BAJADA_CAMARA);        d.inclinacion = opF(Opciones::INCLINACION);
+        d.fundidoInicio = opF(Opciones::FUNDIDO_INICIO); d.fundidoFin = opF(Opciones::FUNDIDO_FIN);
+        d.horaAmanecer = Opciones::horaDespertarExtra(g_opciones);
+        d.horaTemprano = Opciones::horaTempranoExtra(g_opciones);
+        d.siesta = opF(Opciones::SIESTA);               d.siestaCorta = opF(Opciones::SIESTA_CORTA);
+    }
+    // ---- TEMPERATURA y sus efectos en pantalla ----
+    {
+        TemperaturaJugador::Ajustes& t = TemperaturaJugador::ajustes;
+        t.rapidez = opF(Opciones::TEMP_RAPIDEZ);  t.mojado = opF(Opciones::TEMP_MOJADO);  t.secado = opF(Opciones::TEMP_SECADO);
+        t.fuego = opF(Opciones::TEMP_FUEGO);      t.altura = opF(Opciones::TEMP_ALTURA);  t.lluvia = opF(Opciones::TEMP_LLUVIA);
+        t.agua = opF(Opciones::TEMP_AGUA);        t.moverse = opF(Opciones::TEMP_MOVERSE);
+        t.tinte = opF(Opciones::VELO_TEMPERATURA); t.vineta = opF(Opciones::VINETA);       t.temblor = opF(Opciones::TEMBLOR_FRIO);
+        t.ondulacion = opF(Opciones::ONDULACION_CALOR); t.campo = opF(Opciones::FOV_TEMPERATURA);
+    }
+    // ---- PRECIPITACION (lo que se ve caer) ----
+    {
+        Precipitacion::Ajustes& p = Precipitacion::ajustes;
+        p.cuanto[0] = opF(Opciones::GOTAS);  p.cuanto[1] = opF(Opciones::BOLAS_GRANIZO);
+        p.cuanto[2] = opF(Opciones::COPOS);  p.cuanto[3] = opF(Opciones::GRANOS_POLVO);
+        p.velocidad = opF(Opciones::CAIDA_VELOCIDAD); p.largo = opF(Opciones::GOTA_LARGO);
+        p.opacidad = opF(Opciones::GOTAS_OPACIDAD);   p.deriva = opF(Opciones::DERIVA);
+        p.meceo = opF(Opciones::MECEO_NIEVE);         p.noche = opF(Opciones::GOTAS_NOCHE);
+    }
+    // ---- PASOS ----
+    {
+        Audio::AjustesPasos& s = Audio::ajustesPasos;
+        s.caminar = opF(Opciones::PASOS_CAMINAR);   s.correr = opF(Opciones::PASOS_CORRER);
+        s.agachado = opF(Opciones::PASOS_AGACHADO); s.aterrizaje = opF(Opciones::PASOS_ATERRIZAJE);
+        s.zancada = opF(Opciones::ZANCADA);         s.zancadaCorrer = opF(Opciones::ZANCADA_CORRER);
+        s.zancadaAgachado = opF(Opciones::ZANCADA_AGACHADO);
+        s.tono = opF(Opciones::PASOS_TONO);         s.variacion = opF(Opciones::PASOS_VARIACION);
+        s.caidaQueSuena = opF(Opciones::CAIDA_QUE_SUENA);
+    }
+    // ---- FAUNA y PECARIES ----
+    {
+        namespace M = Fauna::PecariMovimiento;
+        namespace A = Fauna::PecariAmenaza;
+        M::VEL_ANDANDO = M::VEL_ANDANDO_FABRICA * opF(Opciones::PEC_ANDAR);
+        M::VEL_TROTANDO = M::VEL_TROTANDO_FABRICA * opF(Opciones::PEC_TROTAR);
+        M::VEL_GIRO = M::VEL_GIRO_FABRICA * opF(Opciones::PEC_GIRO);
+        M::ACELERACION = M::ACELERACION_FABRICA * opF(Opciones::PEC_ACELERACION);
+        // CONFIANZA llega a 175 %: 12,25 bloques, por debajo de la alarma (14).
+        M::RADIO_COMODO_BLOQUES = M::RADIO_COMODO_BLOQUES_FABRICA * opF(Opciones::CONFIANZA);
+        M::TIEMPO_DECISION_MIN = M::TIEMPO_DECISION_MIN_FABRICA * opF(Opciones::DECISION);
+        M::TIEMPO_DECISION_MAX = M::TIEMPO_DECISION_MAX_FABRICA * opF(Opciones::DECISION);
+        M::RADIO_DEAMBULAR = M::RADIO_DEAMBULAR_FABRICA * opF(Opciones::DEAMBULAR);
+        A::DISTANCIA_HUIDA_BASE = A::DISTANCIA_HUIDA_BASE_FABRICA * opF(Opciones::PEC_DISTANCIA_HUIDA);
+        A::VEL_HUIDA = A::VEL_HUIDA_FABRICA * opF(Opciones::PEC_HUIR);
+        A::DURACION_ALERTA = A::DURACION_ALERTA_FABRICA * opF(Opciones::PEC_ALERTA);
+        A::DURACION_DEFENSA = A::DURACION_DEFENSA_FABRICA * opF(Opciones::PEC_DEFENSA);
+        A::RADIO_ALARMA = A::RADIO_ALARMA_FABRICA * opF(Opciones::PEC_ALARMA);
+        A::RADIO_CRIA = A::RADIO_CRIA_FABRICA * opF(Opciones::PEC_CRIAS);
+        A::ALCANCE_EMBESTIDA = A::ALCANCE_EMBESTIDA_FABRICA * opF(Opciones::EMBESTIDA);
+        // Los niveles de detalle, siempre en orden (cerca < medio < lejos).
+        namespace L = Fauna::LOD;
+        L::DIST_LOD0 = L::DIST_LOD0_FABRICA * opF(Opciones::LOD_CERCA);
+        L::DIST_LOD1 = (std::max)(L::DIST_LOD0 + 1.0f, L::DIST_LOD1_FABRICA * opF(Opciones::LOD_MEDIO));
+        L::DIST_LOD2 = (std::max)(L::DIST_LOD1 + 1.0f, L::DIST_LOD2_FABRICA * opF(Opciones::LOD_LEJOS));
+        Fauna::PecariRepoblacion::DENSIDAD_OBJETIVO_IND_POR_BLOQUE2 =
+            Fauna::PecariRepoblacion::DENSIDAD_OBJETIVO_IND_POR_BLOQUE2_FABRICA * opF(Opciones::POBLACION);
+    }
+    // ---- MUNDO: lo que tardan las cosas en cambiar solas ----
+    PASTO_MUERE_SEG = PASTO_MUERE_SEG_FABRICA * opF(Opciones::PASTO_MUERE);
+    HOJA_PUDRIR_MIN = HOJA_PUDRIR_MIN_FABRICA * opF(Opciones::HOJAS_PUDRIR);
+    HOJA_PUDRIR_MAX = HOJA_PUDRIR_MAX_FABRICA * opF(Opciones::HOJAS_PUDRIR);
+    TIRAS_DESBABAR_SEG = TIRAS_DESBABAR_SEG_FABRICA * opF(Opciones::TIRAS_DESBABAR);
+    PENCA_SECAR_SEG = PENCA_SECAR_SEG_FABRICA * opF(Opciones::PENCA_SECAR);
+    AGUAMIEL_SEG = AGUAMIEL_SEG_FABRICA * opF(Opciones::AGUAMIEL);
+    TUNA_HORAS_MADURAR = TUNA_HORAS_MADURAR_FABRICA * opF(Opciones::TUNAS);
+    NUBES_CADA_S = Opciones::nubesCadaS(g_opciones);
+    if (g_gameState) g_gameState->autoSaveInterval = Opciones::autoguardadoSeg(g_opciones);
+    // ---- SONIDO ----
+    ::HORNO_SE_OYE_A = HORNO_SE_OYE_A_FABRICA * opF(Opciones::HORNO_DISTANCIA);
+    ::HORNO_VOLUMEN = HORNO_VOLUMEN_FABRICA * opF(Opciones::HORNO_VOLUMEN);
+    g_musica.activa = opSi(Opciones::MUSICA);
+    // ---- ATAJOS, TECLAS y RENDIMIENTO ----
+    PlayerSys::InputManager::DOUBLE_TAP_WINDOW = Opciones::dobleToque(g_opciones);
+    rehacerTeclas();
+    g_perfil.fpsMinimo = Opciones::fpsMinimo(g_opciones);
+    // ---- DEPURACION ----
+    g_playerDebug.showHitbox = opSi(Opciones::DBG_HITBOX);
+    g_playerDebug.showVelocity = opSi(Opciones::DBG_VELOCIDAD);
+    g_playerDebug.showNormals = opSi(Opciones::DBG_NORMALES);
+    g_playerDebug.showMoveDir = opSi(Opciones::DBG_DIRECCION);
+    g_playerDebug.showStateText = opSi(Opciones::DBG_ESTADO);
+    if (Profiler::isVisible() != opSi(Opciones::DBG_RENDIMIENTO)) Profiler::toggle();
+    g_hidroDebug = opSi(Opciones::DBG_AGUA);
+    DEBUG_HOTBAR = opSi(Opciones::DBG_HOTBAR);
+}
+
+// La opcion `id` acaba de cambiar (o -1, al arrancar: todas).
+void aplicarOpcionEnVivo(int id) {
+    aplicarAjustes();
+    GLFWwindow* ventana = glfwGetCurrentContext();
+    if (!ventana) return;
+    if (id == Opciones::VSYNC) glfwSwapInterval(g_opciones[Opciones::VSYNC]);
+    if ((id == Opciones::PANTALLA_COMPLETA || id < 0) &&
+        g_isFullscreen != opSi(Opciones::PANTALLA_COMPLETA))
+        alternarPantallaCompleta(ventana);
 }
 
 static float fraccionBarra(const CeldaUI& c, float x) {
@@ -44930,23 +49833,53 @@ static float fraccionBarra(const CeldaUI& c, float x) {
 
 void arrastrarOpcion(float x, int width, int height) {
     const int id = g_opcionArrastrada;
-    if (id < 0) return;
+    if (id < 0 || g_seccionOpciones < 0) return;
     const DisposicionOpciones d = disponerOpciones(width, height);
+    const int k = Opciones::posicionEnSeccion(id);
+    if (k < 0) return;
     const int antes = g_opciones[id];
-    g_opciones.ponerFraccion(id, fraccionBarra(d.celda[id], x));
+    g_opciones.ponerFraccion(id, fraccionBarra(d.celda[k], x));
     if (g_opciones[id] != antes) opcionCambiada(id);
+}
+
+// Esc dentro de una seccion vuelve a la pared (y no cierra las opciones).
+bool opcionesEscVuelveALaPared() {
+    if (g_seccionOpciones < 0) return false;
+    g_seccionOpciones = -1;
+    g_opcionArrastrada = -1;
+    return true;
 }
 
 void clicOpciones(float x, float y, int width, int height) {
     const DisposicionOpciones d = disponerOpciones(width, height);
-    if (dentro(d.volver, x, y)) {
-        g_gameState->pauseMenuState = PAUSE_MENU_MAIN;
+    if (g_seccionOpciones < 0) {
+        // ---- La pared ----
+        if (dentro(d.volver, x, y)) {
+            g_gameState->pauseMenuState = PAUSE_MENU_MAIN;
+            return;
+        }
+        for (int s = 0; s < Opciones::NUM_SECCIONES; ++s)
+            if (dentro(d.ladrillo[s], x, y)) { g_seccionOpciones = s; return; }
+        return;
+    }
+    // ---- Una seccion ----
+    const int s = g_seccionOpciones;
+    if (dentro(d.volver, x, y)) { g_seccionOpciones = -1; return; }
+    if (dentro(d.restablecer, x, y)) {
+        for (int k = 0; k < Opciones::POR_SECCION; ++k) {
+            const int id = Opciones::opcionDeSeccion(s, k);
+            if (id == Opciones::DISTANCIA) continue;      // va con el mundo
+            if (g_opciones[id] == Opciones::def(id).porDefecto) continue;
+            g_opciones.poner(id, Opciones::def(id).porDefecto);
+            opcionCambiada(id);
+        }
         return;
     }
     g_opciones.v[Opciones::DISTANCIA] = g_gameState->renderDistance;
-    for (int i = 0; i < Opciones::NUM; ++i) {
-        const CeldaUI& c = d.celda[i];
+    for (int k = 0; k < Opciones::POR_SECCION; ++k) {
+        const CeldaUI& c = d.celda[k];
         if (!dentro(c, x, y)) continue;
+        const int i = Opciones::opcionDeSeccion(s, k);
         if (x < c.x + FLECHA) g_opciones.anterior(i);
         else if (x > c.x + c.w - FLECHA) g_opciones.siguiente(i);
         else if (Opciones::def(i).tipo != Opciones::LISTA) {
@@ -44976,6 +49909,61 @@ static void textoCentrado(const std::string& s, float cx, float y, float size) {
     renderText(s.c_str(), cx - Utf8::largo(s) * size * 0.7f / 2.0f, y, size);
 }
 
+// Un boton plano de abajo (VOLVER, RESTABLECER).
+static void botonPlanoOpciones(const CeldaUI& b, const char* texto, float mx, float my) {
+    const bool hv = dentro(b, mx, my);
+    if (hv) ratonSobreBoton();
+    glColor4f(hv ? 0.5f : 0.3f, hv ? 0.5f : 0.3f, hv ? 0.5f : 0.3f, 0.9f);
+    rectUI(b.x, b.y, b.x + b.w, b.y + b.h);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    textoCentrado(texto, b.x + b.w / 2.0f, b.y + 15, 20);
+}
+
+// Un ladrillo: barro cocido, cada uno de un tono algo distinto (fijo, sale de
+// su numero), con la cara de arriba mas clara y la de abajo mas oscura para
+// que se lea el relieve, y unas pecas de la coccion.
+static void dibujarLadrillo(const CeldaUI& c, int s, bool hover, float letra) {
+    uint32_t h = (uint32_t)s * 2654435761u;
+    auto azar = [&h]() { h ^= h << 13; h ^= h >> 17; h ^= h << 5; return (h & 1023u) / 1023.0f; };
+    const float tono = 0.86f + 0.22f * azar();
+    float r = 0.62f * tono, g = 0.27f * tono, b = 0.17f * tono;
+    if (hover) { r = (std::min)(1.0f, r * 1.30f + 0.05f); g = (std::min)(1.0f, g * 1.30f + 0.03f); b = (std::min)(1.0f, b * 1.25f); }
+    const float x0 = c.x, y0 = c.y, x1 = c.x + c.w, y1 = c.y + c.h;
+    // La cara, con un degradado de arriba (luz) a abajo (sombra).
+    glBegin(GL_QUADS);
+    glColor4f((std::min)(1.0f, r * 1.12f), (std::min)(1.0f, g * 1.12f), (std::min)(1.0f, b * 1.12f), 1.0f);
+    glVertex2f(x0, y0); glVertex2f(x1, y0);
+    glColor4f(r * 0.82f, g * 0.82f, b * 0.82f, 1.0f);
+    glVertex2f(x1, y1); glVertex2f(x0, y1);
+    glEnd();
+    // Arista de luz arriba-izquierda y de sombra abajo-derecha.
+    glColor4f(1.0f, 0.78f, 0.62f, 0.35f);
+    rectUI(x0, y0, x1, y0 + 2.0f);
+    rectUI(x0, y0, x0 + 2.0f, y1);
+    glColor4f(0.0f, 0.0f, 0.0f, 0.35f);
+    rectUI(x0, y1 - 3.0f, x1, y1);
+    rectUI(x1 - 2.0f, y0, x1, y1);
+    // Las pecas.
+    glColor4f(0.18f, 0.07f, 0.04f, 0.30f);
+    for (int k = 0; k < 7; ++k) {
+        const float px = x0 + 6.0f + azar() * (c.w - 12.0f), py = y0 + 5.0f + azar() * (c.h - 10.0f);
+        rectUI(px, py, px + 2.0f, py + 2.0f);
+    }
+    if (hover) {
+        glLineWidth(2.0f);
+        glColor4f(1.0f, 0.93f, 0.80f, 1.0f);
+        bordeUI(c);
+        glLineWidth(1.0f);
+    }
+    // El nombre, con sombra para que se lea sobre el barro.
+    const std::string nombre = Opciones::nombreSeccion(s);
+    const float ty = c.y + (c.h - letra) / 2.0f;
+    glColor4f(0.10f, 0.03f, 0.01f, 0.85f);
+    textoCentrado(nombre, c.x + c.w / 2.0f + 1.0f, ty + 1.0f, letra);
+    glColor4f(1.0f, 0.95f, 0.88f, 1.0f);
+    textoCentrado(nombre, c.x + c.w / 2.0f, ty, letra);
+}
+
 void renderOpciones(int width, int height, float mx, float my) {
     const DisposicionOpciones d = disponerOpciones(width, height);
     g_opciones.v[Opciones::DISTANCIA] = g_gameState->renderDistance;
@@ -44983,18 +49971,34 @@ void renderOpciones(int width, int height, float mx, float my) {
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    textoCentrado("OPCIONES", width / 2.0f, d.tituloY, 32);
-
-    for (int g = 0; g < Opciones::NUM_GRUPOS; ++g) {
-        const CeldaUI& c = d.columna[g];
-        glColor4f(0.55f, 0.75f, 1.0f, 1.0f);
-        renderText(Opciones::nombreGrupo(g), c.x + 2, c.y, 14);
-        rectUI(c.x, c.y + 19, c.x + c.w, c.y + 21);
+    if (g_seccionOpciones < 0) {
+        // ---- La pared ----
+        glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        textoCentrado("OPCIONES", width / 2.0f, d.tituloY, 32);
+        // El mortero: un gris calizo detras de todos los ladrillos.
+        glColor4f(0.0f, 0.0f, 0.0f, 0.45f);
+        rectUI(d.muro.x + 5.0f, d.muro.y + 6.0f, d.muro.x + d.muro.w + 5.0f, d.muro.y + d.muro.h + 6.0f);
+        glColor4f(0.58f, 0.55f, 0.50f, 0.96f);
+        rectUI(d.muro.x, d.muro.y, d.muro.x + d.muro.w, d.muro.y + d.muro.h);
+        for (int s = 0; s < Opciones::NUM_SECCIONES; ++s) {
+            const bool hover = dentro(d.ladrillo[s], mx, my);
+            if (hover) ratonSobreBoton();
+            dibujarLadrillo(d.ladrillo[s], s, hover, d.letraLadrillo);
+        }
+        botonPlanoOpciones(d.volver, "VOLVER", mx, my);
+        return;
     }
 
-    for (int i = 0; i < Opciones::NUM; ++i) {
-        const CeldaUI& c = d.celda[i];
+    // ---- Una seccion ----
+    const int s = g_seccionOpciones;
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    textoCentrado(Opciones::nombreSeccion(s), width / 2.0f, d.tituloY, 30);
+    glColor4f(0.62f, 0.50f, 0.42f, 1.0f);
+    textoCentrado("OPCIONES  -  ESC PARA VOLVER A LA PARED", width / 2.0f, d.tituloY + 38.0f, 11);
+
+    for (int k = 0; k < Opciones::POR_SECCION; ++k) {
+        const int i = Opciones::opcionDeSeccion(s, k);
+        const CeldaUI& c = d.celda[k];
         const bool hover = dentro(c, mx, my) || g_opcionArrastrada == i;
         if (hover) ratonSobreBoton();
         glColor4f(hover ? 0.17f : 0.10f, hover ? 0.19f : 0.11f, hover ? 0.26f : 0.16f, 0.94f);
@@ -45003,6 +50007,12 @@ void renderOpciones(int width, int height, float mx, float my) {
         if (hover) glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
         else glColor4f(0.40f, 0.45f, 0.56f, 1.0f);
         bordeUI(c);
+        glLineWidth(1.0f);
+        // Una marca del color del ladrillo si no esta en su valor de fabrica.
+        if (g_opciones[i] != Opciones::def(i).porDefecto) {
+            glColor4f(0.85f, 0.42f, 0.26f, 1.0f);
+            rectUI(c.x, c.y, c.x + 3.0f, c.y + c.h);
+        }
 
         glColor4f(0.72f, 0.78f, 0.90f, 1.0f);
         renderText(Opciones::def(i).nombre, c.x + 10, c.y + 7, 11);
@@ -45028,13 +50038,8 @@ void renderOpciones(int width, int height, float mx, float my) {
             rectUI(bx0, by, bx0 + (bx1 - bx0) * g_opciones.fraccion(i), by + 3);
         }
     }
-
-    const bool hv = dentro(d.volver, mx, my);
-    if (hv) ratonSobreBoton();
-    glColor4f(hv ? 0.5f : 0.3f, hv ? 0.5f : 0.3f, hv ? 0.5f : 0.3f, 0.9f);
-    rectUI(d.volver.x, d.volver.y, d.volver.x + d.volver.w, d.volver.y + d.volver.h);
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    textoCentrado("VOLVER", d.volver.x + d.volver.w / 2.0f, d.volver.y + 15, 20);
+    botonPlanoOpciones(d.restablecer, "RESTABLECER", mx, my);
+    botonPlanoOpciones(d.volver, "VOLVER", mx, my);
 }
 
 // ============================================================================
@@ -45481,7 +50486,7 @@ void clicMenuPausa(GLFWwindow* window, float x, float y, int width, int height) 
             glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_DISABLED);
             break;
 
-        case MenuPausa::OPCIONES:     st->pauseMenuState = PAUSE_MENU_GRAPHICS; break;
+        case MenuPausa::OPCIONES:     st->pauseMenuState = PAUSE_MENU_GRAPHICS; g_seccionOpciones = -1; break;
         case MenuPausa::ESTADISTICAS: st->pauseMenuState = PAUSE_MENU_ESTADISTICAS; g_paginaEstad = 0; break;
         case MenuPausa::LOGROS:       st->pauseMenuState = PAUSE_MENU_LOGROS; break;
         case MenuPausa::BUGS:         st->pauseMenuState = PAUSE_MENU_BUGS; break;
@@ -45510,6 +50515,7 @@ void clicMenuPausa(GLFWwindow* window, float x, float y, int width, int height) 
 
         case MenuPausa::PANTALLA_COMPLETA:
             alternarPantallaCompleta(window);
+            anotarOpcion(Opciones::PANTALLA_COMPLETA, g_isFullscreen ? 1 : 0);
             break;
 
         case MenuPausa::HUD:
@@ -45517,7 +50523,9 @@ void clicMenuPausa(GLFWwindow* window, float x, float y, int width, int height) 
             break;
 
         case MenuPausa::MUSICA:
-            g_musica.activa = !g_musica.activa;
+            // Es la misma que OPCIONES > SONIDO > MUSICA: se guarda con ellas.
+            g_opciones.v[Opciones::MUSICA] = g_musica.activa ? 0 : 1;
+            opcionCambiada(Opciones::MUSICA);
             break;
 
         case MenuPausa::SIGUIENTE_CANCION:
@@ -45700,6 +50708,14 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
         using namespace InventarioLayout;
         const float START_X = startX((float)width);
 
+        // En creativo, el catalogo va primero: coger de el, cambiar de
+        // seccion, activar el buscador.
+        if (g_gameState->currentGameMode == 1) {
+            const bool mayus = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
+                               glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
+            if (clicCatalogo((float)xpos, (float)ypos, width, mayus)) return;
+        }
+
         // Lambda para intercambiar slots (tipo Minecraft)
         auto swapSlots = [](InventorySlot& slot1, InventorySlot& slot2) {
             InventorySlot temp = slot1;
@@ -45823,6 +50839,11 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
         // sitio estan las tres casillas y el panel de la mesa.
         if (g_refineria.abierta) {
             clicRefineria((float)xpos, (float)ypos, width, height, button == GLFW_MOUSE_BUTTON_LEFT);
+            return;
+        }
+        // Con el horno abierto, igual: en su sitio estan sus seis casillas.
+        if (g_hornoUI.abierto) {
+            clicHorno((float)xpos, (float)ypos, width, button == GLFW_MOUSE_BUTTON_LEFT);
             return;
         }
 
@@ -46553,10 +51574,21 @@ void initMainMenuButtons(GameState* state, int screenWidth, int screenHeight) {
 // Inicializar botones de selección de mundos
 void initWorldSelectButtons(GameState* state, int screenWidth, int screenHeight) {
     float centerX = screenWidth / 2.0f;
-    float buttonWidth = 600;
-    float buttonHeight = 60;
-    float startY = 150;
-    float spacing = 80;
+    // ⭐ TARJETAS. Mas anchas y altas que los botones de antes (600 x 60, donde
+    // las tres lineas de datos se pisaban), y si hay tantos mundos que no caben
+    // entre el titulo y los botones, se aprietan en vez de salirse por abajo.
+    float buttonWidth = (std::min)(760.0f, (float)screenWidth - 80.0f);
+    float buttonHeight = 76;
+    float startY = 128;
+    float spacing = 88;
+    {
+        const float sitio = ((float)screenHeight - 205.0f) - startY;
+        const float n = (float)state->savedWorlds.size();
+        if (n > 0.0f && n * spacing > sitio) {
+            spacing = (std::max)(34.0f, sitio / n);
+            buttonHeight = (std::max)(30.0f, spacing - 8.0f);
+        }
+    }
 
     state->worldButtons.clear();
 
@@ -47046,6 +52078,7 @@ void renderText(const char* text, float x, float y, int screenWidth, int screenH
     const std::string s(text);
     auto pasada = [&](float dx, float dy) {
         float currentX = x;
+        Render::Inmediato::Grupo lote(Render::Inmediato::grabadora());   // una llamada por pasada
         for (size_t i = 0; i < s.size();) {
             const unsigned cp = Utf8::mayuscula(Utf8::leer(s, i));
             if ((cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9') || cp == ' ')
@@ -47407,7 +52440,7 @@ static void tituloDelMenuPrincipal(int w, int h, float t) {
 //
 // La seguridad esta en Cuenta.h (con sus pruebas). Aqui esta la pantalla:
 //
-//   SIN CUENTA EN EL EQUIPO   se crea con nombre, cuenta (@ludora.engine) y
+//   SIN CUENTA EN EL EQUIPO   se crea con nombre, cuenta (@gmail.com) y
 //                             contrasena. Tambien se puede IMPORTAR la que
 //                             crea la pagina web (es el mismo archivo).
 //   CON CUENTA                cuenta y contrasena.
@@ -47425,36 +52458,184 @@ struct PantallaCuenta {
     std::string nombre, usuario, clave, aviso;
     bool avisoBueno = false;
     std::string fotoElegida;       // al crear: la que se eligio (ruta completa)
+    bool creandoOtra = false;      // habia cuenta y se pidio CREAR OTRA (Esc vuelve)
     GLuint texFoto = 0;
     bool fotoMirada = false;
 };
 PantallaCuenta g_cuentaUI;
 constexpr const char* ARCHIVO_CUENTA = "cuenta.dat";
+constexpr const char* ARCHIVO_CUENTA_ANTERIOR = "cuenta_anterior.dat";
 
+// ============================================================================
+// ⭐ DONDE VIVE LA CUENTA
+// ============================================================================
+// PEDIDO: "arregla que no permite guardar cuentas el juego".
+//
+// EL FALLO. cuenta.dat (y la foto) se escribian con ruta RELATIVA, o sea en la
+// carpeta desde la que se ARRANCO el juego, que no es siempre la misma:
+//   - abierto desde un lanzador (Ludora) o un acceso directo sin "Iniciar en",
+//     esa carpeta puede ser una de Windows en la que no se puede escribir, y
+//     salia "NO SE PUDO GUARDAR LA CUENTA EN ESTE EQUIPO";
+//   - abierto unas veces desde la instalacion y otras desde build/, cada sitio
+//     tenia su propia cuenta y la creada en uno "no estaba" en el otro.
+// Es el mismo problema que PENDIENTES 3.2 apunta para saves/.
+//
+// AHORA la cuenta vive en una carpeta FIJA y que siempre se puede escribir:
+// %LOCALAPPDATA%\VoxelWorld, la misma de opciones.txt y del log. Se crea si
+// no existe, y el archivo se escribe entero en un .tmp y luego se cambia de
+// nombre: un corte a medias no deja la cuenta rota.
+//
+// La primera vez se TRAE la cuenta de antes desde donde estuviera (la carpeta
+// de trabajo, la del juego o %APPDATA%\VoxelWorld, que es donde instala el
+// instalador), la mas reciente que sea valida. El original no se borra.
+static std::filesystem::path cuentaCarpeta() {
+    static std::filesystem::path carpeta;
+    if (carpeta.empty()) {
+        // En ancho: un nombre de usuario de Windows con acentos no se rompe.
+        const wchar_t* base = _wgetenv(L"LOCALAPPDATA");
+        carpeta = (base && *base) ? std::filesystem::path(base) / L"VoxelWorld"
+                                  : std::filesystem::path(getGameRootPath());
+    }
+    return carpeta;
+}
+static std::filesystem::path cuentaRuta(const std::string& archivo) {
+    return cuentaCarpeta() / archivo;
+}
+static std::string cuentaLeerTexto(const std::filesystem::path& ruta) {
+    std::ifstream f(ruta, std::ios::binary);
+    if (!f.good()) return std::string();
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+// Escribe el archivo entero o no lo toca.
+static bool cuentaEscribir(const std::filesystem::path& ruta, const std::string& texto) {
+    std::error_code ec;
+    std::filesystem::create_directories(ruta.parent_path(), ec);
+    std::filesystem::path tmp = ruta;
+    tmp += L".tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary | std::ios::trunc);
+        if (!f.is_open()) return false;
+        f << texto;
+        f.flush();
+        if (!f.good()) { f.close(); std::filesystem::remove(tmp, ec); return false; }
+    }
+    std::filesystem::rename(tmp, ruta, ec);          // reemplaza el viejo
+    if (ec) {
+        std::error_code ec2;
+        std::filesystem::copy_file(tmp, ruta, std::filesystem::copy_options::overwrite_existing, ec2);
+        std::filesystem::remove(tmp, ec);
+        return !ec2;
+    }
+    return true;
+}
+static void cuentaTraerLaDeAntes() {
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    if (fs::exists(cuentaRuta(ARCHIVO_CUENTA), ec)) return;
+    std::vector<fs::path> sitios;
+    sitios.push_back(fs::current_path(ec));
+    sitios.push_back(fs::path(getGameRootPath()));
+    {
+        wchar_t exe[MAX_PATH] = {0};
+        if (GetModuleFileNameW(NULL, exe, MAX_PATH)) sitios.push_back(fs::path(exe).parent_path());
+    }
+    if (const wchar_t* roaming = _wgetenv(L"APPDATA"); roaming && *roaming)
+        sitios.push_back(fs::path(roaming) / L"VoxelWorld");
+    fs::path mejor;
+    fs::file_time_type cuando{};
+    for (const fs::path& s : sitios) {
+        if (s.empty()) continue;
+        const fs::path p = s / ARCHIVO_CUENTA;
+        if (!fs::exists(p, ec)) continue;
+        if (!Cuenta::deTexto(cuentaLeerTexto(p)).valido()) continue;
+        const fs::file_time_type t = fs::last_write_time(p, ec);
+        if (ec) continue;
+        if (mejor.empty() || t > cuando) { mejor = p; cuando = t; }
+    }
+    if (mejor.empty()) return;
+    Cuenta::Registro r = Cuenta::deTexto(cuentaLeerTexto(mejor));
+    // La foto viaja con ella (antes era relativa a la carpeta de la cuenta).
+    if (!r.foto.empty()) {
+        const fs::path origen = fs::path(r.foto).is_absolute() ? fs::path(r.foto) : mejor.parent_path() / r.foto;
+        const std::string nombreFoto = "cuenta_foto" + origen.extension().string();
+        fs::create_directories(cuentaCarpeta(), ec);
+        fs::copy_file(origen, cuentaRuta(nombreFoto), fs::copy_options::overwrite_existing, ec);
+        r.foto = ec ? std::string() : nombreFoto;
+    }
+    cuentaEscribir(cuentaRuta(ARCHIVO_CUENTA), Cuenta::aTexto(r));
+}
+
+static bool cuentaSesionRecordada();   // mas abajo (DPAPI)
 static void cuentaLeer() {
     PantallaCuenta& c = g_cuentaUI;
     c.leida = true;
-    std::ifstream f(ARCHIVO_CUENTA, std::ios::binary);
-    if (!f.good()) { c.hay = false; return; }
-    const std::string texto((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    cuentaTraerLaDeAntes();
+    const std::string texto = cuentaLeerTexto(cuentaRuta(ARCHIVO_CUENTA));
+    if (texto.empty()) { c.hay = false; return; }
     c.reg = Cuenta::deTexto(texto);
     c.hay = c.reg.valido();
     if (c.hay) {
         c.usuario = c.reg.cuenta.substr(0, c.reg.cuenta.find('@'));
         c.foco = 1;                // la cuenta ya viene puesta: a la contrasena
     }
+    // ⭐ Ya entro antes en este equipo: no se le vuelve a pedir la contrasena.
+    if (c.hay && cuentaSesionRecordada()) c.dentro = true;
 }
 static bool cuentaGuardar() {
-    std::ofstream f(ARCHIVO_CUENTA, std::ios::binary | std::ios::trunc);
-    if (!f.is_open()) return false;
-    f << Cuenta::aTexto(g_cuentaUI.reg);
-    return f.good();
+    return cuentaEscribir(cuentaRuta(ARCHIVO_CUENTA), Cuenta::aTexto(g_cuentaUI.reg));
+}
+// Antes de poner OTRA cuenta en su lugar, la que habia se guarda aparte: no se
+// pierde por un clic.
+static void cuentaRespaldar() {
+    std::error_code ec;
+    const std::filesystem::path actual = cuentaRuta(ARCHIVO_CUENTA);
+    if (std::filesystem::exists(actual, ec))
+        std::filesystem::copy_file(actual, cuentaRuta(ARCHIVO_CUENTA_ANTERIOR),
+                                   std::filesystem::copy_options::overwrite_existing, ec);
 }
 static Cuenta::Bytes cuentaAzar(size_t n) {
     std::random_device rd;         // en Windows, el generador del sistema
     Cuenta::Bytes b(n);
     for (size_t i = 0; i < n; ++i) b[i] = (uint8_t)(rd() & 0xff);
     return b;
+}
+// ============================================================================
+// ⭐ LA SESION RECORDADA (Cuenta.h, fichaDeSesion). La ficha va cifrada con
+// DPAPI (CryptProtectData): solo este usuario de Windows en este equipo la
+// descifra. La contrasena no se guarda en ningun sitio.
+// ============================================================================
+constexpr const char* ARCHIVO_SESION = "sesion.dat";
+static void cuentaRecordarSesion() {
+    const Cuenta::Registro& r = g_cuentaUI.reg;
+    if (!r.valido()) return;
+    const std::string ficha = Cuenta::fichaDeSesion(r, cuentaAzar(32));
+    DATA_BLOB entra{ (DWORD)ficha.size(), (BYTE*)ficha.data() }, sale{ 0, nullptr };
+    const wchar_t* desc = L"Voxel World - sesion";
+    if (!CryptProtectData(&entra, desc, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &sale)) return;
+    cuentaEscribir(cuentaRuta(ARCHIVO_SESION), std::string((const char*)sale.pbData, sale.cbData));
+    LocalFree(sale.pbData);
+}
+static void cuentaOlvidarSesion() {
+    std::error_code ec;
+    std::filesystem::remove(cuentaRuta(ARCHIVO_SESION), ec);
+}
+// true si hay una sesion recordada que vale para la cuenta de este equipo.
+static bool cuentaSesionRecordada() {
+    const Cuenta::Registro& r = g_cuentaUI.reg;
+    if (!r.valido()) return false;
+    const std::string cifrada = cuentaLeerTexto(cuentaRuta(ARCHIVO_SESION));
+    if (cifrada.empty()) return false;
+    DATA_BLOB entra{ (DWORD)cifrada.size(), (BYTE*)cifrada.data() }, sale{ 0, nullptr };
+    if (!CryptUnprotectData(&entra, nullptr, nullptr, nullptr, nullptr, CRYPTPROTECT_UI_FORBIDDEN, &sale)) {
+        cuentaOlvidarSesion();          // de otro usuario o de otro equipo: no sirve
+        return false;
+    }
+    const std::string ficha((const char*)sale.pbData, sale.cbData);
+    SecureZeroMemory(sale.pbData, sale.cbData);
+    LocalFree(sale.pbData);
+    const bool vale = Cuenta::sesionVale(r, ficha);
+    if (!vale) cuentaOlvidarSesion();   // la cuenta o su contrasena cambiaron
+    return vale;
 }
 bool cuentaPideEntrada() {
     return g_gameState && g_gameState->screenState == SCREEN_MAIN_MENU && !g_cuentaUI.dentro;
@@ -47484,7 +52665,9 @@ static LayoutCuenta layoutCuenta(int width, int height) {
     const float W = (float)width, H = (float)height;
     const float pw = (std::min)(580.0f, W - 24.0f);
     const int n = c.hay ? 2 : 3;
-    const float alto = 70.0f + n * 68.0f + (c.hay ? 84.0f : 124.0f);
+    // Siempre caben los dos botones de abajo: tambien al iniciar sesion
+    // (CREAR OTRA CUENTA e IMPORTAR CUENTA).
+    const float alto = 70.0f + n * 68.0f + 124.0f;
     const float px = (W - pw) / 2.0f, py = (std::max)(10.0f, (H - alto) / 2.0f);
     l.panel = { px, py, pw, alto };
     l.yTitulo = py + 18.0f;
@@ -47517,8 +52700,10 @@ static void cuentaPonerFoto(const std::string& origen) {
     std::string ext = std::filesystem::path(origen).extension().string();
     for (char& ch : ext) ch = (char)tolower((unsigned char)ch);
     if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".bmp") return;
+    // Junto a cuenta.dat, en su carpeta fija; en el archivo va solo el nombre.
     const std::string destino = std::string("cuenta_foto") + ext;
-    std::filesystem::copy_file(origen, destino, std::filesystem::copy_options::overwrite_existing, ec);
+    std::filesystem::create_directories(cuentaCarpeta(), ec);
+    std::filesystem::copy_file(origen, cuentaRuta(destino), std::filesystem::copy_options::overwrite_existing, ec);
     if (ec) return;
     g_cuentaUI.reg.foto = destino;
     g_cuentaUI.fotoMirada = false;       // que se vuelva a cargar
@@ -47536,10 +52721,17 @@ static void cuentaEnviar() {
         }
         if (!Cuenta::claveVale(c.clave)) { c.aviso = "LA CONTRASENA: DE 6 A 64 CARACTERES"; c.foco = 2; return; }
         const std::string foto = c.fotoElegida;
+        const Cuenta::Registro antes = c.reg;
         c.reg = Cuenta::crear(c.nombre, c.usuario, c.clave, cuentaAzar(16));
         cuentaPonerFoto(foto);
-        if (!cuentaGuardar()) { c.aviso = "NO SE PUDO GUARDAR LA CUENTA EN ESTE EQUIPO"; return; }
+        cuentaRespaldar();                         // si habia otra, a cuenta_anterior.dat
+        if (!cuentaGuardar()) {
+            c.reg = antes;
+            c.aviso = "NO SE PUDO GUARDAR LA CUENTA EN ESTE EQUIPO";
+            return;
+        }
         c.hay = true;
+        c.creandoOtra = false;
         c.dentro = true;
     } else {
         const Cuenta::Entrada e = Cuenta::entrar(c.reg, c.usuario, c.clave);
@@ -47550,11 +52742,13 @@ static void cuentaEnviar() {
             c.foco = 1;
             return;
         }
-        // Una cuenta de antes (con @voxelworld o con autenticador) se guarda
-        // ya con la forma de ahora.
+        // Una cuenta de antes (con @ludora.engine, @voxelworld o autenticador)
+        // se guarda ya con la forma de ahora: usuario@gmail.com.
         cuentaGuardar();
         c.dentro = true;
     }
+    // Se recuerda la sesion: la proxima vez entra directo (sin contrasena).
+    cuentaRecordarSesion();
     // Dentro: lo tecleado no se queda en memoria.
     c.clave.assign(c.clave.size(), '\0');
     c.clave.clear();
@@ -47586,6 +52780,16 @@ void cuentaTecla(int key, int action) {
     std::string* campo[3];
     const char* rot[3];
     const int n = cuentaCampos(campo, rot);
+    if (key == GLFW_KEY_ESCAPE && action == GLFW_PRESS && c.creandoOtra) {
+        // Se arrepintio de crear otra: vuelve a la que habia, intacta.
+        c.creandoOtra = false;
+        c.nombre.clear();
+        c.clave.clear();
+        c.fotoElegida.clear();
+        c.aviso.clear();
+        cuentaLeer();
+        return;
+    }
     if (key == GLFW_KEY_BACKSPACE) {
         if (c.foco >= 0 && c.foco < n) Utf8::borrar(*campo[c.foco]);      // un caracter entero
     } else if (key == GLFW_KEY_TAB || key == GLFW_KEY_DOWN) {
@@ -47608,8 +52812,21 @@ void cuentaClic(float mx, float my, int width, int height) {
     for (int i = 0; i < n; ++i)
         if (l.campo[i].contiene(mx, my)) { c.foco = i; return; }
     if (l.principal.contiene(mx, my)) { cuentaEnviar(); return; }
-    if (c.hay) return;
-    if (l.izq.contiene(mx, my)) {
+    // Con cuenta: el boton de la izquierda deja CREAR OTRA (la de ahora se
+    // guarda en cuenta_anterior.dat al confirmar; Esc vuelve sin tocar nada).
+    if (c.hay && l.izq.contiene(mx, my)) {
+        c.hay = false;
+        c.creandoOtra = true;
+        c.nombre.clear();
+        c.usuario.clear();
+        c.clave.clear();
+        c.fotoElegida.clear();
+        c.foco = 0;
+        c.aviso = "CUENTA NUEVA. ESC PARA VOLVER A LA TUYA";
+        c.avisoBueno = true;
+        return;
+    }
+    if (!c.hay && l.izq.contiene(mx, my)) {
         const std::string f = cuentaElegirArchivo("Imagenes\0*.png;*.jpg;*.jpeg;*.bmp\0", "Foto de tu cuenta");
         if (!f.empty()) { c.fotoElegida = f; c.aviso = "FOTO ELEGIDA"; c.avisoBueno = true; }
     } else if (l.der.contiene(mx, my)) {
@@ -47620,10 +52837,13 @@ void cuentaClic(float mx, float my, int width, int height) {
         const std::string texto((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
         const Cuenta::Registro r = Cuenta::deTexto(texto);
         if (!r.valido()) { c.aviso = "ESE ARCHIVO NO ES UNA CUENTA DE VOXEL WORLD"; c.avisoBueno = false; return; }
+        const Cuenta::Registro antes = c.reg;
         c.reg = r;
         c.reg.foto.clear();
-        if (!cuentaGuardar()) { c.aviso = "NO SE PUDO GUARDAR LA CUENTA EN ESTE EQUIPO"; return; }
+        cuentaRespaldar();
+        if (!cuentaGuardar()) { c.reg = antes; c.aviso = "NO SE PUDO GUARDAR LA CUENTA EN ESTE EQUIPO"; return; }
         c.hay = true;
+        c.creandoOtra = false;
         c.usuario = r.cuenta.substr(0, r.cuenta.find('@'));
         c.clave.clear();
         c.foco = 1;
@@ -47704,11 +52924,12 @@ void dibujarCuenta(GLFWwindow* window, int width, int height) {
     }
 
     botonDePausa(l.principal, c.hay ? "ENTRAR" : "CREAR CUENTA", 20, l.principal.contiene(mx, my), 0.17f, 0.42f, 0.24f);
-    if (!c.hay) {
+    if (!c.hay)
         botonDePausa(l.izq, c.fotoElegida.empty() ? "ELEGIR FOTO" : "CAMBIAR FOTO", 13, l.izq.contiene(mx, my),
                      0.20f, 0.23f, 0.31f);
-        botonDePausa(l.der, "IMPORTAR CUENTA", 13, l.der.contiene(mx, my), 0.20f, 0.23f, 0.31f);
-    }
+    else
+        botonDePausa(l.izq, "CREAR OTRA CUENTA", 13, l.izq.contiene(mx, my), 0.20f, 0.23f, 0.31f);
+    botonDePausa(l.der, "IMPORTAR CUENTA", 13, l.der.contiene(mx, my), 0.20f, 0.23f, 0.31f);
     if (!c.aviso.empty()) {
         if (c.avisoBueno) glColor4f(0.55f, 0.95f, 0.60f, 1.0f);
         else glColor4f(1.0f, 0.48f, 0.42f, 1.0f);
@@ -47735,6 +52956,21 @@ static InsigniaCuenta insigniaCuenta(int width, int height) {
 bool cuentaClicInsignia(float mx, float my, int width, int height) {
     if (!g_cuentaUI.dentro) return false;
     const InsigniaCuenta i = insigniaCuenta(width, height);
+    // "CERRAR SESION", encima de la insignia: olvida la sesion recordada y
+    // vuelve a pedir la contrasena.
+    {
+        const float by1 = i.cy - i.r - 10.0f, by0 = by1 - 24.0f;
+        if (mx >= i.x1 - 150.0f && mx <= i.x1 && my >= by0 && my <= by1) {
+            cuentaOlvidarSesion();
+            PantallaCuenta& c = g_cuentaUI;
+            c.dentro = false;
+            c.clave.clear();
+            c.aviso = "SESION CERRADA";
+            c.avisoBueno = true;
+            c.foco = 1;
+            return true;
+        }
+    }
     if (mx < i.x0 || mx > i.x1 || my < i.cy - i.r - 6.0f || my > i.cy + i.r + 6.0f) return false;
     const std::string f = cuentaElegirArchivo("Imagenes\0*.png;*.jpg;*.jpeg;*.bmp\0", "Foto de tu cuenta");
     if (!f.empty()) { cuentaPonerFoto(f); cuentaGuardar(); }
@@ -47747,8 +52983,11 @@ void dibujarInsigniaDeCuenta(int width, int height) {
         c.fotoMirada = true;
         c.texFoto = 0;
         std::error_code ec;
-        if (!c.reg.foto.empty() && std::filesystem::exists(c.reg.foto, ec) && g_textureManager)
-            c.texFoto = g_textureManager->loadItemTextureAbsolute(c.reg.foto);
+        if (!c.reg.foto.empty() && g_textureManager) {
+            const std::filesystem::path p = std::filesystem::path(c.reg.foto).is_absolute()
+                                                ? std::filesystem::path(c.reg.foto) : cuentaRuta(c.reg.foto);
+            if (std::filesystem::exists(p, ec)) c.texFoto = g_textureManager->loadItemTextureAbsolute(p.string());
+        }
     }
     const InsigniaCuenta i = insigniaCuenta(width, height);
     glDisable(GL_TEXTURE_2D);
@@ -47796,6 +53035,19 @@ void dibujarInsigniaDeCuenta(int width, int height) {
     renderTextoTal(c.reg.nombre.c_str(), tx, i.cy - 18.0f, 16);
     glColor4f(0.55f, 0.95f, 0.60f, 1.0f);
     renderText("CUENTA REGISTRADA", tx, i.cy + 5.0f, 10);
+    // El boton de cerrar sesion (ver cuentaClicInsignia).
+    {
+        const float by1 = i.cy - i.r - 10.0f, by0 = by1 - 24.0f, bx0 = i.x1 - 150.0f;
+        double rx = 0, ry = 0;
+        if (GLFWwindow* w = glfwGetCurrentContext()) glfwGetCursorPos(w, &rx, &ry);
+        const bool encima = rx >= bx0 && rx <= i.x1 && ry >= by0 && ry <= by1;
+        glColor4f(encima ? 0.45f : 0.10f, encima ? 0.12f : 0.06f, encima ? 0.12f : 0.08f, 0.80f);
+        rectUI(bx0, by0, i.x1, by1);
+        glColor4f(0.60f, 0.30f, 0.30f, 0.9f);
+        bordeUI(CeldaUI{ bx0, by0, i.x1 - bx0, by1 - by0 });
+        glColor4f(1.0f, 0.88f, 0.88f, 1.0f);
+        renderText("CERRAR SESION", bx0 + 18.0f, by0 + 7.0f, 10);
+    }
     glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
@@ -48310,294 +53562,209 @@ void renderWorldSelect(GameState* state, int screenWidth, int screenHeight, GLFW
     glMatrixMode(GL_MODELVIEW);
     glLoadIdentity();
 
-    // Fondo con gradiente
-    glBegin(GL_QUADS);
-    glColor3f(0.15f, 0.25f, 0.35f);
-    glVertex2f(0, 0);
-    glVertex2f(screenWidth, 0);
-    glColor3f(0.05f, 0.05f, 0.1f);
-    glVertex2f(screenWidth, screenHeight);
-    glVertex2f(0, screenHeight);
-    glEnd();
-
-    // Sombra del título
-    float titleY = 40;
-    float titleWidth = 480;
-    float titleHeight = 70;
-    glColor4f(0.0f, 0.0f, 0.0f, 0.5f);
-    glBegin(GL_QUADS);
-    glVertex2f(screenWidth/2.0f - titleWidth/2 + 5, titleY + 5);
-    glVertex2f(screenWidth/2.0f + titleWidth/2 + 5, titleY + 5);
-    glVertex2f(screenWidth/2.0f + titleWidth/2 + 5, titleY + titleHeight + 5);
-    glVertex2f(screenWidth/2.0f - titleWidth/2 + 5, titleY + titleHeight + 5);
-    glEnd();
-
-    // Fondo del título
-    glColor4f(0.2f, 0.3f, 0.4f, 0.8f);
-    glBegin(GL_QUADS);
-    glVertex2f(screenWidth/2.0f - titleWidth/2, titleY);
-    glVertex2f(screenWidth/2.0f + titleWidth/2, titleY);
-    glVertex2f(screenWidth/2.0f + titleWidth/2, titleY + titleHeight);
-    glVertex2f(screenWidth/2.0f - titleWidth/2, titleY + titleHeight);
-    glEnd();
-
-    // Borde del título
-    glColor4f(1.0f, 0.8f, 0.0f, 1.0f);
-    glLineWidth(3.0f);
-    glBegin(GL_LINE_LOOP);
-    glVertex2f(screenWidth/2.0f - titleWidth/2, titleY);
-    glVertex2f(screenWidth/2.0f + titleWidth/2, titleY);
-    glVertex2f(screenWidth/2.0f + titleWidth/2, titleY + titleHeight);
-    glVertex2f(screenWidth/2.0f - titleWidth/2, titleY + titleHeight);
-    glEnd();
-    glLineWidth(1.0f);
-
-    // Texto del título
-    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-    renderText("SELECCIONAR MUNDO", screenWidth/2.0f - 120, titleY + 25, screenWidth, screenHeight);
-
-    // FORZAR modo de relleno de polígonos (crítico)
+    // ========================================================================
+    // ⭐ EL SELECTOR DE MUNDOS, REDISENADO
+    // ========================================================================
+    // PEDIDO: "anade un mejor diseno al selector de mundos en su menu".
+    //
+    // Antes: un degradado azul, botones grises de 600 x 60 con tres lineas de
+    // datos encimadas (iban cada 15 px con letra de 20) y cuatro botones de
+    // colores sin relacion. Ahora: fondo oscuro con un panel, una TARJETA por
+    // mundo (miniatura del color de su semilla, nombre, datos en letra chica
+    // y la insignia de su modo) y botones con un mismo estilo.
+    // Los botones siguen donde los pone initWorldSelectButtons: los clics no
+    // cambian.
     glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-
-    // Obtener posición del mouse para hover
     double mouseX, mouseY;
     glfwGetCursorPos(window, &mouseX, &mouseY);
 
-    // ⭐ PROTECCIÓN: Verificar si hay mundos antes de renderizar
+    const float W = (float)screenWidth, H = (float)screenHeight;
+    auto caja = [](float x, float y, float w, float h) {
+        glBegin(GL_QUADS);
+        glVertex2f(x, y); glVertex2f(x + w, y); glVertex2f(x + w, y + h); glVertex2f(x, y + h);
+        glEnd();
+    };
+    auto cajaV = [](float x, float y, float w, float h, float r0, float g0, float b0, float a0,
+                    float r1, float g1, float b1, float a1) {
+        glBegin(GL_QUADS);
+        glColor4f(r0, g0, b0, a0); glVertex2f(x, y); glVertex2f(x + w, y);
+        glColor4f(r1, g1, b1, a1); glVertex2f(x + w, y + h); glVertex2f(x, y + h);
+        glEnd();
+    };
+    auto marco = [](float x, float y, float w, float h, float grosor) {
+        glLineWidth(grosor);
+        glBegin(GL_LINE_LOOP);
+        glVertex2f(x, y); glVertex2f(x + w, y); glVertex2f(x + w, y + h); glVertex2f(x, y + h);
+        glEnd();
+        glLineWidth(1.0f);
+    };
+    auto anchoTxt = [](const std::string& s, float size) {
+        size_t n = 0;
+        for (size_t i = 0; i < s.size();) { Utf8::leer(s, i); ++n; }
+        return (float)n * size * 0.7f;
+    };
+    auto textoC = [&](const std::string& s, float cx, float y, float size) {
+        renderText(s.c_str(), cx - anchoTxt(s, size) * 0.5f, y, size);
+    };
+    // Un boton del menu: sombra, cuerpo en degradado, filo claro arriba y texto centrado.
+    auto boton = [&](const Button& bt, float r, float g, float b, const char* texto, bool fuerte) {
+        const bool hover = bt.contains((float)mouseX, (float)mouseY);
+        const float k = hover ? 1.25f : 1.0f;
+        glColor4f(0.0f, 0.0f, 0.0f, 0.45f);
+        caja(bt.x + 3, bt.y + 4, bt.width, bt.height);
+        cajaV(bt.x, bt.y, bt.width, bt.height, r * k, g * k, b * k, 1.0f, r * k * 0.62f, g * k * 0.62f, b * k * 0.62f, 1.0f);
+        glColor4f(1.0f, 1.0f, 1.0f, hover ? 0.35f : 0.18f);
+        caja(bt.x + 1, bt.y + 1, bt.width - 2, 2);
+        if (fuerte) glColor4f(1.0f, 0.86f, 0.35f, 1.0f); else glColor4f(0.0f, 0.0f, 0.0f, 0.65f);
+        marco(bt.x, bt.y, bt.width, bt.height, fuerte ? 3.0f : 2.0f);
+        glColor4f(0.0f, 0.0f, 0.0f, 0.6f);
+        textoC(texto, bt.x + bt.width * 0.5f + 1.5f, bt.y + bt.height * 0.5f - 6.5f, 16.0f);
+        glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+        textoC(texto, bt.x + bt.width * 0.5f, bt.y + bt.height * 0.5f - 8.0f, 16.0f);
+    };
+
+    // ---- Fondo: EL MISMO PAISAJE VIVO DEL MENU PRINCIPAL (2026-12-05) ----
+    // PEDIDO: "mejora el diseno del apartado de Selector de mundos". Antes era
+    // un degradado plano: al pasar del menu al selector el mundo se apagaba de
+    // golpe. Ahora sigue el mismo atardecer de bloques, con un velo oscuro para
+    // que las tarjetas se lean, y la transicion entre pantallas es continua.
+    {
+        const float tSel = (float)glfwGetTime();
+        static float tSelAntes = tSel;
+        const float dtSel = (std::max)(0.0f, (std::min)(0.1f, tSel - tSelAntes));
+        tSelAntes = tSel;
+        fondoDelMenuPrincipal(screenWidth, screenHeight, tSel, dtSel);
+        glDisable(GL_TEXTURE_2D);
+        glEnable(GL_BLEND);
+        glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+        cajaV(0, 0, W, H, 0.03f, 0.06f, 0.07f, 0.62f, 0.01f, 0.02f, 0.03f, 0.86f);
+        cajaV(0, 0, W, 104, 0.06f, 0.16f, 0.15f, 0.85f, 0.06f, 0.16f, 0.15f, 0.0f);
+    }
+
+    // ---- Titulo ----
+    glColor4f(0.0f, 0.0f, 0.0f, 0.7f);
+    textoC("SELECCIONAR MUNDO", W * 0.5f + 2.0f, 34.0f, 30.0f);
+    glColor4f(1.0f, 0.93f, 0.72f, 1.0f);
+    textoC("SELECCIONAR MUNDO", W * 0.5f, 32.0f, 30.0f);
+    glColor4f(1.0f, 0.78f, 0.22f, 1.0f);
+    caja(W * 0.5f - 150.0f, 72.0f, 300.0f, 3.0f);
+    {
+        const size_t n = state->savedWorlds.size();
+        const std::string cuantos = n == 0 ? "SIN MUNDOS" : (std::to_string(n) + (n == 1 ? " MUNDO" : " MUNDOS"));
+        glColor4f(0.62f, 0.72f, 0.70f, 1.0f);
+        textoC(cuantos, W * 0.5f, 84.0f, 13.0f);
+    }
+
+    // ---- El panel de la lista ----
+    {
+        const float pw = (std::min)(800.0f, W - 40.0f), px = W * 0.5f - pw * 0.5f;
+        const float py = 112.0f, ph = (H - 198.0f) - py;
+        glColor4f(0.0f, 0.0f, 0.0f, 0.34f);
+        caja(px, py, pw, ph);
+        glColor4f(1.0f, 1.0f, 1.0f, 0.07f);
+        marco(px, py, pw, ph, 1.0f);
+    }
+
     if (state->savedWorlds.empty()) {
-        // Mensaje cuando no hay mundos guardados
-        glColor4f(0.6f, 0.6f, 0.6f, 1.0f);
-        float centerX = screenWidth / 2.0f;
-        float centerY = screenHeight / 2.0f - 100;
-
-        renderText("No hay mundos guardados", centerX - 150, centerY, screenWidth, screenHeight);
-        renderText("Crea un nuevo mundo para empezar", centerX - 200, centerY + 40, screenWidth, screenHeight);
-
-        // Resetear selección para evitar problemas
+        glColor4f(0.85f, 0.88f, 0.86f, 1.0f);
+        textoC("NO HAY MUNDOS GUARDADOS", W * 0.5f, H * 0.5f - 90.0f, 20.0f);
+        glColor4f(0.58f, 0.66f, 0.64f, 1.0f);
+        textoC("CREA UNO NUEVO PARA EMPEZAR", W * 0.5f, H * 0.5f - 58.0f, 14.0f);
         state->selectedWorldIndex = -1;
         state->confirmingDelete = false;
     } else {
-        // Botones de mundos guardados (solo si hay mundos)
         for (size_t i = 0; i < state->worldButtons.size() && i < state->savedWorlds.size(); i++) {
             const auto& btn = state->worldButtons[i];
-            bool hover = btn.contains((float)mouseX, (float)mouseY);
-            bool selected = (state->selectedWorldIndex == (int)i);
-
-            // Fondo del botón
-            if (selected) {
-                // Mundo seleccionado - azul brillante
-                glColor3f(0.2f, 0.5f, 0.8f);
-            } else if (hover) {
-                glColor3f(0.5f, 0.5f, 0.5f);
-            } else {
-                glColor3f(0.3f, 0.3f, 0.3f);
-            }
-            glBegin(GL_QUADS);
-            glVertex2f(btn.x, btn.y);
-            glVertex2f(btn.x + btn.width, btn.y);
-            glVertex2f(btn.x + btn.width, btn.y + btn.height);
-            glVertex2f(btn.x, btn.y + btn.height);
-            glEnd();
-
-            // Borde del botón
-            if (selected) {
-                glColor3f(0.4f, 0.7f, 1.0f);  // Borde azul más claro para seleccionado
-                glLineWidth(3);
-            } else {
-                glColor3f(0.2f, 0.2f, 0.2f);
-                glLineWidth(2);
-            }
-            glBegin(GL_LINE_LOOP);
-            glVertex2f(btn.x, btn.y);
-            glVertex2f(btn.x + btn.width, btn.y);
-            glVertex2f(btn.x + btn.width, btn.y + btn.height);
-            glVertex2f(btn.x, btn.y + btn.height);
-            glEnd();
-
-            // ⭐⭐⭐ INFORMACIÓN DEL MUNDO (Mejorado estilo Minecraft level.dat) ⭐⭐⭐
-
-            // Nombre del mundo (más grande y destacado)
-            glColor3f(1.0f, 1.0f, 1.0f);
-            std::string worldName = state->savedWorlds[i].name;
-            renderTextoTalConSombra(worldName.c_str(), btn.x + 20, btn.y + 15);   // tal como se escribio
-
-            // Metadata del mundo (en gris claro, más pequeña)
             const WorldInfo& world = state->savedWorlds[i];
+            const bool hover = btn.contains((float)mouseX, (float)mouseY);
+            const bool selected = (state->selectedWorldIndex == (int)i);
+            const bool compacta = btn.height < 60.0f;       // muchos mundos: una sola linea
+            const bool creativo = world.gameMode != 0;
 
-            // Línea 1: Creación y último juego
-            glColor3f(0.7f, 0.7f, 0.7f);
-            std::string createdStr = "Creado: " + formatTimestamp(world.creationDate);
-            renderText(createdStr.c_str(), btn.x + 25, btn.y + 40, screenWidth, screenHeight);
+            // Sombra y cuerpo.
+            glColor4f(0.0f, 0.0f, 0.0f, 0.45f);
+            caja(btn.x + 3, btn.y + 4, btn.width, btn.height);
+            if (selected)   cajaV(btn.x, btn.y, btn.width, btn.height, 0.20f, 0.30f, 0.30f, 1.0f, 0.12f, 0.19f, 0.20f, 1.0f);
+            else if (hover) cajaV(btn.x, btn.y, btn.width, btn.height, 0.19f, 0.22f, 0.23f, 1.0f, 0.12f, 0.14f, 0.15f, 1.0f);
+            else            cajaV(btn.x, btn.y, btn.width, btn.height, 0.13f, 0.15f, 0.16f, 1.0f, 0.09f, 0.10f, 0.11f, 1.0f);
+            glColor4f(1.0f, 1.0f, 1.0f, selected ? 0.20f : 0.08f);
+            caja(btn.x + 1, btn.y + 1, btn.width - 2, 1);
+            if (selected) { glColor4f(1.0f, 0.80f, 0.25f, 1.0f); marco(btn.x, btn.y, btn.width, btn.height, 2.5f); }
+            else          { glColor4f(0.0f, 0.0f, 0.0f, 0.7f);   marco(btn.x, btn.y, btn.width, btn.height, 1.5f); }
+            // La franja del lado: dorada el elegido, del color del modo los demas.
+            if (selected) glColor4f(1.0f, 0.80f, 0.25f, 1.0f);
+            else if (creativo) glColor4f(0.35f, 0.62f, 0.95f, 0.9f);
+            else glColor4f(0.40f, 0.78f, 0.42f, 0.9f);
+            caja(btn.x, btn.y, 5, btn.height);
 
-            // Línea 2: Semilla y tamaño
-            std::string seedStr = "Semilla: " + std::to_string(world.seed);
-            std::string sizeStr = " | Tamano: " + formatFileSize(world.worldSizeBytes);
-            std::string line2 = seedStr + sizeStr;
-            glColor3f(0.7f, 0.7f, 0.7f);
-            renderText(line2.c_str(), btn.x + 25, btn.y + 55, screenWidth, screenHeight);
+            // La miniatura: un paisaje pequeno con los colores de su semilla.
+            const float m = btn.height - 16.0f, mx = btn.x + 16.0f, my = btn.y + 8.0f;
+            {
+                const uint32_t s = (uint32_t)world.seed * 2654435761u;
+                const float tono = (float)(s & 255u) / 255.0f, tono2 = (float)((s >> 8) & 255u) / 255.0f;
+                cajaV(mx, my, m, m * 0.58f, 0.30f + 0.25f * tono2, 0.55f + 0.20f * tono, 0.85f, 1.0f,
+                      0.62f + 0.25f * tono2, 0.80f, 0.90f, 1.0f);
+                const float lomo = m * (0.50f + 0.14f * tono);
+                cajaV(mx, my + lomo, m, m - lomo, 0.25f + 0.30f * tono, 0.55f - 0.15f * tono2, 0.22f, 1.0f,
+                      0.30f + 0.20f * tono, 0.24f, 0.14f, 1.0f);
+                glColor4f(1.0f, 0.95f, 0.70f, 0.95f);
+                caja(mx + m * (0.18f + 0.55f * tono2), my + m * 0.12f, m * 0.16f, m * 0.16f);     // el sol
+                glColor4f(0.0f, 0.0f, 0.0f, 0.8f);
+                marco(mx, my, m, m, 1.5f);
+            }
 
-            // Línea 3: Tiempo de juego y modo de juego
-            std::string playtimeStr = "Jugado: " + formatPlaytime(world.totalPlaytime);
-            std::string gameModeStr = (world.gameMode == 0) ? " | Modo: Survival" : " | Modo: Creative";
-            std::string line3 = playtimeStr + gameModeStr;
-            glColor3f(0.6f, 0.8f, 0.6f);
-            renderText(line3.c_str(), btn.x + 25, btn.y + 70, screenWidth, screenHeight);
+            const float tx = mx + m + 16.0f;
+            // La insignia del modo, a la derecha.
+            const char* modo = creativo ? "CREATIVO" : "SUPERVIVENCIA";
+            const float bw = anchoTxt(modo, 12.0f) + 18.0f, bx = btn.x + btn.width - bw - 14.0f;
+            const float byI = compacta ? btn.y + btn.height * 0.5f - 10.0f : btn.y + 12.0f;
+            if (creativo) glColor4f(0.16f, 0.34f, 0.58f, 1.0f); else glColor4f(0.16f, 0.42f, 0.20f, 1.0f);
+            caja(bx, byI, bw, 20.0f);
+            if (creativo) glColor4f(0.45f, 0.72f, 1.0f, 1.0f); else glColor4f(0.50f, 0.90f, 0.52f, 1.0f);
+            marco(bx, byI, bw, 20.0f, 1.0f);
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            renderText(modo, bx + 9.0f, byI + 4.0f, 12.0f);
+
+            // El nombre, tal como se escribio.
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            renderTextoTalConSombra(world.name.c_str(), tx, compacta ? btn.y + btn.height * 0.5f - 10.0f : btn.y + 11.0f);
+            if (!compacta) {
+                glColor4f(0.66f, 0.74f, 0.72f, 1.0f);
+                const std::string l1 = "JUGADO " + formatPlaytime(world.totalPlaytime) + "   TAMANO " +
+                                       formatFileSize(world.worldSizeBytes);
+                renderText(l1.c_str(), tx, btn.y + 38.0f, 12.0f);
+                glColor4f(0.48f, 0.55f, 0.54f, 1.0f);
+                const std::string l2 = "ULTIMA VEZ " + formatTimestamp(world.lastPlayed) + "   SEMILLA " +
+                                       std::to_string(world.seed);
+                renderText(l2.c_str(), tx, btn.y + 55.0f, 12.0f);
+                // El elegido respira: un brillo suave que dice "este es".
+                if (selected) {
+                    const float pulso = 0.10f + 0.08f * std::sin((float)glfwGetTime() * 3.0f);
+                    glColor4f(1.0f, 0.85f, 0.40f, pulso);
+                    caja(btn.x + 5, btn.y, btn.width - 5, btn.height);
+                }
+            }
         }
     }
 
-    // Botones de gestión (solo si hay un mundo seleccionado)
+    // ---- Los botones de lo que se hace con el mundo elegido ----
     if (state->selectedWorldIndex >= 0 && state->selectedWorldIndex < (int)state->savedWorlds.size()) {
-        // Botón JUGAR
-        bool hoverJugar = state->btnJugarMundo.contains((float)mouseX, (float)mouseY);
-        if (hoverJugar) {
-            glColor3f(0.3f, 0.7f, 0.3f);  // Verde más brillante
-        } else {
-            glColor3f(0.2f, 0.6f, 0.2f);  // Verde
-        }
-        glBegin(GL_QUADS);
-        glVertex2f(state->btnJugarMundo.x, state->btnJugarMundo.y);
-        glVertex2f(state->btnJugarMundo.x + state->btnJugarMundo.width, state->btnJugarMundo.y);
-        glVertex2f(state->btnJugarMundo.x + state->btnJugarMundo.width, state->btnJugarMundo.y + state->btnJugarMundo.height);
-        glVertex2f(state->btnJugarMundo.x, state->btnJugarMundo.y + state->btnJugarMundo.height);
-        glEnd();
-        glColor3f(0.1f, 0.3f, 0.1f);
-        glLineWidth(2);
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(state->btnJugarMundo.x, state->btnJugarMundo.y);
-        glVertex2f(state->btnJugarMundo.x + state->btnJugarMundo.width, state->btnJugarMundo.y);
-        glVertex2f(state->btnJugarMundo.x + state->btnJugarMundo.width, state->btnJugarMundo.y + state->btnJugarMundo.height);
-        glVertex2f(state->btnJugarMundo.x, state->btnJugarMundo.y + state->btnJugarMundo.height);
-        glEnd();
-        glColor3f(1.0f, 1.0f, 1.0f);
-        renderText("JUGAR", state->btnJugarMundo.x + 60, state->btnJugarMundo.y + 17, screenWidth, screenHeight);
-
-        // Botón EDITAR
-        bool hoverEditar = state->btnEditarMundo.contains((float)mouseX, (float)mouseY);
-        if (hoverEditar) {
-            glColor3f(0.6f, 0.6f, 0.3f);
-        } else {
-            glColor3f(0.5f, 0.5f, 0.2f);
-        }
-        glBegin(GL_QUADS);
-        glVertex2f(state->btnEditarMundo.x, state->btnEditarMundo.y);
-        glVertex2f(state->btnEditarMundo.x + state->btnEditarMundo.width, state->btnEditarMundo.y);
-        glVertex2f(state->btnEditarMundo.x + state->btnEditarMundo.width, state->btnEditarMundo.y + state->btnEditarMundo.height);
-        glVertex2f(state->btnEditarMundo.x, state->btnEditarMundo.y + state->btnEditarMundo.height);
-        glEnd();
-        glColor3f(0.3f, 0.3f, 0.1f);
-        glLineWidth(2);
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(state->btnEditarMundo.x, state->btnEditarMundo.y);
-        glVertex2f(state->btnEditarMundo.x + state->btnEditarMundo.width, state->btnEditarMundo.y);
-        glVertex2f(state->btnEditarMundo.x + state->btnEditarMundo.width, state->btnEditarMundo.y + state->btnEditarMundo.height);
-        glVertex2f(state->btnEditarMundo.x, state->btnEditarMundo.y + state->btnEditarMundo.height);
-        glEnd();
-        glColor3f(1.0f, 1.0f, 1.0f);
-        renderText("EDITAR", state->btnEditarMundo.x + 50, state->btnEditarMundo.y + 17, screenWidth, screenHeight);
-
-        // Botón RESPALDAR
-        bool hoverRespaldo = state->btnRespaldoMundo.contains((float)mouseX, (float)mouseY);
-        if (hoverRespaldo) {
-            glColor3f(0.3f, 0.5f, 0.7f);
-        } else {
-            glColor3f(0.2f, 0.4f, 0.6f);
-        }
-        glBegin(GL_QUADS);
-        glVertex2f(state->btnRespaldoMundo.x, state->btnRespaldoMundo.y);
-        glVertex2f(state->btnRespaldoMundo.x + state->btnRespaldoMundo.width, state->btnRespaldoMundo.y);
-        glVertex2f(state->btnRespaldoMundo.x + state->btnRespaldoMundo.width, state->btnRespaldoMundo.y + state->btnRespaldoMundo.height);
-        glVertex2f(state->btnRespaldoMundo.x, state->btnRespaldoMundo.y + state->btnRespaldoMundo.height);
-        glEnd();
-        glColor3f(0.1f, 0.2f, 0.3f);
-        glLineWidth(2);
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(state->btnRespaldoMundo.x, state->btnRespaldoMundo.y);
-        glVertex2f(state->btnRespaldoMundo.x + state->btnRespaldoMundo.width, state->btnRespaldoMundo.y);
-        glVertex2f(state->btnRespaldoMundo.x + state->btnRespaldoMundo.width, state->btnRespaldoMundo.y + state->btnRespaldoMundo.height);
-        glVertex2f(state->btnRespaldoMundo.x, state->btnRespaldoMundo.y + state->btnRespaldoMundo.height);
-        glEnd();
-        glColor3f(1.0f, 1.0f, 1.0f);
-        renderText("RESPALDAR", state->btnRespaldoMundo.x + 30, state->btnRespaldoMundo.y + 17, screenWidth, screenHeight);
-
-        // Botón BORRAR
-        bool hoverBorrar = state->btnBorrarMundo.contains((float)mouseX, (float)mouseY);
-        // Color más brillante si está en confirmación o hover
-        if (state->confirmingDelete) {
-            glColor3f(1.0f, 0.0f, 0.0f);  // Rojo brillante para confirmación
-        } else if (hoverBorrar) {
-            glColor3f(0.9f, 0.2f, 0.2f);  // Rojo más brillante
-        } else {
-            glColor3f(0.7f, 0.1f, 0.1f);  // Rojo oscuro
-        }
-        glBegin(GL_QUADS);
-        glVertex2f(state->btnBorrarMundo.x, state->btnBorrarMundo.y);
-        glVertex2f(state->btnBorrarMundo.x + state->btnBorrarMundo.width, state->btnBorrarMundo.y);
-        glVertex2f(state->btnBorrarMundo.x + state->btnBorrarMundo.width, state->btnBorrarMundo.y + state->btnBorrarMundo.height);
-        glVertex2f(state->btnBorrarMundo.x, state->btnBorrarMundo.y + state->btnBorrarMundo.height);
-        glEnd();
-        glColor3f(0.3f, 0.05f, 0.05f);
-        glLineWidth(state->confirmingDelete ? 4 : 2);  // Borde más grueso si confirma
-        glBegin(GL_LINE_LOOP);
-        glVertex2f(state->btnBorrarMundo.x, state->btnBorrarMundo.y);
-        glVertex2f(state->btnBorrarMundo.x + state->btnBorrarMundo.width, state->btnBorrarMundo.y);
-        glVertex2f(state->btnBorrarMundo.x + state->btnBorrarMundo.width, state->btnBorrarMundo.y + state->btnBorrarMundo.height);
-        glVertex2f(state->btnBorrarMundo.x, state->btnBorrarMundo.y + state->btnBorrarMundo.height);
-        glEnd();
-        glLineWidth(1);
-        glColor3f(1.0f, 1.0f, 1.0f);
-        // Cambiar texto si está en confirmación
-        const char* deleteText = state->confirmingDelete ? "CONFIRMAR?" : "BORRAR";
-        float textX = state->confirmingDelete ? state->btnBorrarMundo.x + 20 : state->btnBorrarMundo.x + 50;
-        renderText(deleteText, textX, state->btnBorrarMundo.y + 17, screenWidth, screenHeight);
+        boton(state->btnJugarMundo, 0.24f, 0.66f, 0.28f, "JUGAR", true);
+        boton(state->btnEditarMundo, 0.30f, 0.34f, 0.38f, "RENOMBRAR", false);
+        boton(state->btnRespaldoMundo, 0.22f, 0.42f, 0.62f, "RESPALDAR", false);
+        if (state->confirmingDelete) boton(state->btnBorrarMundo, 0.95f, 0.12f, 0.10f, "CONFIRMAR BORRADO", true);
+        else boton(state->btnBorrarMundo, 0.62f, 0.16f, 0.14f, "BORRAR", false);
+    } else if (!state->savedWorlds.empty()) {
+        glColor4f(0.58f, 0.66f, 0.64f, 1.0f);
+        textoC("ELIGE UN MUNDO DE LA LISTA", W * 0.5f, state->btnJugarMundo.y + 17.0f, 14.0f);
     }
-
-    // Botón "CREAR NUEVO MUNDO"
-    bool hoverCrear = state->btnCrearMundo.contains((float)mouseX, (float)mouseY);
-    if (hoverCrear) {
-        glColor3f(0.5f, 0.5f, 0.5f);
-    } else {
-        glColor3f(0.3f, 0.3f, 0.3f);
+    if (!state->savedWorlds.empty()) {
+        glColor4f(0.50f, 0.58f, 0.56f, 0.9f);
+        textoC("CLIC PARA ELEGIR  -  OTRO CLIC PARA JUGAR", W * 0.5f, H - 30.0f, 12.0f);
     }
-    glBegin(GL_QUADS);
-    glVertex2f(state->btnCrearMundo.x, state->btnCrearMundo.y);
-    glVertex2f(state->btnCrearMundo.x + state->btnCrearMundo.width, state->btnCrearMundo.y);
-    glVertex2f(state->btnCrearMundo.x + state->btnCrearMundo.width, state->btnCrearMundo.y + state->btnCrearMundo.height);
-    glVertex2f(state->btnCrearMundo.x, state->btnCrearMundo.y + state->btnCrearMundo.height);
-    glEnd();
-    glColor3f(0.2f, 0.2f, 0.2f);
-    glLineWidth(2);
-    glBegin(GL_LINE_LOOP);
-    glVertex2f(state->btnCrearMundo.x, state->btnCrearMundo.y);
-    glVertex2f(state->btnCrearMundo.x + state->btnCrearMundo.width, state->btnCrearMundo.y);
-    glVertex2f(state->btnCrearMundo.x + state->btnCrearMundo.width, state->btnCrearMundo.y + state->btnCrearMundo.height);
-    glVertex2f(state->btnCrearMundo.x, state->btnCrearMundo.y + state->btnCrearMundo.height);
-    glEnd();
-    glColor3f(1.0f, 1.0f, 1.0f);
-    renderText("CREAR NUEVO MUNDO", state->btnCrearMundo.x + 30, state->btnCrearMundo.y + 17, screenWidth, screenHeight);
-
-    // Botón "VOLVER"
-    bool hoverVolver = state->btnVolverMenu.contains((float)mouseX, (float)mouseY);
-    if (hoverVolver) {
-        glColor3f(0.5f, 0.5f, 0.5f);
-    } else {
-        glColor3f(0.3f, 0.3f, 0.3f);
-    }
-    glBegin(GL_QUADS);
-    glVertex2f(state->btnVolverMenu.x, state->btnVolverMenu.y);
-    glVertex2f(state->btnVolverMenu.x + state->btnVolverMenu.width, state->btnVolverMenu.y);
-    glVertex2f(state->btnVolverMenu.x + state->btnVolverMenu.width, state->btnVolverMenu.y + state->btnVolverMenu.height);
-    glVertex2f(state->btnVolverMenu.x, state->btnVolverMenu.y + state->btnVolverMenu.height);
-    glEnd();
-    glColor3f(0.2f, 0.2f, 0.2f);
-    glLineWidth(2);
-    glBegin(GL_LINE_LOOP);
-    glVertex2f(state->btnVolverMenu.x, state->btnVolverMenu.y);
-    glVertex2f(state->btnVolverMenu.x + state->btnVolverMenu.width, state->btnVolverMenu.y);
-    glVertex2f(state->btnVolverMenu.x + state->btnVolverMenu.width, state->btnVolverMenu.y + state->btnVolverMenu.height);
-    glVertex2f(state->btnVolverMenu.x, state->btnVolverMenu.y + state->btnVolverMenu.height);
-    glEnd();
-    glColor3f(1.0f, 1.0f, 1.0f);
-    renderText("VOLVER", state->btnVolverMenu.x + 50, state->btnVolverMenu.y + 17, screenWidth, screenHeight);
+    boton(state->btnCrearMundo, 0.72f, 0.52f, 0.14f, "CREAR NUEVO MUNDO", state->savedWorlds.empty());
+    boton(state->btnVolverMenu, 0.26f, 0.28f, 0.30f, "VOLVER", false);
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 
     // === OVERLAY DE EDICIÓN DE NOMBRE ===
     if (state->isEditingWorldName && state->selectedWorldIndex >= 0 && state->selectedWorldIndex < (int)state->savedWorlds.size()) {
@@ -49105,94 +54272,71 @@ void renderLoadingScreen(GameState* state, int screenWidth, int screenHeight, fl
     glEnable(GL_CULL_FACE);
 }
 
-// Buscar spawn seguro en la superficie
-Vec3 findSafeSpawn(World& world) {
-    std::cout << "Buscando posicion de spawn segura..." << std::endl;
+// ============================================================================
+// ⭐ DONDE APARECE EL JUGADOR: SIEMPRE EN TIERRA FIRME
+// ============================================================================
+// PEDIDO: "que jamas puedas aparecer en el oceano, rios y lugares no solidos al
+// crear un mundo". Ver terrain/Aparicion.h: primero se elige el SITIO con el
+// generador (elegirSitioDeAparicion, puede estar lejos del origen) y luego,
+// con sus chunks ya cargados, el BLOQUE (findSafeSpawn).
 
-    bool foundSafeSpawn = false;
-    int spawnX = 0;
-    int spawnZ = 0;
-    int spawnY = 100;
+// El sitio de tierra firme mas cercano al origen, segun el generador.
+static Vec3 elegirSitioDeAparicion(World& world) {
+    TerrainGen::WorldGeneratorAAA* gen = world.getWorldGen();
+    if (!gen) return Vec3(0.5f, 100.0f, 0.5f);
+    int sx = 0, sz = 0;
+    const bool hay = Aparicion::buscar(gen->Terrain(), 0, 0, sx, sz);
+    const auto col = gen->GetColumnData(sx, sz);
+    std::cout << "Sitio de aparicion: X=" << sx << " Z=" << sz << " suelo=" << col.surfaceHeight
+              << (hay ? "" : " (NO se encontro tierra firme: mundo sin tierra)") << std::endl;
+    return Vec3(sx + 0.5f, (float)col.surfaceHeight + 3.0f, sz + 0.5f);
+}
 
-    // Buscar en espiral desde el centro
-    for (int radius = 0; radius <= 32 && !foundSafeSpawn; radius++) {
-        for (int dx = -radius; dx <= radius && !foundSafeSpawn; dx++) {
-            for (int dz = -radius; dz <= radius && !foundSafeSpawn; dz++) {
-                // Solo buscar en el borde del radio actual (optimización)
-                if (abs(dx) != radius && abs(dz) != radius) continue;
+// ¿Se puede estar de pie en esta columna? Devuelve la altura de los pies, o -1.
+// Se mira de arriba abajo: lo primero que no sea aire ni hierba es el "techo"
+// de la columna, y tiene que ser SUELO MACIZO. Si es agua (de mar, de rio o
+// una lamina), una copa o un tronco, la columna no vale.
+static int alturaParaAparecer(World& world, int x, int z) {
+    if (!world.chunkCargadoEn(x, z)) return -1;
+    for (int y = CHUNK_HEIGHT - 3; y >= 2; --y) {
+        const BlockType b = world.getBlock(x, y, z);
+        if (b == BLOCK_AIR) continue;
+        if (esAguaCualquiera(b) || b == BLOCK_LAVA) return -1;       // liquido: nunca
+        if (!isBlockSolid(b)) continue;                              // hierba, flores: se atraviesan
+        if (esHojaDeArbol(b) || esTroncoDeArbol(b)) return -1;       // encima de un arbol, no
+        // Suelo. Hace falta sitio para el cuerpo: dos celdas sin nada macizo ni liquido.
+        for (int k = 1; k <= 2; ++k) {
+            const BlockType a = world.getBlock(x, y + k, z);
+            if (esAguaCualquiera(a) || a == BLOCK_LAVA || isBlockSolid(a)) return -1;
+        }
+        return y + 1;
+    }
+    return -1;
+}
 
-                int testX = dx;
-                int testZ = dz;
-
-                // Buscar la superficie desde arriba
-                for (int y = CHUNK_HEIGHT - 1; y >= 1; y--) {
-                    BlockType currentBlock = world.getBlock(testX, y, testZ);
-                    BlockType blockBelow = world.getBlock(testX, y - 1, testZ);
-                    BlockType blockAbove = world.getBlock(testX, y + 1, testZ);
-                    BlockType blockAbove2 = world.getBlock(testX, y + 2, testZ);
-
-                    // Condiciones para un spawn seguro:
-                    // 1. Bloque actual es AIRE (no spawneamos dentro de bloques)
-                    // 2. Bloque debajo es SÓLIDO (no AIRE, no AGUA)
-                    // 3. Bloque encima es AIRE (espacio para la cabeza)
-                    // 4. 2 bloques encima es AIRE (espacio completo)
-
-                    bool currentIsAir = (currentBlock == BLOCK_AIR);
-                    bool belowIsSolid = (blockBelow != BLOCK_AIR && blockBelow != BLOCK_WATER);
-                    bool aboveIsAir = (blockAbove == BLOCK_AIR);
-                    bool above2IsAir = (blockAbove2 == BLOCK_AIR);
-
-                    // NO spawneamos en agua
-                    bool notInWater = (currentBlock != BLOCK_WATER &&
-                                      blockAbove != BLOCK_WATER &&
-                                      blockAbove2 != BLOCK_WATER);
-
-                    if (currentIsAir && belowIsSolid && aboveIsAir && above2IsAir && notInWater) {
-                        // Verificar que NO sea una cueva (debe tener cielo encima)
-                        bool hasSky = true;
-                        for (int checkY = y + 3; checkY < CHUNK_HEIGHT; checkY++) {
-                            BlockType skyBlock = world.getBlock(testX, checkY, testZ);
-                            if (skyBlock != BLOCK_AIR && skyBlock != BLOCK_WATER) {
-                                hasSky = false;
-                                break;
-                            }
-                        }
-
-                        if (hasSky) {
-                            // ENCONTRADO! Posición segura
-                            spawnX = testX;
-                            spawnY = y;
-                            spawnZ = testZ;
-                            foundSafeSpawn = true;
-                            break;
-                        }
-                    }
-                }
+// El bloque exacto, alrededor del sitio elegido. Ni el ni los cuatro de al
+// lado pueden ser agua.
+Vec3 findSafeSpawn(World& world, const Vec3& sitio) {
+    const int cx = (int)std::floor(sitio.x), cz = (int)std::floor(sitio.z);
+    std::cout << "Buscando posicion de spawn segura cerca de X=" << cx << " Z=" << cz << "..." << std::endl;
+    for (int radius = 0; radius <= 24; radius++) {
+        for (int dx = -radius; dx <= radius; dx++) {
+            for (int dz = -radius; dz <= radius; dz++) {
+                if (abs(dx) != radius && abs(dz) != radius) continue;     // solo el borde del anillo
+                const int x = cx + dx, z = cz + dz;
+                const int y = alturaParaAparecer(world, x, z);
+                if (y < 0) continue;
+                if (alturaParaAparecer(world, x + 1, z) < 0 || alturaParaAparecer(world, x - 1, z) < 0 ||
+                    alturaParaAparecer(world, x, z + 1) < 0 || alturaParaAparecer(world, x, z - 1) < 0) continue;
+                std::cout << "Spawn seguro encontrado en: X=" << x << ", Y=" << y << ", Z=" << z << std::endl;
+                return Vec3(x + 0.5f, y + 0.1f, z + 0.5f);
             }
         }
     }
-
-    if (foundSafeSpawn) {
-        std::cout << "Spawn seguro encontrado en: X=" << spawnX
-                  << ", Y=" << spawnY << ", Z=" << spawnZ << std::endl;
-        return Vec3(spawnX + 0.5f, spawnY + 0.1f, spawnZ + 0.5f);
-    } else {
-        // Fallback: buscar cualquier superficie (sin verificación de cielo)
-        std::cout << "ADVERTENCIA: No se encontro spawn ideal, usando fallback..." << std::endl;
-        for (int y = CHUNK_HEIGHT - 1; y >= 10; y--) {
-            BlockType current = world.getBlock(0, y, 0);
-            BlockType below = world.getBlock(0, y - 1, 0);
-
-            if (current == BLOCK_AIR && below != BLOCK_AIR && below != BLOCK_WATER) {
-                std::cout << "Spawn fallback en Y=" << y << std::endl;
-                return Vec3(0.5f, y + 0.1f, 0.5f);
-            }
-        }
-    }
-
-    // Último recurso
-    std::cout << "Usando spawn de emergencia en Y=100" << std::endl;
-    return Vec3(0.5f, 100.0f, 0.5f);
+    // Sin chunks cargados todavia (o todo arboles): el sitio del generador, que
+    // ya es tierra firme. Un poco por encima del suelo; el jugador se posa.
+    std::cout << "ADVERTENCIA: no se encontro bloque libre; se usa el sitio del generador" << std::endl;
+    return sitio;
 }
 
 // ⭐⭐⭐ CONVERTIR STRING A SEMILLA NUMÉRICA (soporta texto alfanumérico)
@@ -49334,7 +54478,8 @@ void createNewWorld(GameState* state, float currentTime) {
     // Sin esto, el reloj se quedaba donde lo hubiera dejado la partida
     // anterior de la misma sesion, y un mundo recien creado podia empezar
     // de noche cerrada.
-    g_horaDelMundoSegundos = HORA_DE_INICIO / 24.0 * SEGUNDOS_POR_DIA;
+    // MUNDO > HORA AL EMPEZAR (de fabrica, las 7).
+    g_horaDelMundoSegundos = (double)opN(Opciones::HORA_INICIO) / 24.0 * SEGUNDOS_POR_DIA;
 
     // Iniciar pantalla de carga
     state->screenState = SCREEN_LOADING;
@@ -49426,6 +54571,11 @@ void handleWorldCreateClick(GameState* state, float mouseX, float mouseY, int sc
         std::cout << "   Semilla: " << (state->newWorldSeed.empty() ? "(aleatorio)" : state->newWorldSeed) << std::endl;
         std::cout << "   Modo: " << (state->newWorldGameMode == 0 ? "Survival" : "Creative") << std::endl;
 
+        // Ya no se escribe en ningun campo: sin esto el juego arrancaba con el
+        // teclado "dentro" del campo del nombre (ver campoDeTextoActivo).
+        state->isEditingNewWorldName = false;
+        state->isEditingNewWorldSeed = false;
+
         // Crear el mundo (esta función ya existe)
         createNewWorld(state, currentTime);
 
@@ -49490,6 +54640,7 @@ void handleMainMenuClick(GameState* state, float mouseX, float mouseY, int scree
     else if (state->btnOpciones.contains(mouseX, mouseY)) {
         g_subMenuPrincipal = 1;
         state->pauseMenuState = PAUSE_MENU_GRAPHICS;
+        g_seccionOpciones = -1;
     }
     else if (AVATAR_ACTIVO && state->btnAvatar.contains(mouseX, mouseY)) {
         g_subMenuPrincipal = 2;
@@ -50007,6 +55158,13 @@ void saveWorld(GameState* state, bool isAutoSave) {
                 f.write(reinterpret_cast<const char*>(v), sizeof(v));
                 f.write(reinterpret_cast<const char*>(&tipo), sizeof(tipo));
             }
+            // Detras, lo del barro (aplastado y secado), en el mismo orden.
+            // Un archivo antiguo no lo trae y se lee igual.
+            for (const ItemEntity& it : state->items) {
+                if (!it.tirado) continue;
+                const float b[2] = { it.aplastado, it.secado };
+                f.write(reinterpret_cast<const char*>(b), sizeof(b));
+            }
         }
     }
 
@@ -50021,6 +55179,20 @@ void saveWorld(GameState* state, bool isAutoSave) {
                 f.write(reinterpret_cast<const char*>(&c.y), sizeof(int));
                 f.write(reinterpret_cast<const char*>(&c.z), sizeof(int));
                 f.write(reinterpret_cast<const char*>(&c.t0), sizeof(double));
+            }
+        }
+    }
+
+    // Lo que hay dentro de cada horno (ver g_hornos y Horno.h).
+    {
+        std::ofstream f(worldPath / "hornos.dat", std::ios::binary);
+        if (f.is_open()) {
+            const uint32_t n = (uint32_t)g_hornos.size();
+            f.write(reinterpret_cast<const char*>(&n), sizeof(n));
+            for (const auto& h : g_hornos) {
+                const int32_t p[3] = { h.first.x, h.first.y, h.first.z };
+                f.write(reinterpret_cast<const char*>(p), sizeof(p));
+                Horno::escribir(f, h.second);
             }
         }
     }
@@ -50325,12 +55497,21 @@ bool loadWorldData(GameState* state, const std::string& worldName) {
                 f.read(reinterpret_cast<char*>(v), sizeof(v));
                 f.read(reinterpret_cast<char*>(&tipo), sizeof(tipo));
                 if (!f) break;
-                if (tipo <= 0 || tipo > BLOCK_TYPE_MAX || !std::isfinite(v[0] + v[1] + v[2] + v[3])) continue;
+                if (tipo <= 0 || (tipo > BLOCK_TYPE_MAX && !Quimica::es((BlockType)tipo)) || !std::isfinite(v[0] + v[1] + v[2] + v[3])) continue;
                 ItemEntity it(Vec3(v[0], v[1], v[2]), (BlockType)tipo);
                 it.tirado = true;
                 it.pickupDelay = 0.0f;
                 it.giro = v[3];
                 state->items.push_back(it);
+            }
+            // Lo del barro, si el archivo lo trae. Va por orden de la lista,
+            // asi que solo vale si no se salto ninguno al leerla.
+            const bool completa = state->items.size() == (size_t)n;
+            for (ItemEntity& it : state->items) {
+                float b[2] = { 0.0f, 0.0f };
+                if (!completa || !f.read(reinterpret_cast<char*>(b), sizeof(b)) || !std::isfinite(b[0] + b[1])) break;
+                it.aplastado = b[0] < 0.0f ? 0.0f : (b[0] > 1.0f ? 1.0f : b[0]);
+                it.secado = b[1] < 0.0f ? 0.0f : b[1];
             }
         }
     }
@@ -50349,6 +55530,27 @@ bool loadWorldData(GameState* state, const std::string& worldName) {
                 f.read(reinterpret_cast<char*>(&c.t0), sizeof(double));
                 if (!f) break;
                 g_nopalesCreciendo.push_back(c);
+            }
+        }
+    }
+
+    // Los hornos de este mundo (y ninguno del anterior).
+    g_hornos.clear();
+    g_hornoUI.abierto = false;
+    {
+        std::lock_guard<std::mutex> lk(g_hornosQuitadosMutex);
+        g_hornosQuitados.clear();
+    }
+    {
+        std::ifstream f(worldPath / "hornos.dat", std::ios::binary);
+        uint32_t n = 0;
+        if (f.is_open() && f.read(reinterpret_cast<char*>(&n), sizeof(n)) && n < 100000u) {
+            for (uint32_t i = 0; i < n; ++i) {
+                int32_t p[3] = { 0, 0, 0 };
+                Horno::Estado e;
+                f.read(reinterpret_cast<char*>(p), sizeof(p));
+                if (!f || !Horno::leer(f, e)) break;
+                g_hornos[Vec3i(p[0], p[1], p[2])] = e;
             }
         }
     }
@@ -50926,7 +56128,10 @@ void actualizarClima() {
         return l;
     };
 
-    const int forzado = g_clima.forzado;
+    // OPCIONES > CLIMA > CLIMA: AUTOMATICO deja el de siempre; cualquier otro
+    // lo clava, como el clima forzado.
+    const int fijo = Opciones::climaFijo(g_opciones);
+    const int forzado = fijo >= 0 ? fijo : g_clima.forzado;
     Clima::Perfil meta;
     int tipo = forzado;
     if (forzado >= 0) meta = Clima::perfilDe(forzado);
@@ -50938,6 +56143,17 @@ void actualizarClima() {
         meta.nieve += meta.agua * 0.8f * helada;
         meta.agua *= 1.0f - helada;
         meta.granizo *= 1.0f - 0.5f * helada;
+    }
+    // OPCIONES > CLIMA: cuanto de cada cosa (todo de 0 a 1, como el perfil).
+    {
+        auto escala = [](float v, int id) { return Clima::sat(v * opF(id)); };
+        meta.agua = escala(meta.agua, Opciones::LLUVIA);
+        meta.granizo = escala(meta.granizo, Opciones::GRANIZO);
+        meta.nieve = escala(meta.nieve, Opciones::NIEVE);
+        meta.polvo = escala(meta.polvo, Opciones::POLVO);
+        meta.viento = escala(meta.viento, Opciones::VIENTO);
+        meta.niebla = escala(meta.niebla, Opciones::NIEBLA_CLIMA);
+        meta.cobertura = escala(meta.cobertura, Opciones::NUBLADO);
     }
     // ⭐ CON INERCIA: el cielo, la niebla y la lluvia siguen al tiempo que
     // toca en ~25 s reales. Sin esto, correr entre regiones o un cambio de
@@ -50957,9 +56173,10 @@ void actualizarClima() {
     // Los rayos de los ultimos 25 s: los que acaban de caer se ven, y de los
     // demas puede estar llegando el trueno.
     const double px = pie.x, pz = pie.z;
+    const float masRayos = opF(Opciones::RAYOS);       // CLIMA > RAYOS
     auto ritmo = [&](double s) {
-        return forzado >= 0 ? Clima::perfilDe(forzado).rayos
-                            : Clima::perfilEnLugares(s, px, pz, lugarDe).rayos;
+        return masRayos * (forzado >= 0 ? Clima::perfilDe(forzado).rayos
+                                        : Clima::perfilEnLugares(s, px, pz, lugarDe).rayos);
     };
     double t0 = g_clima.tAnterior;
     if (t0 < 0.0 || t < t0 || t - t0 > 30.0) t0 = t;   // salto de tiempo (dormir): sin truenos
@@ -50971,13 +56188,15 @@ void actualizarClima() {
     for (int i = 0; i < n; ++i) {
         const Clima::Rayo& r = rayos[i];
         const double llega = r.t + Clima::retrasoTrueno(r);
-        if (!callado && llega > t0 && llega <= t) g_audioMixer.tronar(Clima::fuerzaTrueno(r));
+        if (!callado && llega > t0 && llega <= t && opF(Opciones::TRUENOS) > 0.0f)
+            g_audioMixer.tronar(Clima::fuerzaTrueno(r) * opF(Opciones::TRUENOS));   // AMBIENTE > TRUENOS
         const double dt = t - r.t;
         if (dt >= 0.0 && dt < 0.6 && g_clima.nRayosVivos < 8) {
             g_clima.rayosVivos[g_clima.nRayosVivos++] = r;
             g_clima.destello = (std::max)(g_clima.destello, Clima::destello(r, dt));
         }
     }
+    g_clima.destello *= opF(Opciones::DESTELLO);      // CLIMA > DESTELLO DE RAYOS
     g_clima.tAnterior = t;
 
     // Las nubes que tiene encima y alrededor: las mismas que se dibujan.
@@ -51023,7 +56242,7 @@ float celdaParaHoja(int x, int y, int z) {
 }
 
 // Un paso: se sueltan de los arboles cercanos (mas con viento) y caen,
-// ruedan o se quedan tiradas. iento 0..1 y acha 0..1 son los del sonido.
+// ruedan o se quedan tiradas. `viento` 0..1 y `racha` 0..1 son los del sonido.
 void actualizarHojasSecas(float dt, float viento, float racha) {
     if (!g_gameState) return;
     const Player& j = g_gameState->player;
@@ -51054,6 +56273,154 @@ void actualizarHojasSecas(float dt, float viento, float racha) {
         if (raw > 1.0f) raw = 1.0f;
         o.luz = raw;
     }
+}
+
+// ============================================================================
+// ⭐ LA ESPUMA DEL AGUA (Espuma.h)
+// ============================================================================
+// PEDIDO: "que [rios, lagos y oceanos] tengan corrientes, solo particulas
+// blancas de espuma que son similares a las nubes pero salpican gotas de agua
+// o fluyen uniforme".
+Espuma::Sistema g_espuma;
+// El mundo, visto por la espuma.
+struct MundoDeEspuma {
+    World& w;
+    BlockType en(int x, int y, int z) { return w.chunkCargadoEn(x, z) ? w.getBlock(x, y, z) : BLOCK_AIR; }
+    bool esAgua(int x, int y, int z) { return esAguaCualquiera(en(x, y, z)); }
+    bool esSolido(int x, int y, int z) {
+        const BlockType b = en(x, y, z);
+        return b != BLOCK_AIR && !esAguaCualquiera(b) && !isCrossSprite(b);
+    }
+    float altura(int x, int y, int z) { return Compuesto::Agua::alturaVisual(en(x, y, z)); }
+    // Cuanto oleaje tiene el agua de esa celda (0..1): la misma cuenta que el mallador.
+    float oleaje(int x, int y, int z) {
+        int fondo = 0;
+        while (fondo < Oleaje::FONDO_PLENO && esAgua(x, y - 1 - fondo, z)) ++fondo;
+        return Oleaje::amplitudDeColumna(fondo, Compuesto::Agua::tieneCorriente(en(x, y, z)), Oleaje::esCotaDeMar(y));
+    }
+    // La corriente de esa celda: la que lleva grabada el rio, o el caudal
+    // que mide el motor hidraulico. false = agua quieta.
+    bool corriente(int x, int y, int z, float& vx, float& vz) {
+        const BlockType b = en(x, y, z);
+        vx = vz = 0.0f;
+        switch (Compuesto::Agua::corrienteDe(b)) {
+            case Compuesto::Agua::HACIA_NORTE: vz = -1.3f; return true;
+            case Compuesto::Agua::HACIA_SUR:   vz = 1.3f;  return true;
+            case Compuesto::Agua::HACIA_ESTE:  vx = 1.3f;  return true;
+            case Compuesto::Agua::HACIA_OESTE: vx = -1.3f; return true;
+            default: break;
+        }
+        float fx = 0.0f, fz = 0.0f;
+        w.motorHidraulico().flujoEn(x, y, z, fx, fz);
+        vx = fx * 9.0f; vz = fz * 9.0f;
+        const float v = std::sqrt(vx * vx + vz * vz);
+        if (v < 0.08f) { vx = vz = 0.0f; return false; }
+        if (v > 2.6f) { vx *= 2.6f / v; vz *= 2.6f / v; }
+        return true;
+    }
+};
+// ⭐ EL AGUA QUE SIENTE EL JUGADOR (ver MovementConfig, "EL AGUA, COMO AGUA").
+// Cuanto llena el liquido una casilla: su nivel de verdad -- una lamina es una
+// lamina --, con la ola encima si es la superficie del mar. La lava, entera.
+static float nivelDeLiquidoMundo(World* w, int x, int y, int z) {
+    if (!w->chunkCargadoEn(x, z)) return 0.0f;
+    const BlockType b = w->getBlock(x, y, z);
+    if (b == BLOCK_LAVA) return 1.0f;
+    if (!esAguaCualquiera(b)) return 0.0f;
+    if (esAguaCualquiera(w->getBlock(x, y + 1, z))) return 1.0f;
+    float h = Compuesto::Agua::alturaVisual(b);
+    int fondo = 0;
+    while (fondo < Oleaje::FONDO_PLENO && esAguaCualquiera(w->getBlock(x, y - 1 - fondo, z))) ++fondo;
+    const float amp = Oleaje::amplitudDeColumna(fondo, Compuesto::Agua::tieneCorriente(b), Oleaje::esCotaDeMar(y));
+    if (amp > 0.03f)
+        h += Oleaje::altura((float)x + 0.5f, (float)z + 0.5f, (float)std::fmod(glfwGetTime(), 3600.0), amp);
+    return h < 0.02f ? 0.02f : h;
+}
+// Hacia donde corre: lo mismo que ve la espuma (el rio, o el caudal del motor).
+static bool corrienteDeLiquidoMundo(World* w, int x, int y, int z, float& vx, float& vz) {
+    vx = vz = 0.0f;
+    if (!w->chunkCargadoEn(x, z)) return false;
+    MundoDeEspuma m{ *w };
+    return m.corriente(x, y, z, vx, vz);
+}
+
+void actualizarEspuma(float dt) {
+    if (!g_gameState) return;
+    if (!opSi(Opciones::ESPUMA)) { g_espuma.motas.clear(); return; }   // NADO > ESPUMA
+    MundoDeEspuma m{ g_gameState->world };
+    const Vec3 pj = g_gameState->player.position;
+    // EL CHAPUZON: al caer al agua salpica, mas cuanto mas deprisa entra.
+    {
+        static bool piesEnAgua = false;
+        const int ax = (int)std::floor(pj.x), ay = (int)std::floor(pj.y + 0.2f), az = (int)std::floor(pj.z);
+        const bool ahora = m.esAgua(ax, ay, az);
+        const float cae = -g_gameState->player.velocity.y;
+        if (ahora && !piesEnAgua && cae > 2.5f && !g_gameState->player.isFlying) {
+            const float fuerza = cae > 10.0f ? 1.0f : cae / 10.0f;
+            const float ys = (float)ay + m.altura(ax, ay, az) + 0.03f;
+            const float mas = opF(Opciones::SALPICADURA);      // PARTICULAS > SALPICADURAS
+            g_espuma.salpicar(pj.x, ys, pj.z, (int)std::lround((4 + (int)(14.0f * fuerza)) * mas), 0.4f + 0.6f * fuerza);
+            for (int k = 0; k < (int)std::lround((2 + (int)(4.0f * fuerza)) * mas); ++k)
+                g_espuma.copo(pj.x + g_espuma.entre(-0.5f, 0.5f), ys, pj.z + g_espuma.entre(-0.5f, 0.5f),
+                              g_espuma.entre(-0.4f, 0.4f), g_espuma.entre(-0.4f, 0.4f));
+        }
+        piesEnAgua = ahora;
+    }
+    g_espuma.reloj = (float)std::fmod(glfwGetTime(), 3600.0);       // la misma hora que g_tiempoDeOla
+    g_espuma.sembrar(m, pj.x, pj.y, pj.z, dt);
+    g_espuma.paso(m, dt);
+}
+// ⭐ LA ESPUMA, EN 3D. PEDIDO: "que la espuma sea 3D y realista". Cada copo es
+// un monton de burbujas (Espuma::Sistema::cubos): bloquecitos bajos con su tapa
+// clara y sus costados en sombra azulada, medio hundidos en el agua, que suben
+// y bajan con la ola sobre la que nacieron. Las gotas, cubitos.
+void dibujarEspuma() {
+    if (g_espuma.motas.empty()) return;
+    static std::vector<float> pv, pc;
+    pv.clear(); pc.clear();
+    const float l = 0.30f + 0.70f * luzSolarClima();
+    Espuma::Cubo q[Espuma::MAX_CUBOS];
+    auto vert = [&](float x, float y, float z, float tono, float alfa) {
+        pv.push_back(x); pv.push_back(y); pv.push_back(z);
+        // La sombra de la espuma no es gris: es el azul del agua de debajo.
+        pc.push_back(l * (1.0f - 1.6f * (1.0f - tono))); pc.push_back(l * (1.0f - 1.15f * (1.0f - tono)));
+        pc.push_back(l * (1.0f - 0.55f * (1.0f - tono))); pc.push_back(alfa);
+    };
+    for (const Espuma::Mota& m : g_espuma.motas) {
+        const int n = Espuma::Sistema::cubos(m, q);
+        if (n == 0) continue;
+        const float alfa = Espuma::Sistema::opacidad(m);
+        const float sube = (!m.gota && m.ola > 0.0f)
+                         ? Oleaje::altura(m.x, m.z, g_tiempoDeOla, m.ola) * opF(Opciones::OLEAJE) : 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float s = q[i].lado * 0.5f;
+            const float x0 = q[i].x - s, x1 = q[i].x + s, z0 = q[i].z - s, z1 = q[i].z + s;
+            const float y0 = q[i].y + sube - (m.gota ? s : 0.0f), y1 = y0 + q[i].alto;
+            // la tapa
+            vert(x0, y1, z0, 1.0f, alfa); vert(x0, y1, z1, 1.0f, alfa); vert(x1, y1, z1, 1.0f, alfa); vert(x1, y1, z0, 1.0f, alfa);
+            // los cuatro costados (abajo, mas oscuros: la burbuja se mete en el agua)
+            vert(x0, y0, z0, 0.78f, alfa); vert(x1, y0, z0, 0.78f, alfa); vert(x1, y1, z0, 0.90f, alfa); vert(x0, y1, z0, 0.90f, alfa);
+            vert(x1, y0, z1, 0.78f, alfa); vert(x0, y0, z1, 0.78f, alfa); vert(x0, y1, z1, 0.90f, alfa); vert(x1, y1, z1, 0.90f, alfa);
+            vert(x0, y0, z1, 0.72f, alfa); vert(x0, y0, z0, 0.72f, alfa); vert(x0, y1, z0, 0.84f, alfa); vert(x0, y1, z1, 0.84f, alfa);
+            vert(x1, y0, z0, 0.72f, alfa); vert(x1, y0, z1, 0.72f, alfa); vert(x1, y1, z1, 0.84f, alfa); vert(x1, y1, z0, 0.84f, alfa);
+        }
+    }
+    if (pv.empty()) return;
+    glPushAttrib(GL_ENABLE_BIT | GL_CURRENT_BIT | GL_DEPTH_BUFFER_BIT);
+    glDisable(GL_TEXTURE_2D);
+    glDisable(GL_LIGHTING);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_DEPTH_TEST);
+    glDepthMask(GL_FALSE);
+    glEnableClientState(GL_VERTEX_ARRAY);
+    glEnableClientState(GL_COLOR_ARRAY);
+    glVertexPointer(3, GL_FLOAT, 0, pv.data());
+    glColorPointer(4, GL_FLOAT, 0, pc.data());
+    glDrawArrays(GL_QUADS, 0, (GLsizei)(pv.size() / 3));
+    glDisableClientState(GL_COLOR_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY);
+    glPopAttrib();
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
 }
 
 void dibujarHojasSecas() {
@@ -51334,21 +56701,69 @@ void dibujarCieloYAstros() {
             glColor3f(c[0], c[1], c[2]);
             glVertex3f(dx * RADIO_BOVEDA, senAlt * RADIO_BOVEDA, dz * RADIO_BOVEDA);
         };
-        for (int a = 0; a + 1 < N_ANILLOS; ++a) {
-            glBegin(GL_QUAD_STRIP);
-            for (int s = 0; s <= SECTORES; ++s) {
-                vertice(ANILLOS[a + 1], s);
-                vertice(ANILLOS[a], s);
+        // ⭐ LA BOVEDA SE CALCULA CUANDO CAMBIA, NO EN CADA CUADRO.
+        //
+        // Son 41 anillos de 97 pares de vertices (casi 8.000), y el color de
+        // cada uno son una raiz, un seno, un coseno y la cuenta de la atmosfera:
+        // todo en la CPU, cuadro a cuadro, para un cielo que de un cuadro al
+        // siguiente es el mismo. Ahora los colores se guardan y solo se
+        // rehacen cuando el sol se ha movido o el cielo ha cambiado de color
+        // lo bastante para notarse (un relampago lo cambia de golpe y se
+        // rehace en ese mismo cuadro). Se dibuja de una vez, con arrays.
+        {
+            constexpr int POR_TIRA = (SECTORES + 1) * 2;
+            constexpr int N_VERT = (N_ANILLOS - 1) * POR_TIRA;
+            static std::vector<float> pos((size_t)N_VERT * 3), col((size_t)N_VERT * 3);
+            static bool posHechas = false;
+            static Atmosfera::Cielo cieloDe;
+            static float solDe[3] = { 9.0f, 9.0f, 9.0f }, mejoraDe = -1.0f;
+            const float mejora = g_opciones[Opciones::ATMOSFERA] / 100.0f;
+            bool rehacer = !posHechas || mejora != mejoraDe ||
+                           std::fabs((float)sx - solDe[0]) > 0.004f || std::fabs((float)sy - solDe[1]) > 0.004f ||
+                           std::fabs((float)sz - solDe[2]) > 0.004f;
+            if (!rehacer) {
+                const float* x = (const float*)&cielo;
+                const float* y = (const float*)&cieloDe;
+                for (size_t k = 0; k < sizeof(Atmosfera::Cielo) / sizeof(float); ++k)
+                    if (std::fabs(x[k] - y[k]) > 0.006f) { rehacer = true; break; }
             }
-            glEnd();
+            if (rehacer) {
+                size_t i = 0;
+                for (int a = 0; a + 1 < N_ANILLOS; ++a)
+                    for (int s = 0; s <= SECTORES; ++s)
+                        for (int cual = 0; cual < 2; ++cual) {
+                            const float senAlt = ANILLOS[cual == 0 ? a + 1 : a];
+                            const float cosAlt = sqrtf(1.0f - senAlt * senAlt);
+                            const float ang = (float)s / (float)SECTORES * 6.2831853f;
+                            const float dx = cosAlt * cosf(ang), dz = cosAlt * sinf(ang);
+                            float c[3];
+                            Atmosfera::colorEn(cielo, senAlt, dx * (float)sx + senAlt * (float)sy + dz * (float)sz, c);
+                            for (int k = 0; k < 3; ++k)
+                                col[i * 3 + k] = cielo.horizonte[k] + (c[k] - cielo.horizonte[k]) * mejora;
+                            pos[i * 3] = dx * RADIO_BOVEDA; pos[i * 3 + 1] = senAlt * RADIO_BOVEDA; pos[i * 3 + 2] = dz * RADIO_BOVEDA;
+                            ++i;
+                        }
+                posHechas = true;
+                cieloDe = cielo; mejoraDe = mejora;
+                solDe[0] = (float)sx; solDe[1] = (float)sy; solDe[2] = (float)sz;
+            }
+            glEnableClientState(GL_VERTEX_ARRAY);
+            glEnableClientState(GL_COLOR_ARRAY);
+            glVertexPointer(3, GL_FLOAT, 0, pos.data());
+            glColorPointer(3, GL_FLOAT, 0, col.data());
+            for (int a = 0; a + 1 < N_ANILLOS; ++a) glDrawArrays(GL_QUAD_STRIP, a * POR_TIRA, POR_TIRA);
+            glDisableClientState(GL_COLOR_ARRAY);
+            glDisableClientState(GL_VERTEX_ARRAY);
         }
+        (void)vertice;
 
         // ⭐ EL CIELO DE NOCHE (ver Atmosfera.h): 1.400 estrellas con su brillo
         // y su color, la Via Lactea, y alguna estrella fugaz. Giran alrededor
         // del polo celeste con las mismas cuentas que mueven al sol, asi que
         // salen por el este y se ponen por el oeste, y la polar no se mueve.
-        const float brillo = Atmosfera::brilloEstrellas(luz) *
-                             (g_opciones[Opciones::ATMOSFERA] / 100.0f) * tapaCielo();
+        const float brillo = (std::min)(1.0f, Atmosfera::brilloEstrellas(luz) *
+                             (g_opciones[Opciones::ATMOSFERA] / 100.0f) * tapaCielo() *
+                             opF(Opciones::ESTRELLAS));           // CIELO > BRILLO DE ESTRELLAS
         if (brillo > 0.01f) {
             constexpr int N = Atmosfera::N_CATALOGO;
             static Atmosfera::Estrella cat[N];
@@ -51402,7 +56817,8 @@ void dibujarCieloYAstros() {
                             Atmosfera::puntoGalactico(l, 0.0f, e);
                             Atmosfera::ecuatorialAMundo(e, cosTS, senTS, cosLat, senLat, w);
                             glColor4f(0.74f, 0.82f, 1.0f,
-                                      ALFA[capa] * dens * fuerza * Atmosfera::extincion(w[1]));
+                                      ALFA[capa] * opF(Opciones::VIA_LACTEA) * dens * fuerza *
+                                      Atmosfera::extincion(w[1]));
                             glVertex3f(w[0] * R, w[1] * R, w[2] * R);
                             Atmosfera::puntoGalactico(l, ladoV * ANCHO[capa] * (0.7f + 0.5f * dens), e);
                             Atmosfera::ecuatorialAMundo(e, cosTS, senTS, cosLat, senLat, w);
@@ -51420,7 +56836,7 @@ void dibujarCieloYAstros() {
             static const float TAM[3] = { 1.5f, 2.2f, 3.2f };
             int desde = 0;
             for (int c = 0; c < 3; ++c) {
-                glPointSize(TAM[c]);
+                glPointSize((std::max)(1.0f, TAM[c] * g_escalaCielo * opF(Opciones::ESTRELLAS_TAM)));
                 if (c > 0) glEnable(GL_POINT_SMOOTH);
                 glBegin(GL_POINTS);
                 for (int j = desde; j < finClase[c]; ++j) {
@@ -51432,7 +56848,7 @@ void dibujarCieloYAstros() {
                     const float ext = Atmosfera::extincion(w[1]);
                     float a = Atmosfera::visible(brillo, e.brillo) * ext;
                     if (a < 0.02f) continue;
-                    const float amp = 0.10f + 0.32f * (1.0f - w[1]);
+                    const float amp = (std::min)(1.0f, (0.10f + 0.32f * (1.0f - w[1])) * opF(Opciones::TITILEO));
                     a *= 1.0f - amp + amp * sinf(tTitilar * (3.6f - 2.0f * e.brillo) + (float)i * 2.399f);
                     a *= (0.62f + 0.38f * e.brillo) * (1.0f - luna * 0.45f * (1.0f - e.brillo));
                     glColor4f(e.color[0], e.color[1], e.color[2], a);
@@ -51445,7 +56861,7 @@ void dibujarCieloYAstros() {
 
             // UNA ESTRELLA FUGAZ, de vez en cuando: un trazo que se apaga
             // hacia atras.
-            if (brillo > 0.5f) {
+            if (brillo > 0.5f && opSi(Opciones::FUGACES)) {
                 const Atmosfera::Meteoro m = Atmosfera::meteoro(g_horaDelMundoSegundos);
                 if (m.hay) {
                     glLineWidth(1.6f);
@@ -51630,9 +57046,9 @@ void dibujarCieloYAstros() {
         // El halo crece y se calienta al bajar: al atardecer la luz cruza
         // mucho mas aire y se dispersa en un resplandor ancho y naranja; a
         // mediodia queda un aro blanco y discreto.
-        halo(angSol, RADIO * (3.0f + 3.5f * bajo),
+        halo(angSol, RADIO * (3.0f + 3.5f * bajo) * opF(Opciones::SOL_TAM),
              1.0f, 0.92f - 0.35f * bajo, 0.75f - 0.55f * bajo,
-             (0.28f + 0.30f * bajo) * vis * mejoraCielo);
+             (0.28f + 0.30f * bajo) * vis * mejoraCielo * opF(Opciones::HALO_SOL));
         // La textura del sol (Sol.png, de "Sol total") lleva su propio
         // resplandor alrededor: el cuadro es mas grande que el disco.
         astro(texSol,
@@ -51640,7 +57056,7 @@ void dibujarCieloYAstros() {
               1.0f,
               1.0f - bajo * 0.25f,
               1.0f - bajo * 0.55f,
-              vis, 1.6f);
+              vis, 1.6f * opF(Opciones::SOL_TAM));
     }
 
     // ------------------------------------------------------------------
@@ -51662,15 +57078,15 @@ void dibujarCieloYAstros() {
         // La luna tambien tiene halo, frio y tenue: solo se ve de noche,
         // cuando no hay cielo claro que lo tape.
         // El halo crece con lo iluminada que esta: en luna nueva no hay.
-        halo(angLuna, RADIO * 2.6f, 0.62f, 0.72f, 1.0f,
-             0.16f * vis * iluminado * (1.0f - luzSolar()) * mejoraCielo);
+        halo(angLuna, RADIO * 2.6f * opF(Opciones::LUNA_TAM), 0.62f, 0.72f, 1.0f,
+             0.16f * vis * iluminado * (1.0f - luzSolar()) * mejoraCielo * opF(Opciones::HALO_LUNA));
         // El disco de la fase de esta noche; de dia, palido.
         astro(texLuna,
               angLuna,
               1.0f,
               1.0f - bajo * 0.10f,
               1.0f - bajo * 0.20f,
-              vis * opacidad, 0.62f,
+              vis * opacidad, 0.62f * opF(Opciones::LUNA_TAM),
               fase == 0 || fase == 4 ? 0.0f : (fase < 4 ? 1.0f : -1.0f));
     }
 
@@ -51681,16 +57097,33 @@ void dibujarCieloYAstros() {
     // nacen, respiran y se deshacen (ver render/Nubes.h y NubesGL.h). Con la
     // MEJORA ATMOSFERICA a 0 no se dibujan: es la opcion de quien necesita
     // cada frame.
-    if (mejoraCielo > 0.0f && g_gameState) {
+    if (mejoraCielo > 0.0f && g_gameState && opSi(Opciones::NUBES)) {   // CIELO > VER NUBES
         static Nubes::Bola bolas[Nubes::MAX_BOLAS];
         static Render::DibujoNubes dibujoNubes;
         const Vec3& pie = g_gameState->player.position;
         // Cuantas y que tan grandes las decide el clima: con tormenta se
         // juntan en un manto bajo y oscuro.
-        const int n = Nubes::generar(g_horaDelMundoSegundos, pie.x, pie.y + 1.62, pie.z,
-                                     bolas, Nubes::MAX_BOLAS, g_clima.p.cobertura,
-                                     g_clima.p.oscuridad);
-        Nubes::ordenar(bolas, n);
+        // ⭐ LAS NUBES SE RECALCULAN UNAS VECES POR SEGUNDO, NO EN CADA CUADRO
+        // (ver Render::DibujoNubes::montar): generarlas, ordenarlas y
+        // mandarlas una a una eran 12 ms por cuadro con el cielo cubierto.
+        // Se rehacen cada NUBES_CADA_S, y antes si el jugador se ha movido
+        // mucho (cayendo, volando en creativo) o el tiempo cambia de golpe.
+        {
+            static double ultimaVez = -1e9;
+            static float px0 = 0.0f, py0 = 0.0f, pz0 = 0.0f, cob0 = -1.0f;
+            const double ahoraN = glfwGetTime();
+            const float mx = pie.x - px0, my = pie.y - py0, mz = pie.z - pz0;
+            if (ahoraN - ultimaVez >= NUBES_CADA_S || mx * mx + my * my + mz * mz > 9.0f ||
+                std::fabs(g_clima.p.cobertura - cob0) > 0.05f || dibujoNubes.nMontadas == 0) {
+                const int n = Nubes::generar(g_horaDelMundoSegundos, pie.x, pie.y + 1.62, pie.z,
+                                             bolas, Nubes::MAX_BOLAS, g_clima.p.cobertura,
+                                             g_clima.p.oscuridad);
+                Nubes::ordenar(bolas, n);
+                dibujoNubes.montar(bolas, n);
+                ultimaVez = ahoraN;
+                px0 = pie.x; py0 = pie.y; pz0 = pie.z; cob0 = g_clima.p.cobertura;
+            }
+        }
 
         // El sol y "arriba" en espacio de ojo: la matriz ahora solo tiene la
         // rotacion de la camara.
@@ -51724,7 +57157,8 @@ void dibujarCieloYAstros() {
             arribaC[k] *= 1.0f - 0.30f * mantoClima();
             abajoC[k] *= 1.0f - 0.45f * mantoClima();
         }
-        dibujoNubes.dibujar(bolas, n, sol, arriba, luzSol, arribaC, abajoC, cielo.horizonte);
+        glBindBuffer(GL_ARRAY_BUFFER, 0);       // los punteros son de memoria, no de un VBO
+        dibujoNubes.dibujar(sol, arriba, luzSol, arribaC, abajoC, cielo.horizonte);
     }
 
     // ------------------------------------------------------------------
@@ -51884,9 +57318,23 @@ struct CargaDeArranque {
         g_textureManager->colaDiferida = &apuntadas;
         g_textureManager->loadAllBlockTextures();      // solo apunta
         g_textureManager->colaDiferida = nullptr;
+        // Mientras dura la carga, los mipmaps del array se rehacen por tandas
+        // (ver rehacerMipmapsDelArray): es lo que mas trababa el menu.
+        g_textureManager->mipmapsPorTandas = true;
+        // El otro hilo empieza ya a descomprimir, en el orden en que se piden.
+        std::vector<std::string> rutas;
+        for (const std::string& a : apuntadas)
+            if (!a.empty() && a[0] != '#') rutas.push_back(g_textureManager->rutaCompleta(a));
+        g_prewarmListar = &rutas;
+        prewarmItemTextures();
+        g_prewarmListar = nullptr;
+        Predecod::empezar(std::move(rutas));
     }
-    // Trabaja hasta gastar `segundos`. Devuelve true cuando ya no queda nada.
-    bool paso(double segundos) {
+    // `enMenu`: se carga a ratos con el menu abierto. Entonces NO se genera el
+    // terreno de alrededor del origen (fases 4 y 5): eran 13 chunks de ~100 ms
+    // cada uno a costa del menu, y entrar a un mundo los tira (World vacia sus
+    // chunks al cargar la partida).
+    bool paso(double segundos, bool enMenu = false) {
         if (hecha) return true;
         const double t0 = glfwGetTime();
         do {
@@ -51906,7 +57354,12 @@ struct CargaDeArranque {
                 }
             } alSalir{ tPaso, faseAntes, sigAntes, this };
             if (fase == 0) {
-                if (siguiente < apuntadas.size()) g_textureManager->cargarLoApuntado(apuntadas[siguiente++]);
+                if (siguiente < apuntadas.size()) {
+                    // Si el otro hilo aun la esta descomprimiendo, este cuadro no espera.
+                    if (enMenu && apuntadas[siguiente][0] != '#' &&
+                        Predecod::falta(g_textureManager->rutaCompleta(apuntadas[siguiente]))) return false;
+                    g_textureManager->cargarLoApuntado(apuntadas[siguiente++]);
+                }
                 else fase = 1;
             } else if (fase == 1) {
                 // Las seis caras de cada bloque, de uno en uno.
@@ -51918,8 +57371,15 @@ struct CargaDeArranque {
                 g_textureManager->precargarTodasLasCaras();     // lo que quede (las tunas...)
                 fase = 3;
             } else if (fase == 3) {
+                // Ya estan todas las texturas de bloque: los mipmaps, al dia, y
+                // desde aqui cada textura que llegue tarde los rehace como siempre.
+                g_textureManager->mipmapsPorTandas = false;
+                if (g_textureManager->mipmapsPendientes) g_textureManager->rehacerMipmapsDelArray();
+                g_prewarmLimite = enMenu ? t0 + segundos : 0.0;
                 prewarmItemTextures();
-                fase = 4;
+                g_prewarmLimite = 0.0;
+                if (g_prewarmFalta) return false;
+                fase = enMenu ? 6 : 4;
             } else if (fase == 4) {
                 // El terreno de alrededor del origen, chunk a chunk (lo que
                 // hacia generateInitialChunks(2) de un tiron, con la ventana
@@ -51951,6 +57411,7 @@ struct CargaDeArranque {
                 fase = 7;
             } else {
                 hecha = true;
+                Predecod::cerrar();
                 marcaDeArranque("texturas y terreno inicial listos (con el menu ya abierto)");
                 return true;
             }
@@ -51986,6 +57447,7 @@ int main() {
     // Sin esto Windows duerme en escalones de ~15 ms, y el limite de FPS no
     // podria acertar con 60 o 144.
     timeBeginPeriod(1);
+    Muestreo::arrancar();   // solo con VW_MUESTREO=1
 
     // ⭐ INSTALAR SIGNAL HANDLERS PARA GUARDADO DE EMERGENCIA
     setupSignalHandlers();
@@ -52070,6 +57532,7 @@ int main() {
     }
 
     glfwMakeContextCurrent(window);
+    TiempoGPU::iniciar([](const char* n) { return (void*)glfwGetProcAddress(n); });
 
     // ========================================================================
     // ⭐ SIN VSYNC: ES LO QUE IMPEDIA PASAR DE 33 FPS
@@ -52108,7 +57571,10 @@ int main() {
         const char* apagar = getenv("VOXELWORLD_ARRAY");
         const bool quiere = !(apagar && apagar[0] == '0');
         if (quiere && Render::cargarFunciones()) {
-            g_progTerreno = Render::crearPrograma();
+            g_progConRecorte = Render::crearPrograma(true);
+            g_progMacizo = Render::crearPrograma(false);
+            if (!g_progMacizo.valido()) g_progMacizo = g_progConRecorte;   // por si acaso: el de siempre
+            g_progTerreno = g_progConRecorte;
         }
         if (g_progTerreno.valido()) {
             std::cout << "[TERRENO] Shader de terreno listo." << std::endl;
@@ -52249,6 +57715,7 @@ int main() {
         // fruto del nopal). Consulta el mundo para conocer los vecinos, que
         // son los que determinan la forma.
         g_worldQuery->setBlockBoxProvider(&cajaDeCeldaMundo);
+        g_worldQuery->setLiquidProviders(&nivelDeLiquidoMundo, &corrienteDeLiquidoMundo);   // el agua, por nivel y con corriente
         g_worldQuery->setBlockBoxesProvider(&cajasDeCeldaMundo);      // caja a caja: por los huecos se pasa
 
         g_playerController = new PlayerSys::PlayerController(g_worldQuery);
@@ -52260,6 +57727,10 @@ int main() {
 
         // Adoptar la posición inicial del jugador del motor.
         PlayerSys::pullFromEngine(*g_playerController, g_gameState->player);
+
+        // Las 320 OPCIONES guardadas, a cada sistema (fisica, barras, sueno,
+        // fauna, teclas...). Va aqui: necesita el controlador ya creado.
+        aplicarOpcionEnVivo(-1);
 
         std::cout << "Character Controller inicializado (fisica a "
                   << (int)(1.0f / mc.fixedTimeStep) << " Hz)" << std::endl;
@@ -52621,10 +58092,21 @@ int main() {
     // refineria con tablones y un hacha puestos, para fotografiarla.
     const char* benchRefineriaStr = getenv("VOXELWORLD_BENCH_REFINERIA");
     bool benchRefineriaHecha = false;
+    const char* benchHornoStr = getenv("VOXELWORLD_BENCH_HORNO");
+    if (getenv("VOXELWORLD_BENCH_HIDRO")) g_hidroDebug = true;
+    bool benchHornoHecho = false;
     const char* benchPausaStr = getenv("VOXELWORLD_BENCH_PAUSA");
     const char* benchPaginaStr = getenv("VOXELWORLD_BENCH_PAGINA");
     const char* benchFotoStr = getenv("VOXELWORLD_BENCH_FOTO");
     bool benchPausaHecha = false, benchFotoHecha = false;
+    // Para las tomas que montan su propia escena: el jugador se queda clavado
+    // mirandola y la foto sale unos segundos despues (el banco, si no, lo mueve).
+    double benchFijoHasta = 0.0, benchFotoEn = -1.0;
+    Vec3 benchFijoPos(0.0f, 0.0f, 0.0f);
+    float benchFijoYaw = 0.0f, benchFijoPitch = 0.0f;
+    // VOXELWORLD_BENCH_FOTO_SEG=N: a los N segundos en vez de a los 17 (el arranque
+    // se come casi todos: a los 17 el mundo apenas ha empezado a cargar).
+    const double benchFotoSeg = getenv("VOXELWORLD_BENCH_FOTO_SEG") ? atof(getenv("VOXELWORLD_BENCH_FOTO_SEG")) : 17.0;
 
     // ⭐ CAMINAR SOLO, PARA MEDIR EL STREAMING
     //
@@ -52665,6 +58147,71 @@ int main() {
                 glfwSetWindowShouldClose(window, GLFW_TRUE);
             }
 
+            // VOXELWORLD_BENCH_CATALOGO="seccion,mini,texto": a los 14 s abre el
+            // inventario creativo en esa seccion (para la foto).
+            {
+                static bool catalogoHecho = false;
+                const char* bc = getenv("VOXELWORLD_BENCH_CATALOGO");
+                if (bc && !catalogoHecho && g_gameState && g_gameState->screenState == SCREEN_IN_GAME &&
+                    glfwGetTime() - benchInicio > 14.0) {
+                    catalogoHecho = true;
+                    int sec = 0, mini = 0;
+                    char texto[64] = "";
+                    sscanf(bc, "%d,%d,%63[^\n]", &sec, &mini, texto);
+                    g_catalogo.e.irA(sec);
+                    g_catalogo.e.miniRef() = mini;
+                    g_catalogo.e.busca = texto;
+                    g_gameState->inventoryOpen = true;
+                    g_gameState->cursorLocked = false;
+                    glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+                }
+            }
+            // VOXELWORLD_BENCH_HORNO=1: a los 14 s pone un horno delante del
+            // jugador, cargado y cociendo, y abre su pantalla (para la foto).
+            if (benchHornoStr && !benchHornoHecho && g_gameState &&
+                g_gameState->screenState == SCREEN_IN_GAME && glfwGetTime() - benchInicio > 14.0) {
+                benchHornoHecho = true;
+                const Vec3 pj = g_gameState->player.position;
+                const Vec3 f = g_gameState->player.getForward();
+                Vec3i ph((int)std::floor(pj.x + (f.x > 0.5f ? 2.0f : (f.x < -0.5f ? -2.0f : 0.0f))),
+                         (int)std::floor(pj.y + 1.0f),
+                         (int)std::floor(pj.z + (f.z > 0.5f ? 2.0f : (f.z < -0.5f ? -2.0f : 0.0f))));
+                // Posado en el suelo, no flotando (un horno en el aire se cae).
+                for (int k = 0; k < 6 && g_gameState->world.getBlock(ph.x, ph.y - 1, ph.z) == BLOCK_AIR; ++k) --ph.y;
+                std::cout << "[BENCH] horno en " << ph.x << "," << ph.y << "," << ph.z << " jugador " << pj.x << ","
+                          << pj.y << "," << pj.z << " debajo "
+                          << (int)g_gameState->world.getBlock(ph.x, ph.y - 1, ph.z) << std::endl;
+                g_gameState->world.setBlock(ph.x, ph.y, ph.z, BLOCK_HORNO);
+                Horno::Estado& e = g_hornos[ph];
+                e.entrada[0] = { BLOCK_RAW_COPPER, 6 };
+                e.entrada[1] = { atoi(benchHornoStr) == 2 ? BLOCK_AIR : BLOCK_RAW_COPPER, atoi(benchHornoStr) == 2 ? 0 : 6 };
+                e.combustible = { BLOCK_COAL_ITEM, 4 };
+                e.salida[0] = { BLOCK_LINGOTE_LATON, 3 };
+                e.salida[1] = { BLOCK_LADRILLO_BARRO, 12 };
+                if (atoi(benchHornoStr) != 3) abrirHorno(g_gameState, ph);
+            }
+
+            // VOXELWORLD_BENCH_ITEMS=1: a los 14 s deja delante del jugador una
+            // fila de items sueltos (para fotografiar como se dibujan).
+            {
+                static bool itemsBancoHechos = false;
+                if (!itemsBancoHechos && getenv("VOXELWORLD_BENCH_ITEMS") && g_gameState &&
+                    g_gameState->screenState == SCREEN_IN_GAME && glfwGetTime() - benchInicio > 14.0) {
+                    itemsBancoHechos = true;
+                    const Vec3 pj = g_gameState->player.position;
+                    const Vec3 f = g_gameState->player.getForward();
+                    const Vec3 lado(-f.z, 0.0f, f.x);
+                    static const BlockType COSAS[7] = { BLOCK_PINA_PINO, BLOCK_PEDAZO_BARRO, BLOCK_LADRILLO_BARRO,
+                                                        BLOCK_PEDAZO_ARCILLA, BLOCK_NOPAL_FRUTO, BLOCK_PINA_PINO,
+                                                        BLOCK_LADRILLO_BARRO };
+                    for (int i = 0; i < 7; ++i) {
+                        const float k = (float)(i - 3) * 0.75f;
+                        g_gameState->dejarItem(Vec3(pj.x + f.x * 2.2f + lado.x * k, pj.y + 1.2f,
+                                                    pj.z + f.z * 2.2f + lado.z * k), COSAS[i]);
+                    }
+                }
+            }
+
             if (benchRefineriaStr && !benchRefineriaHecha && g_gameState &&
                 g_gameState->screenState == SCREEN_IN_GAME && glfwGetTime() - benchInicio > 14.0) {
                 benchRefineriaHecha = true;
@@ -52679,19 +58226,264 @@ int main() {
                 g_refineria.opcion = 0;
             }
 
+            if (benchFotoEn > 0.0 && !benchFotoHecha && g_gameState) {
+                static double ultimo = 0.0;
+                if (glfwGetTime() - ultimo > 1.0) {
+                    ultimo = glfwGetTime();
+                    const Vec3i c0((int)std::floor(benchFijoPos.x) + 6, (int)std::floor(benchFijoPos.y) - 5, (int)std::floor(benchFijoPos.z));
+                    std::cout << "[BENCH] t=" << glfwGetTime() << " pared ahora=" << (int)g_gameState->world.getBlock(c0.x - 5, c0.y + 1, c0.z)
+                              << " agua=" << (int)g_gameState->world.getBlock(c0.x + 1, c0.y + 2, c0.z)
+                              << " | jugador " << g_gameState->player.position.x << "," << g_gameState->player.position.y << "," << g_gameState->player.position.z
+                              << " cargadoJug=" << g_gameState->world.chunkCargadoEn((int)std::floor(g_gameState->player.position.x), (int)std::floor(g_gameState->player.position.z))
+                              << " c0=" << c0.x << "," << c0.y << "," << c0.z << " cargadoC0=" << g_gameState->world.chunkCargadoEn(c0.x, c0.z);
+                    for (int yy = 60; yy <= 74; yy += 2) std::cout << " y" << yy << "=" << (int)g_gameState->world.getBlock(c0.x, yy, c0.z);
+                    std::cout << std::endl;
+                }
+            }
+            if (benchFijoHasta > glfwGetTime() && g_gameState) {
+                g_gameState->player.position = benchFijoPos;
+                g_gameState->player.yaw = benchFijoYaw;
+                g_gameState->player.pitch = benchFijoPitch;
+                syncControllerFromPlayer();
+            }
             // VOXELWORLD_BENCH_PIEZAS=1: a los 12 s pone delante del jugador una
             // pieza de cada clase y la mesa, para fotografiar como se dibujan.
             {
                 static bool piezasPuestas = false;
                 if (!piezasPuestas && getenv("VOXELWORLD_BENCH_PIEZAS") && g_gameState &&
-                    g_gameState->screenState == SCREEN_IN_GAME && glfwGetTime() - benchInicio > 12.0) {
+                    g_gameState->screenState == SCREEN_IN_GAME &&
+                    glfwGetTime() - benchInicio > (getenv("VOXELWORLD_BENCH_PIEZAS_SEG") ? atof(getenv("VOXELWORLD_BENCH_PIEZAS_SEG")) : 12.0)) {
                     piezasPuestas = true;
                     const Vec3 pj = g_gameState->player.position;
                     const int bx = (int)floorf(pj.x), by = (int)floorf(pj.y + 0.2f), bz = (int)floorf(pj.z);
                     // Con =2, en vez de piezas, una fila de magueyes maduros.
-                    if (*getenv("VOXELWORLD_BENCH_PIEZAS") == '2') {
+                    if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'A') {
+                        // Un cubo de agua suelto sobre una losa, y la foto al
+                        // instante desde el lado que diga VOXELWORLD_BENCH_LADO
+                        // (0 desde el oeste, 1 este, 2 norte, 3 sur): para ver
+                        // que las cuatro paredes del agua se dibujan.
+                        World& w = g_gameState->world;
+                        const int cx = bx + 9, cz = bz, y0 = by + 1;
+                        for (int dx = -9; dx <= 9; ++dx)
+                            for (int dz = -9; dz <= 9; ++dz)
+                                for (int dy = 0; dy <= 9; ++dy) w.setBlock(cx + dx, by + dy, cz + dz, dy == 0 ? BLOCK_STONE : BLOCK_AIR);
+                        // En medio, un pilar de piedra: sus caras bajo el agua tambien cuentan.
+                        for (int dy = 0; dy <= 2; ++dy) w.setBlock(cx, y0 + dy, cz, BLOCK_COBBLESTONE);
+                        for (int dx = -2; dx <= 2; ++dx)
+                            for (int dz = -2; dz <= 2; ++dz)
+                                for (int dy = 0; dy <= 3; ++dy)
+                                    if (dx != 0 || dz != 0 || dy == 3)
+                                        w.setBlock(cx + dx, y0 + dy, cz + dz, Compuesto::Agua::nuevo(Compuesto::Agua::LLENA));
+                        const int lado = getenv("VOXELWORLD_BENCH_LADO") ? atoi(getenv("VOXELWORLD_BENCH_LADO")) : 0;
+                        static const float OX[4] = { -7.5f, 7.5f, 0.0f, 0.0f }, OZ[4] = { 0.0f, 0.0f, 7.5f, -7.5f };
+                        static const float YAW[4] = { 270.0f, 90.0f, 180.0f, 0.0f };
+                        benchFijoPos = Vec3((float)cx + 0.5f + OX[lado & 3], (float)y0 + 3.5f, (float)cz + 0.5f + OZ[lado & 3]);
+                        benchFijoYaw = YAW[lado & 3];
+                        benchFijoPitch = -14.0f;
+                        benchFijoHasta = glfwGetTime() + 6.0;
+                        benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 0.7);
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'N') {
+                        // Dos nopales de Castilla sobre una explanada de pasto,
+                        // para fotografiar el cubo, las espinas y las tunas.
+                        // VOXELWORLD_BENCH_LADO=1 acerca la camara.
+                        World& w = g_gameState->world;
+                        const int cx = bx + 9, cz = bz;
+                        for (int dx = -11; dx <= 8; ++dx)
+                            for (int dz = -10; dz <= 10; ++dz)
+                                for (int dy = 0; dy <= 18; ++dy) { const BlockType q = dy == 0 ? BLOCK_GRASS : BLOCK_AIR; if (w.getBlock(cx + dx, by + dy, cz + dz) != q) w.setBlock(cx + dx, by + dy, cz + dz, q); }
+                        // Varios, para ver tallas distintas (la talla sale de la posicion).
+                        for (int k = -2; k <= 2; ++k) w.generarNopal(cx + 2, by + 1, cz + k * 4);
+                        w.generarNopal(cx + 6, by + 1, cz - 5);
+                        w.generarNopal(cx + 6, by + 1, cz + 4);
+                        const bool cerca = getenv("VOXELWORLD_BENCH_LADO") && atoi(getenv("VOXELWORLD_BENCH_LADO")) == 1;
+                        benchFijoPos = Vec3((float)bx + (cerca ? 7.5f : 0.5f), (float)by + (cerca ? 3.2f : 6.0f), (float)bz + (cerca ? -1.5f : 0.5f));
+                        benchFijoYaw = 270.0f;
+                        benchFijoPitch = cerca ? -4.0f : -6.0f;
+                        benchFijoHasta = glfwGetTime() + 12.0;
+                        benchFotoEn = glfwGetTime() + 8.0;
+                        std::cout << "[BENCH] nopales en " << cx << "," << by + 1 << "," << cz - 2 << " pieza=" << (int)w.getBlock(cx, by + 1, cz - 2)
+                                  << " encima=" << (int)w.getBlock(cx, by + 2, cz - 2) << std::endl;
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == '9') {
+                        // Un estanque de fondo irregular (piedra a varias alturas,
+                        // niveles de tierra, arena y pasto) lleno de agua quieta,
+                        // para fotografiar como se ve el fondo a traves del agua.
+                        World& w = g_gameState->world;
+                        const Vec3 f = g_gameState->player.getForward();
+                        const float fl = std::sqrt(f.x * f.x + f.z * f.z);
+                        (void)fl;
+                        // Siempre hacia el este, y la camara fija en el borde, alta.
+                        const int cx = bx + 9, cz = bz;
+                        const int y0 = by + 1;                      // el fondo del estanque, sobre el suelo
+                        benchFijoPos = Vec3((float)bx + 2.5f, (float)by + 7.0f, (float)bz + 0.5f);
+                        benchFijoYaw = 270.0f;
+                        benchFijoPitch = getenv("VOXELWORLD_BENCH_PICADO") ? (float)atof(getenv("VOXELWORLD_BENCH_PICADO")) : -38.0f;
+                        benchFijoHasta = glfwGetTime() + 20.0;
+                        benchFotoEn = glfwGetTime() + 16.0;
+                        for (int dx = -8; dx <= 8; ++dx)
+                            for (int dz = -8; dz <= 8; ++dz)
+                                for (int dy = 0; dy <= 9; ++dy) w.setBlock(cx + dx, by + dy, cz + dz, dy == 0 ? BLOCK_STONE : BLOCK_AIR);
+                        for (int dx = -6; dx <= 6; ++dx)
+                            for (int dz = -6; dz <= 6; ++dz) {
+                                const bool borde = std::abs(dx) == 6 || std::abs(dz) == 6;
+                                if (borde) { for (int dy = 0; dy <= 4; ++dy) w.setBlock(cx + dx, y0 + dy, cz + dz, BLOCK_COBBLESTONE); continue; }
+                                const uint32_t h = (uint32_t)(dx * 73856093) ^ (uint32_t)(dz * 19349663);
+                                const int alto = (int)((h >> 5) % 3u);                 // 0..2 bloques de fondo
+                                for (int dy = 0; dy < alto; ++dy)
+                                    w.setBlock(cx + dx, y0 + dy, cz + dz, ((h >> 9) & 1u) ? BLOCK_DIRT : BLOCK_GRASS);
+                                // Encima, a veces una capa parcial de algo.
+                                int yAgua = y0 + alto;
+                                const int clase = (int)((h >> 12) % 5u);
+                                if (clase == 1) { w.setBlock(cx + dx, yAgua, cz + dz, conNivel(BLOCK_DIRT, 3)); ++yAgua; }
+                                if (clase == 2) { w.setBlock(cx + dx, yAgua, cz + dz, conNivel(BLOCK_SAND, 5)); ++yAgua; }
+                                if (clase == 3) { w.setBlock(cx + dx, yAgua, cz + dz, conNivel(BLOCK_GRASS, 2)); ++yAgua; }
+                                for (int yy = yAgua; yy <= y0 + 3; ++yy)
+                                    w.setBlock(cx + dx, yy, cz + dz, Compuesto::Agua::nuevo(Compuesto::Agua::LLENA));
+                            }
+                        std::cout << "[BENCH] estanque en " << cx << "," << y0 << "," << cz << " pared=" << (int)w.getBlock(cx - 6, y0 + 2, cz)
+                                  << " (adoquin " << (int)BLOCK_COBBLESTONE << ") agua=" << (int)w.getBlock(cx, y0 + 3, cz)
+                                  << " suelo=" << (int)w.getBlock(cx, by, cz) << " cargado=" << w.chunkCargadoEn(cx, cz) << std::endl;
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == '8') {
+                        // VHFE: un estanque con borde y, en medio, un deposito
+                        // elevado lleno de agua al que se le abre una brecha
+                        // abajo. Para fotografiar la rotura y el agua asentada.
+                        World& w = g_gameState->world;
+                        const Vec3 f = g_gameState->player.getForward();
+                        const float fl = std::sqrt(f.x * f.x + f.z * f.z);
+                        const Vec3 fh(fl > 0.01f ? f.x / fl : 1.0f, 0.0f, fl > 0.01f ? f.z / fl : 0.0f);
+                        const int cx = bx + (int)std::lround(fh.x * 9.0f), cz = bz + (int)std::lround(fh.z * 9.0f);
+                        for (int dx = -9; dx <= 9; ++dx)
+                            for (int dz = -9; dz <= 9; ++dz)
+                                for (int dy = -1; dy <= 9; ++dy)
+                                    w.setBlock(cx + dx, by + dy, cz + dz, dy == -1 ? BLOCK_PLANKS : BLOCK_AIR);
+                        for (int dx = -7; dx <= 7; ++dx)
+                            for (int dz = -7; dz <= 7; ++dz)
+                                if (std::abs(dx) == 7 || std::abs(dz) == 7)
+                                    for (int dy = 0; dy <= 1; ++dy) w.setBlock(cx + dx, by + dy, cz + dz, BLOCK_STONE);
+                        for (int dx = -2; dx <= 2; ++dx)
+                            for (int dz = -2; dz <= 2; ++dz)
+                                for (int dy = 0; dy <= 5; ++dy) {
+                                    const bool pared = std::abs(dx) == 2 || std::abs(dz) == 2;
+                                    if (pared) w.setBlock(cx + dx, by + dy, cz + dz, BLOCK_COBBLESTONE);
+                                    else if (dy <= 4) w.setBlock(cx + dx, by + dy, cz + dz, Compuesto::Agua::nuevo(Compuesto::Agua::LLENA));
+                                }
+                        // Unas columnas, para ver como las rodea.
+                        w.setBlock(cx + 5, by, cz + 4, BLOCK_STONE);
+                        w.setBlock(cx - 5, by, cz - 3, BLOCK_STONE);
+                        w.setBlock(cx - 4, by, cz + 5, BLOCK_STONE);
+                        // La brecha, en la pared que mira al jugador.
+                        if (std::fabs(fh.x) > std::fabs(fh.z)) w.setBlock(cx - (fh.x > 0 ? 2 : -2), by, cz, BLOCK_AIR);
+                        else w.setBlock(cx, by, cz - (fh.z > 0 ? 2 : -2), BLOCK_AIR);
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == '6') {
+                        // Un suelo de tablones y, delante, un item de cada clase
+                        // de materia (MateriaItem.h), para fotografiar sus formas.
+                        World& w = g_gameState->world;
+                        for (int dx = -6; dx <= 6; ++dx)
+                            for (int dz = -6; dz <= 6; ++dz)
+                                for (int dy = -1; dy <= 5; ++dy)
+                                    w.setBlock(bx + dx, by + dy, bz + dz, dy == -1 ? BLOCK_PLANKS : BLOCK_AIR);
+                        const Vec3 f = g_gameState->player.getForward();
+                        const float fl = std::sqrt(f.x * f.x + f.z * f.z);
+                        const Vec3 fh(fl > 0.01f ? f.x / fl : 1.0f, 0.0f, fl > 0.01f ? f.z / fl : 0.0f);
+                        const Vec3 lado(-fh.z, 0.0f, fh.x);
+                        const int na = Quimica::cationDeElemento(8), fe = Quimica::cationDeElemento(22);
+                        BlockType COSAS[14] = {
+                            BLOCK_CENIZA, Quimica::deCompuesto(fe, Quimica::A_OXIDO, Quimica::POLVO),
+                            Quimica::deCompuesto(na, Quimica::A_CLORURO, Quimica::MINERAL), BLOCK_SMITHSONITA,
+                            BLOCK_COAL_ITEM, Quimica::deElemento(25, Quimica::MINERAL),
+                            BLOCK_LINGOTE_COBRE, Quimica::deElemento(71, Quimica::PURO),
+                            BLOCK_PEDAZO_COBRE, Quimica::deElemento(71, Quimica::PEPITA),
+                            Quimica::deElemento(Quimica::E_O, Quimica::PURO), Quimica::deElemento(Quimica::E_CL, Quimica::PURO),
+                            Quimica::deElemento(Quimica::E_S, Quimica::PURO), BLOCK_CAL };
+                        if (getenv("VOXELWORLD_BENCH_NUEVOS")) {
+                            // Los del segundo reparto: minerales naturales, aleaciones con nombre, hidratos...
+                            auto nat = [](const char* nombre, Quimica::Forma fo) {
+                                for (int k = 0; k < Quimica::numNaturales(); ++k)
+                                    if (std::string(Quimica::natural(k).nombre) == nombre) return Quimica::deNatural(k, fo);
+                                return BLOCK_STONE;
+                            };
+                            auto ale = [](const char* nombre) {
+                                for (int k = 0; k < Quimica::numPropias(); ++k)
+                                    if (std::string(Quimica::propia(k).nombre) == nombre) return Quimica::dePropia(k, Quimica::PURO);
+                                return BLOCK_STONE;
+                            };
+                            const int cu = Quimica::cationDeElemento(25), zn = Quimica::cationDeElemento(26);
+                            const BlockType N[14] = {
+                                nat("CALCOPIRITA", Quimica::MINERAL), nat("MALAQUITA", Quimica::MINERAL),
+                                nat("AZURITA", Quimica::MINERAL), nat("GALENA", Quimica::MINERAL),
+                                nat("CUPRITA", Quimica::MINERAL), nat("TURQUESA", Quimica::MINERAL),
+                                nat("MALAQUITA", Quimica::POLVO),
+                                ale("ALPACA"), ale("ACERO AISI 1045"), ale("ACERO INOXIDABLE 316"),
+                                Quimica::deHidrato(cu, Quimica::A_SULFATO), Quimica::deEstado2(cu, Quimica::A_CLORURO, Quimica::MINERAL),
+                                Quimica::deCompuesto(zn, Quimica::A_ESTEARATO, Quimica::POLVO), nat("CALCANTITA", Quimica::MINERAL) };
+                            for (int i = 0; i < 14; ++i) COSAS[i] = N[i];
+                        }
+                        if (getenv("VOXELWORLD_BENCH_TAZONES")) {
+                            // Los tazones en 3D: vacios, con agua y con aguamiel.
+                            for (int i = 0; i < 14; ++i) {
+                                const JuegoDeTazon& j = juegoDeTazon(i % NUM_JUEGOS_DE_TAZON);
+                                COSAS[i] = i < 5 ? j.vacio : (i < 10 ? j.agua : j.aguamiel);
+                            }
+                        }
+                        for (int i = 0; i < 14; ++i) {
+                            const float k = (float)(i % 7 - 3) * 0.62f, lejos = i < 7 ? 1.7f : 2.6f;
+                            g_gameState->dejarItem(Vec3(pj.x + fh.x * lejos + lado.x * k, (float)by + 0.3f,
+                                                        pj.z + fh.z * lejos + lado.z * k), COSAS[i]);
+                        }
+                        InventorySlot& s = g_gameState->inventory.at(g_gameState->inventory.selectedSlot);
+                        s.blockType = getenv("VOXELWORLD_BENCH_TAZONES") ? COSAS[6]
+                                    : (getenv("VOXELWORLD_BENCH_NUEVOS") ? COSAS[1] : Quimica::deElemento(71, Quimica::PURO));
+                        s.count = 3;
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == '5') {
+                        // Un cuarto con las cuatro paredes de bloques de la
+                        // quimica y unos items en el suelo, para fotografiarlos.
+                        World& w = g_gameState->world;
+                        std::vector<BlockType> bq, iq;
+                        for (int q = Quimica::BASE; q < Quimica::FIN; ++q)
+                            if (Quimica::esBloque((BlockType)q)) bq.push_back((BlockType)q);
+                            else if (Quimica::es((BlockType)q)) iq.push_back((BlockType)q);
+                        int n = 0;
+                        for (int dx = -5; dx <= 5; ++dx)
+                            for (int dz = -5; dz <= 5; ++dz)
+                                for (int dy = -1; dy <= 5; ++dy) {
+                                    const bool pared = std::abs(dx) == 5 || std::abs(dz) == 5;
+                                    BlockType pon = BLOCK_AIR;
+                                    if (dy == -1) pon = BLOCK_PLANKS;
+                                    else if (pared && dy <= 3) pon = bq[(size_t)(n++ * 37) % bq.size()];
+                                    w.setBlock(bx + dx, by + dy, bz + dz, pon);
+                                }
+                        for (int i = 0; i < 12; ++i)
+                            g_gameState->dejarItem(Vec3(bx + 0.5f + (float)(i % 6 - 3) * 0.9f, by + 0.6f,
+                                                        bz + 0.5f + (i < 6 ? 2.5f : -2.5f)),
+                                                   iq[(size_t)(i * 331) % iq.size()]);
+                        for (int i = 0; i < 9; ++i) {
+                            InventorySlot& s = g_gameState->inventory.at(i);
+                            s.blockType = iq[(size_t)(i * 457 + 3) % iq.size()];
+                            s.count = 5;
+                        }
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == '4') {
+                        // Un muro de piedra con las seis especies, en sus tres
+                        // tamanos, agarradas a la pared, al suelo y al techo.
+                        World& w = g_gameState->world;
+                        const Vec3 f = g_gameState->player.getForward();
+                        const int sx = std::fabs(f.x) > std::fabs(f.z) ? (f.x > 0 ? 1 : -1) : 0;
+                        const int sz = sx == 0 ? (f.z > 0 ? 1 : -1) : 0;
+                        for (int e = 0; e < (int)Mineral::N_ESPECIES; ++e)
+                            for (int t = 0; t < 4; ++t) {
+                                const int lado = (e - 3) * 1 + (e >= 3 ? 1 : 0), alto = t;
+                                const int px = bx + sx * 4 + (sx == 0 ? lado : 0), pz = bz + sz * 4 + (sz == 0 ? lado : 0);
+                                w.setBlock(px, by + alto, pz, BLOCK_STONE);
+                                const uint16_t ag = Mineral::agarreHacia(-sx, 0, -sz);
+                                w.setBlock(px - sx, by + alto, pz - sz, Mineral::crearCon((uint16_t)e, 1 + t * 3, ag, (uint16_t)(e + t)));       // de 1, 4, 7 y 10
+                            }
+                        for (int e = 0; e < (int)Mineral::N_ESPECIES; ++e) {
+                            const int lado = (e - 3) + (e >= 3 ? 1 : 0);
+                            const int px = bx + sx * 2 + (sx == 0 ? lado : 0), pz = bz + sz * 2 + (sz == 0 ? lado : 0);
+                            if (w.getBlock(px, by, pz) == BLOCK_AIR && w.getBlock(px, by - 1, pz) != BLOCK_AIR)
+                                w.setBlock(px, by, pz, Mineral::crear((uint16_t)e, Mineral::GRANDE, Mineral::SUELO, (uint16_t)e));
+                        }
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == '2') {
                         static const Compuesto::Familia FAMS[8] = {
-                            Compuesto::FAM_MAGUEY_SISAL, Compuesto::FAM_AGAVE_KARWINSKII,
+                            Compuesto::FAM_MAGUEY_TOBAZICHE, Compuesto::FAM_AGAVE_KARWINSKII,
                             Compuesto::FAM_MAGUEY_MADRECUIXE, Compuesto::FAM_AGAVE_FOURCROYDES,
                             Compuesto::FAM_AGAVE_AMERICANA, Compuesto::FAM_MAGUEY_ESPADIN,
                             Compuesto::FAM_AGAVE_ALBOMARGINATA, Compuesto::FAM_MAGUEY_SALMIANA };
@@ -52856,7 +58648,7 @@ int main() {
                 // (Los dos primeros cuadros, nada: primero se ENSENA el menu.)
                 static int cuadrosVistos = 0;
                 if (g_gameState->screenState != SCREEN_MAIN_MENU) g_cargaDeArranque.todo();
-                else if (++cuadrosVistos > 2) g_cargaDeArranque.paso(0.006);
+                else if (++cuadrosVistos > 2) g_cargaDeArranque.paso(0.004, true);
             }
 
             // ⭐ Protección crítica: Verificar que el estado del juego es válido
@@ -52894,7 +58686,16 @@ int main() {
             g_gameState->fogSystem.update(deltaTime);
 
             // La musica: en partida (tambien en pausa) suena cuando le toca.
-            g_musica.actualizar(deltaTime, g_gameState->screenState == SCREEN_IN_GAME && !g_gameState->durmiendo, 0.55f);
+            {
+                // OPCIONES > SONIDO: volumen, y si suena dormido o en los menus.
+                const bool enJuego = g_gameState->screenState == SCREEN_IN_GAME;
+                const bool suena = enJuego ? (!g_gameState->durmiendo || opSi(Opciones::MUSICA_DORMIDO))
+                                           : opSi(Opciones::MUSICA_MENU);
+                g_musica.actualizar(deltaTime, suena, (std::min)(1.0f, 0.55f * opF(Opciones::MUSICA_VOLUMEN)));
+                // El volumen general, y callado sin el foco de la ventana si se pide.
+                const bool sinFoco = opSi(Opciones::SILENCIO_SIN_FOCO) && !glfwGetWindowAttrib(window, GLFW_FOCUSED);
+                g_audioMixer.setMasterVolume(sinFoco ? 0.0f : 0.85f * opF(Opciones::VOLUMEN_GENERAL));
+            }
             // El corazon y la temperatura del jugador.
             if (!g_gameState->isPaused) actualizarVidaCuerpo(g_gameState, deltaTime);
             else if (g_gameState->screenState == SCREEN_IN_GAME && deltaTime < 0.5f)
@@ -52937,7 +58738,9 @@ int main() {
                 // "peorFrame=185ms" no dice de que fue. Esto imprime el
                 // reparto del frame culpable y si coincidio con subir mallas
                 // a la GPU, que es la sospecha habitual.
-                if (dt > 0.1) {
+                // DEPURACION > AVISO DE FRAME LENTO (0 = no avisar).
+                const double umbralLento = Opciones::umbralFrameLento(g_opciones);
+                if (umbralLento > 0.0 && dt > umbralLento) {
                     std::cout << "[LENTO] " << (int)(dt * 1000.0) << "ms"
                               << " fis=" << physics_ms
                               << " chunks=" << chunks_ms
@@ -52965,7 +58768,9 @@ int main() {
                         const double minimo = (fpsPeor > 0.0)
                                             ? 1.0 / fpsPeor : 0.0;
                         const double n = (double)fpsFrames;
-                        {
+                        const bool logFps = opSi(Opciones::LOG_FPS);   // DEPURACION > REGISTRO DE FPS
+                        if (!logFps) for (int t = 0; t < T_NUM_TRAMOS; ++t) g_tramosMs[t] = 0.0;
+                        if (logFps) {
                             static const char* const NOMBRES[T_NUM_TRAMOS] = {
                                 "agua", "items", "fauna", "caidas", "luz", "hojas",
                                 "anim", "minado", "particulas", "cielo", "mundo" };
@@ -52977,7 +58782,19 @@ int main() {
                             }
                             std::cout << std::endl;
                         }
-                        std::cout << "[FPS] media=" << (int)media
+                        {
+                            // El grabador (render/Inmediato.h): glBegin pedidos
+                            // frente a llamadas que llegaron de verdad al driver.
+                            const auto e = Render::Inmediato::tomarEstadisticas();
+                            if (logFps) std::cout << "[LOTES](por cuadro) pedidos=" << (e.lotes / n)
+                                                  << " dibujos=" << (e.dibujos / n)
+                                                  << " vertices=" << (e.vertices / n)
+                                                  << " lecturas=" << (e.lecturas / n)
+                                                  << (Render::Inmediato::desactivado() ? " (VW_SIN_LOTES)" : "")
+                                                  << std::endl;
+                        }
+                        if (logFps) TiempoGPU::informe(std::cout);
+                        if (logFps) std::cout << "[FPS] media=" << (int)media
                                   << " minimo=" << (int)minimo
                                   << " peorFrame=" << (int)(fpsPeor * 1000.0)
                                   << "ms"
@@ -53077,6 +58894,12 @@ int main() {
               ++cuadrosDeMenu; }
             // Para ver el menu sin tocar la ventana: VOXELWORLD_FOTO_MENU=ruta.png
             // guarda el frame a los 3 s y cierra (como VOXELWORLD_BENCH_FOTO).
+            if (getenv("VOXELWORLD_FOTO_MUNDOS") && glfwGetTime() > 2.0) {
+                scanSavedWorlds(g_gameState);
+                initWorldSelectButtons(g_gameState, width, height);
+                if (!g_gameState->savedWorlds.empty()) g_gameState->selectedWorldIndex = 0;
+                g_gameState->screenState = SCREEN_WORLD_SELECT;
+            }
             static const char* fotoMenu = getenv("VOXELWORLD_FOTO_MENU");
             static const char* fotoSeg = getenv("VOXELWORLD_FOTO_MENU_SEG");
             if (fotoMenu && glfwGetTime() > (fotoSeg ? atof(fotoSeg) : 3.0)) {
@@ -53093,6 +58916,15 @@ int main() {
                 glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
             }
             renderWorldSelect(g_gameState, width, height, window);
+            // Para ver el selector sin tocar la ventana: VOXELWORLD_FOTO_MUNDOS=ruta.png
+            static const char* fotoMundos = getenv("VOXELWORLD_FOTO_MUNDOS");
+            static double fotoMundosDesde = glfwGetTime();
+            if (fotoMundos && glfwGetTime() - fotoMundosDesde > 1.0) {
+                glFinish();
+                std::cout << "[MUNDOS] foto " << (escribirFrameEnPNG(window, fotoMundos) ? "guardada" : "FALLIDA") << std::endl;
+                fotoMundos = nullptr;
+                glfwSetWindowShouldClose(window, GLFW_TRUE);
+            }
         }
         else if (g_gameState->screenState == SCREEN_WORLD_CREATE) {  // ⭐⭐⭐ NUEVO
             // Asegurar que el cursor esté visible
@@ -53126,6 +58958,27 @@ int main() {
                 static int chunksGeneratedInLoading = 0;
                 static float lastChunkGenTime = 0.0f;
 
+                // ⭐ PRIMERO, EL SITIO. Antes de cargar un solo chunk se elige
+                // donde va a aparecer el jugador (tierra firme, segun el
+                // generador) y se le lleva alli: asi los chunks que se cargan
+                // durante la espera son los de ESE sitio, no los del origen.
+                static float sitioElegidoEnCarga = -1.0f;
+                static Vec3 sitioDeAparicion(0.5f, 100.0f, 0.5f);
+                if (sitioElegidoEnCarga != g_gameState->loadingStartTime) {
+                    sitioElegidoEnCarga = g_gameState->loadingStartTime;
+                    sitioDeAparicion = elegirSitioDeAparicion(g_gameState->world);
+                    // (Banco de pruebas: con VOXELWORLD_BENCH_POS se respeta
+                    // esa posicion, para poder fotografiar un sitio concreto
+                    // de un mundo recien hecho.)
+                    const bool benchConPos = getenv("VOXELWORLD_BENCH") && getenv("VOXELWORLD_BENCH_POS");
+                    if (benchConPos) sitioDeAparicion = g_gameState->player.position;
+                    g_gameState->player.position = sitioDeAparicion;
+                    g_gameState->player.previousPosition = sitioDeAparicion;
+                    g_gameState->player.velocity = Vec3(0.0f, 0.0f, 0.0f);
+                    syncControllerFromPlayer();
+                    chunksGeneratedInLoading = 0;
+                }
+
                 // Generar chunks gradualmente (no todo de golpe)
                 if (currentTime - lastChunkGenTime > 0.016f) {  // ~60 FPS
                     Vec3 previousPos = g_gameState->player.position;
@@ -53137,12 +58990,16 @@ int main() {
                 // Después de generar suficientes chunks (20+), buscar spawn
                 if (chunksGeneratedInLoading >= 20 && elapsed >= 2.0f) {
                     std::cout << "Buscando spawn seguro (chunks: " << chunksGeneratedInLoading << ")..." << std::endl;
-                    Vec3 safeSpawn = findSafeSpawn(g_gameState->world);
+                    const bool benchConPos = getenv("VOXELWORLD_BENCH") && getenv("VOXELWORLD_BENCH_POS");
+                    Vec3 safeSpawn = benchConPos ? sitioDeAparicion
+                                                 : findSafeSpawn(g_gameState->world, sitioDeAparicion);
                     g_gameState->targetSpawnPosition = safeSpawn;
                     g_gameState->spawnFound = true;
                     g_gameState->player.position = safeSpawn;
-                    g_gameState->player.yaw = 0;
-                    g_gameState->player.pitch = 0;
+                    if (!benchConPos) {
+                        g_gameState->player.yaw = 0;
+                        g_gameState->player.pitch = 0;
+                    }
                     syncControllerFromPlayer();
                     std::cout << "✅ Spawn encontrado en Y=" << safeSpawn.y << std::endl;
                     chunksGeneratedInLoading = 0;  // Reset para próxima carga
@@ -53181,6 +59038,12 @@ int main() {
                 // jugador (definida mucho mas arriba que GameState).
                 g_modoJuegoActual = gameMode;
 
+                // (Banco de fotos: VOXELWORLD_BENCH_CATALOGO fuerza el creativo.)
+                if (getenv("VOXELWORLD_BENCH_CATALOGO")) {
+                    gameMode = 1;
+                    g_gameState->currentGameMode = 1;
+                    g_modoJuegoActual = 1;
+                }
                 if (gameMode == 1) {  // 1 = Creative
                     std::cout << "🎨 Modo CREATIVO: Llenando inventario con todos los bloques..." << std::endl;
 
@@ -53205,7 +59068,32 @@ int main() {
                     // arranque, así que abrir el inventario creativo no
                     // necesita tocar el disco.
 
-                    g_gameState->inventory.clear();  // Limpiar inventario primero
+                    // ⭐ EL INVENTARIO YA NO ES EL CATALOGO (CatalogoCreativo.h).
+                    // Antes se vaciaba y se llenaba con todo, en fila por ID:
+                    // mas de 30.000 casillas. Ahora el jugador conserva SUS 45
+                    // (lo que tenia puesto en la barra y debajo) y el catalogo
+                    // va en un panel aparte, por secciones.
+                    //
+                    // Un mundo guardado con el creativo de antes trae aquel
+                    // inventario gigante: se reconoce porque tiene pilas
+                    // infinitas mas alla de la casilla 45. De ese se conserva
+                    // la barra (lo que el jugador eligio) y el resto se tira.
+                    {
+                        Inventory& inv = g_gameState->inventory;
+                        bool viejo = false;
+                        for (int k = Inventory::SLOTS; k < inv.total() && !viejo; ++k)
+                            viejo = isInfiniteStack(inv.slots[(size_t)k].count);
+                        if (viejo) {
+                            const std::vector<InventorySlot> barra(inv.slots.begin(), inv.slots.begin() + Inventory::COLUMNAS);
+                            const int elegido = inv.selectedSlot;
+                            inv.clear();
+                            for (int k = 0; k < Inventory::COLUMNAS; ++k) inv.slots[(size_t)k] = barra[(size_t)k];
+                            inv.selectedSlot = (elegido >= 0 && elegido < Inventory::COLUMNAS) ? elegido : 0;
+                        }
+                    }
+                    g_catalogo.datos.limpiar();
+                    g_catalogo.indexado = false;
+                    g_catalogo.e = Catalogo::Estado();
 
                     // ========================================================
                     // INVENTARIO CREATIVO: ORDENADO POR ID Y CON STACKS
@@ -53241,11 +59129,9 @@ int main() {
                     // justo lo que se pide de un menu creativo.
                     int creativeCount = 0;
 
+                    // Cada uno va a SU seccion del catalogo (Catalogo::seccionDe).
                     auto ponerEnCreativo = [&](BlockType bt) {
-                        InventorySlot& s = g_gameState->inventory.at(creativeCount);
-                        s.blockType = bt;
-                        s.count = INFINITE_COUNT;
-                        s.vidaMedios = 0;   // sin estrenar (solo importa en herramientas)
+                        g_catalogo.datos.poner(bt);
                         ++creativeCount;
                     };
 
@@ -53328,6 +59214,52 @@ int main() {
                     ponerEnCreativo(BLOCK_LANZA_PEDERNAL);
                     ponerEnCreativo(BLOCK_DAGA_OBSIDIANA);
                     ponerEnCreativo(BLOCK_PINA_PINO);
+                    ponerEnCreativo(BLOCK_WOOD_MEZQUITE);
+                    ponerEnCreativo(BLOCK_LEAVES_MEZQUITE);
+                    ponerEnCreativo(BLOCK_PLANKS_MEZQUITE);
+                    ponerEnCreativo(BLOCK_WOOD_DALBERGIA);
+                    ponerEnCreativo(BLOCK_LEAVES_DALBERGIA);
+                    ponerEnCreativo(BLOCK_PLANKS_DALBERGIA);
+                    ponerEnCreativo(BLOCK_WOOD_CAMPECHE);
+                    ponerEnCreativo(BLOCK_LEAVES_CAMPECHE);
+                    ponerEnCreativo(BLOCK_PLANKS_CAMPECHE);
+                    ponerEnCreativo(BLOCK_WOOD_PARKINSONIA);
+                    ponerEnCreativo(BLOCK_LEAVES_PARKINSONIA);
+                    ponerEnCreativo(BLOCK_PLANKS_PARKINSONIA);
+                    ponerEnCreativo(BLOCK_WOOD_GUAYACAN);
+                    ponerEnCreativo(BLOCK_LEAVES_GUAYACAN);
+                    ponerEnCreativo(BLOCK_PLANKS_GUAYACAN);
+                    ponerEnCreativo(BLOCK_BASALTO);
+                    ponerEnCreativo(BLOCK_HACHA_COBRE);
+                    ponerEnCreativo(BLOCK_PICO_COBRE);
+                    ponerEnCreativo(BLOCK_PICO_HIERRO);
+                    ponerEnCreativo(BLOCK_SMITHSONITA);
+                    ponerEnCreativo(BLOCK_MINERAL_HIERRO);
+                    ponerEnCreativo(BLOCK_MINERAL_ESCANDIO);
+                    ponerEnCreativo(BLOCK_MINERAL_TITANIO);
+                    ponerEnCreativo(BLOCK_MINERAL_VANADIO);
+                    ponerEnCreativo(BLOCK_MINERAL_CROMO);
+                    ponerEnCreativo(BLOCK_MINERAL_MANGANESO);
+                    ponerEnCreativo(BLOCK_MINERAL_COBALTO);
+                    ponerEnCreativo(BLOCK_MINERAL_NIQUEL);
+                    ponerEnCreativo(BLOCK_MARTILLO_COBRE);
+                    ponerEnCreativo(BLOCK_ACERO_HEMATITA_MAGNETITA);
+                    ponerEnCreativo(BLOCK_ACERO_LIMONITA_HEMATITA);
+                    ponerEnCreativo(BLOCK_ACERO_LIMONITA_MAGNETITA);
+                    ponerEnCreativo(BLOCK_ACERO_MAGNETITA_PIRITA);
+                    ponerEnCreativo(BLOCK_ACERO_PIRITA_LIMONITA);
+                    ponerEnCreativo(BLOCK_PEDAZO_ARCILLA);
+                    ponerEnCreativo(BLOCK_PIRITA);
+                    ponerEnCreativo(BLOCK_PEDAZO_MAGNETITA);
+                    ponerEnCreativo(BLOCK_LINGOTE_COBRE);
+                    ponerEnCreativo(BLOCK_LINGOTE_ZINC);
+                    ponerEnCreativo(BLOCK_LINGOTE_LATON);
+                    ponerEnCreativo(BLOCK_LINGOTE_HIERRO);
+                    ponerEnCreativo(BLOCK_LINGOTE_ACERO);
+                    ponerEnCreativo(BLOCK_CAL);
+                    ponerEnCreativo(BLOCK_CENIZA);
+                    ponerEnCreativo(BLOCK_MORTERO);
+                    ponerEnCreativo(BLOCK_LADRILLO_BARRO);
                     ponerEnCreativo(BLOCK_MARTILLO_PEDERNAL);
                     ponerEnCreativo(BLOCK_NOPAL_SECO);
                     ponerEnCreativo(BLOCK_ESPINAS_NOPAL);
@@ -53393,6 +59325,7 @@ int main() {
                     ponerEnCreativo(BLOCK_MAGUEY_SISAL_PENCA);
                     ponerEnCreativo(BLOCK_AGAVE_FOURCROYDES_PENCA);
                     ponerEnCreativo(BLOCK_AGAVE_AMERICANA_PENCA);
+                    ponerEnCreativo(BLOCK_MAGUEY_TOBAZICHE_PENCA);
 
                     // --- Las flores (se plantan: nace un brote y crece) ---
                     ponerEnCreativo(BLOCK_FLOR_CEMPASUCHIL);
@@ -53475,10 +59408,17 @@ int main() {
                     // sin tener que cazar un pecari antes.
                     ponerEnCreativo(BLOCK_CADAVER_PECARI);
 
+                    // ⭐ LOS 5000 DE LA QUIMICA, al final: elementos,
+                    // compuestos y aleaciones, en el orden de su rango.
+                    // Van en la seccion de METALES, en mini secciones por
+                    // elemento, del hidrogeno al mas pesado, y con una muestra
+                    // de las sustancias calculadas al final (CatalogoCreativo.h).
+                    g_catalogo.datos.ponerQuimica();
+
                     std::cout << "Inventario creativo: " << creativeCount
-                              << " objetos en " << g_gameState->inventory.total()
-                              << " casillas, cada uno en la suya con stack infinito"
-                              << std::endl;
+                              << " objetos de siempre y " << g_catalogo.datos.total()
+                              << " entradas en el catalogo, en " << g_catalogo.datos.minis.size()
+                              << " mini secciones de metales" << std::endl;
 
                     // ⭐ NO abrir inventario automáticamente
                     g_gameState->inventoryOpen = false;
@@ -53535,6 +59475,12 @@ int main() {
                 // ya lo carga loadWorldData; esto es lo transitorio que nadie
                 // reseteaba.
                 {
+                    soltarCamposDeTexto(g_gameState);
+                    // retirarHoces: la hoz ya no existe (ver RECETAS SIN HOZ).
+                    for (int i = 0; i < Inventory::SLOTS; ++i) {
+                        InventorySlot& hueco = g_gameState->inventory.at(i);
+                        if (hueco.blockType == BLOCK_HOE) hueco.vaciar();
+                    }
                     Player& pj = g_gameState->player;
 
                     // ⭐ EL REGISTRO DE CAPAS APILADAS ES DE ESTE MUNDO.
@@ -53641,7 +59587,9 @@ int main() {
                 g_gameState->autoSaveTimer += deltaTime;
 
                 // Auto-guardar cada 2 minutos (120 segundos)
-                if (g_gameState->autoSaveTimer >= g_gameState->autoSaveInterval) {
+                // MUNDO > AUTOGUARDADO: NUNCA deja el intervalo en 0 y no guarda solo.
+                if (g_gameState->autoSaveInterval > 0.0f &&
+                    g_gameState->autoSaveTimer >= g_gameState->autoSaveInterval) {
                     std::cout << "\n⏰ Auto-guardado activado..." << std::endl;
 
                     // ⭐ VIGILANCIA PERMANENTE DE CHUNKS ROTOS
@@ -53678,7 +59626,7 @@ int main() {
 
                     // Activar indicador visual
                     g_gameState->showSavingIndicator = true;
-                    g_gameState->savingIndicatorTimer = 3.0f;  // Mostrar por 3 segundos
+                    g_gameState->savingIndicatorTimer = (float)opN(Opciones::GUARDADO_SEG);  // PANTALLA > SEGUNDOS DEL AVISO (3)
                 }
 
                 // Actualizar indicador visual
@@ -53758,6 +59706,14 @@ int main() {
                     // ⭐ Y LA VOZ DEL BLOQUE QUE SE PISA: su tono y su brillo. El
                     // pasto no suena como la tierra ni el encino como el pino.
                     const Audio::VozDeBloque vozSuelo = Audio::vozDeBloque(idDeVoz(ground));
+                    // ⭐ El pasto que se pisa, para la pisada con fisica (audio/PisadaPasto.h):
+                    // el alto de su zona (el mismo que dibuja el cesped) y si esta mojado.
+                    g_footsteps.pastoActivo = g_cespedActivo.load() &&
+                        MataPasto::llevaMata((int)ground, (int)BLOCK_GRASS, (int)BLOCK_GRASS_MOJADA, (int)BLOCK_GRASS_L1);
+                    if (g_footsteps.pastoActivo) {
+                        g_footsteps.pasto.alto = Cesped::altoZona(fx, fz);
+                        g_footsteps.pasto.humedad = ground == BLOCK_GRASS_MOJADA ? 1.0f : 0.0f;
+                    }
 
                     // Aterrizaje: golpe más fuerte y grave al tocar suelo
                     // tras una caída apreciable.
@@ -53796,9 +59752,50 @@ int main() {
                     const float racha = Audio::rachaDelDia(g_horaDelMundoSegundos);
                     float vientoAhora = Audio::intensidadViento(cabeza.y, abierto) * (0.45f + 0.85f * racha);
                     vientoAhora = (std::min)(1.0f, (std::max)(vientoAhora, vientoClima));
-                    g_audioMixer.setViento(callado ? 0.0f : vientoAhora);
+                    g_audioMixer.setViento(callado ? 0.0f : vientoAhora * opF(Opciones::VIENTO_SON));
+                    // ⭐ EL SONIDO DEL AGUA (audio/Agua.h). Cuatro veces por segundo
+                    // se mira el agua de alrededor del jugador (13 x 7 x 13
+                    // celdas): la que se mueve -- lo dice el motor hidraulico
+                    // por su caudal, y los rios por su corriente -- hace de
+                    // CORRIENTE; la abierta y quieta, de OLAS. Las dos pesan
+                    // menos cuanto mas lejos.
+                    {
+                        static double proxAgua = 0.0;
+                        static float sonCorriente = 0.0f, sonOlas = 0.0f;
+                        if (glfwGetTime() >= proxAgua) {
+                            proxAgua = glfwGetTime() + 0.25;
+                            World& wa = g_gameState->world;
+                            const int ax = (int)std::floor(cabeza.x), ay = (int)std::floor(cabeza.y), az = (int)std::floor(cabeza.z);
+                            float mueve = 0.0f, abierta = 0.0f;
+                            for (int dx = -6; dx <= 6; dx += 1)
+                                for (int dz = -6; dz <= 6; dz += 1) {
+                                    if (!wa.chunkCargadoEn(ax + dx, az + dz)) continue;
+                                    for (int dy = -4; dy <= 2; ++dy) {
+                                        const BlockType b = wa.getBlock(ax + dx, ay + dy, az + dz);
+                                        if (!(b == BLOCK_WATER || Compuesto::Agua::esAgua(b))) continue;
+                                        const float d2 = (float)(dx * dx + dy * dy + dz * dz);
+                                        const float cerca = 1.0f / (1.0f + d2 * 0.12f);
+                                        float fx = 0.0f, fz = 0.0f;
+                                        wa.motorHidraulico().flujoEn(ax + dx, ay + dy, az + dz, fx, fz);
+                                        float m = (std::fabs(fx) + std::fabs(fz)) * 6.0f;
+                                        if (Compuesto::Agua::tieneCorriente(b)) m += 0.35f;      // un rio siempre suena
+                                        // El agua que cae: una celda con aire debajo.
+                                        if (wa.getBlock(ax + dx, ay + dy - 1, az + dz) == BLOCK_AIR) m += 0.8f;
+                                        mueve += (m > 1.0f ? 1.0f : m) * cerca;
+                                        if (wa.getBlock(ax + dx, ay + dy + 1, az + dz) == BLOCK_AIR)
+                                            abierta += cerca * (Compuesto::Agua::esOrilla(b) ? 2.0f : 1.0f);
+                                    }
+                                }
+                            sonCorriente = (std::min)(1.0f, mueve * 0.22f);
+                            sonOlas = (std::min)(1.0f, abierta * 0.035f);
+                            // Una lamina o un charco no hacen olas.
+                            if (abierta < 3.0f) sonOlas = 0.0f;
+                        }
+                        g_audioMixer.setAgua(callado ? 0.0f : (std::min)(1.0f, sonCorriente * opF(Opciones::CORRIENTE_SON)),
+                                             callado ? 0.0f : (std::min)(1.0f, sonOlas * opF(Opciones::OLAS_SON)));
+                    }
                     // Las hojas secas que el viento arranca de los arboles.
-                    if (!callado) actualizarHojasSecas(deltaTime, vientoAhora, racha);
+                    if (!callado && opSi(Opciones::HOJAS_SECAS)) actualizarHojasSecas(deltaTime, vientoAhora, racha);
 
                     // ⭐ LAS HOJAS, LOS PAJAROS Y LOS GRILLOS (Ambiente.h).
                     //
@@ -53847,12 +59844,16 @@ int main() {
                                           templado * fuera * (1.0f - 0.6f * racha);
                     const float grillos = (1.0f - dia) * (0.45f + 0.55f * arboles) * (1.0f - mojado) *
                                           templado * fuera * (1.0f - 0.5f * racha);
+                    // OPCIONES > AMBIENTE: cuanto suena cada cosa.
                     if (callado || enAgua) g_audioMixer.setAmbiente(0.0f, 0.0f, 0.0f);
-                    else g_audioMixer.setAmbiente(hojasSuena, pajaros, grillos);
+                    else g_audioMixer.setAmbiente((std::min)(1.0f, hojasSuena * opF(Opciones::HOJAS_SON)),
+                                                  (std::min)(1.0f, pajaros * opF(Opciones::PAJAROS)),
+                                                  (std::min)(1.0f, grillos * opF(Opciones::GRILLOS)));
                     // Lo que cae aqui, y un rumor de la que cae cerca.
                     const float oir = (std::max)(g_clima.bajoNube, 0.35f * g_clima.cercaNube);
-                    g_audioMixer.setLluvia(callado ? 0.0f : g_clima.p.agua * oir,
-                                           callado ? 0.0f : g_clima.p.granizo * oir, abierto);
+                    g_audioMixer.setLluvia(callado ? 0.0f : (std::min)(1.0f, g_clima.p.agua * oir * opF(Opciones::LLUVIA_SON)),
+                                           callado ? 0.0f : (std::min)(1.0f, g_clima.p.granizo * oir * opF(Opciones::GRANIZO_SON)),
+                                           abierto);
                 }
 
                 // ⭐⭐⭐ ACTUALIZAR ESTADO DE NIEBLA SEGÚN JUGADOR
@@ -53976,8 +59977,29 @@ int main() {
                             // Las dos consultas que Dormir.h necesita, atadas
                             // aqui a las funciones del motor. El header no
                             // conoce World: mismo patron que IWorldQuery.
-                            auto esSolido = [&w](int x, int y, int z) -> bool {
+                            // ⭐ SE PUEDE DORMIR SOBRE NIVELES Y BLOQUES MODIFICADOS.
+                            // PEDIDO: "haz que el jugador pueda dormir en
+                            // niveles y bloques modificados". Antes un nivel o
+                            // una pieza contaban como un cubo macizo: tumbado
+                            // sobre una losa "no habia sitio" y sobre un piso
+                            // fino "no habia suelo". Ahora lo que no llena su
+                            // casilla es SUELO si esta a los pies o debajo, y
+                            // solo estorba al tumbarse si es alto (mas de media
+                            // casilla).
+                            auto altoParcial = [&w](int x, int y, int z) -> float {
+                                const BlockType b = w.getBlock(x, y, z);
+                                if (Formas::esPieza(b)) return Formas::altoDePieza(b);
+                                if (esNivelParcial(b) || esCeldaDeCapas(b)) return alturaDe(b);
+                                return -1.0f;          // no es de los que no llenan su casilla
+                            };
+                            auto esSolido = [&w, &altoParcial, px, py, pz](int x, int y, int z) -> bool {
                                 if (y < 0 || y >= CHUNK_HEIGHT) return y < 0;
+                                // El suelo bajo los pies: vale lo que haya en la
+                                // propia casilla del jugador (el nivel o la pieza
+                                // sobre la que esta) aunque debajo haya aire.
+                                if (x == px && z == pz && y == py - 1 && altoParcial(px, py, pz) > 0.0f) return true;
+                                const float alto = altoParcial(x, y, z);
+                                if (alto >= 0.0f) return y < py ? alto > 0.0f : alto > 0.5f;
                                 return isBlockSolid(w.getBlock(x, y, z));
                             };
                             auto esLiquido = [&w](int x, int y, int z) -> bool {
@@ -54101,7 +60123,7 @@ int main() {
                 if (waterFlowEnabled) {
                     waterUpdateTimer += deltaTime;
                     // Cada 0.25 s, el ritmo del agua en Minecraft (5 ticks).
-                    if (waterUpdateTimer >= 0.25) {
+                    if (waterUpdateTimer >= 0.012) {         // VHFE: cada fotograma, una tanda de pasos (ver updateWaterFlow)
                         { MedirTramo m_(T_AGUA); g_gameState->world.updateWaterFlow(); }
                         waterUpdateTimer = 0.0;
                     }
@@ -54182,7 +60204,9 @@ int main() {
                 // Este reloj es INDEPENDIENTE del tiempo jugado: se guarda y
                 // se carga por mundo, asi que cada partida lleva su hora.
                 if (deltaTime > 0.0f && deltaTime <= 1.0f) {
-                    g_horaDelMundoSegundos += (double)deltaTime;
+                    // MUNDO > VELOCIDAD DEL TIEMPO y DURACION DE LAS NOCHES.
+                    const double ritmoNoche = luzSolar() < 0.15f ? Opciones::factorNoches(g_opciones) : 1.0;
+                    g_horaDelMundoSegundos += (double)deltaTime * Opciones::velocidadTiempo(g_opciones) * ritmoNoche;
                     // El reloj de las animaciones va aqui mismo, dentro de la
                     // guarda de pausa: es lo que hace que el agua se pare con
                     // el resto del mundo.
@@ -54229,6 +60253,7 @@ int main() {
 
                 { MedirTramo m_(T_HOJAS); g_gameState->world.actualizarHojasQueSeMueven(
                     g_gameState->player.position); }
+                g_gameState->world.actualizarDetalleMata(g_gameState->player.position);
 
                 // ANIMACIÓN: Actualizar animación de agua
                 { MedirTramo m_(T_ANIM); g_textureManager->updateWaterAnimation(deltaTime); }
@@ -54247,6 +60272,10 @@ int main() {
                         g_gameState->world.marcarChunksConHorno();
                     }
                 }
+                // Y lo que cuecen: avanzan aunque su pantalla este cerrada.
+                actualizarHornos(g_gameState, deltaTime);
+                sonarHornos(g_gameState, deltaTime, false);
+                actualizarCristales(g_gameState);
 
                 // Sistema de minado progresivo (como Minecraft)
                 if (!g_gameState->inventoryOpen) {
@@ -54269,7 +60298,7 @@ int main() {
                 }
 
                 // Actualizar sistema de partículas (gravedad, vida, etc.)
-                { MedirTramo m_(T_PARTICULAS); g_gameState->particles.update(deltaTime); }
+                { MedirTramo m_(T_PARTICULAS); g_gameState->particles.update(deltaTime); actualizarEspuma(deltaTime); }
 
                 // Decrementar cooldowns
                 if (g_gameState->breakCooldown > 0) {
@@ -54283,8 +60312,8 @@ int main() {
         glMatrixMode(GL_PROJECTION);
         glLoadIdentity();
         float aspect = (float)width / (float)height;
-        float fov = 70.0f;
-        float zNear = 0.05f;  // Muy cercano para permitir ver bloques pegados a la cámara
+        float fov = (float)opN(Opciones::FOV);               // CAMARA > CAMPO DE VISION (70)
+        float zNear = Opciones::planoCercano(g_opciones);   // RENDER > PLANO CERCANO (0,05)
 
         // ⭐ EL PLANO LEJANO SIGUE A LA DISTANCIA DE RENDER, NO ES FIJO.
         //
@@ -54307,6 +60336,7 @@ int main() {
         const float distBloques = (float)g_gameState->world.distanciaRender() * 16.0f;
         float zFar = distBloques * 1.8f + (float)CHUNK_HEIGHT;
         if (zFar < 256.0f) zFar = 256.0f;
+        zFar *= opF(Opciones::PLANO_LEJANO);                 // RENDER > PLANO LEJANO
         // La temperatura cambia la perspectiva: el frio la cierra y el calor
         // la abre y la hace latir despacio.
         const float fovTemp = fov + g_efectosTemp.campo +
@@ -54337,7 +60367,7 @@ int main() {
 
             // 78 grados hacia arriba: casi mirando al techo, pero no del todo,
             // que se ve desorientador.
-            glRotatef(-78.0f * t, 1, 0, 0);
+            glRotatef(-78.0f * t * Dormir::ajustes.inclinacion, 1, 0, 0);
 
             // Y la altura del ojo baja de 1.62 (de pie) a 0.30 (tumbado en el
             // suelo). Se guarda para restarla mas abajo, cuando se traslada.
@@ -54366,7 +60396,28 @@ int main() {
         // es lo que hace que se vean infinitamente lejos.
         //
         // Van sin depth: se pintan al fondo y el terreno los tapa despues.
-        { MedirTramo m_(T_CIELO); dibujarCieloYAstros(); }
+        {
+            MedirTramo m_(T_CIELO);
+            // ⭐ CON LA OPTIMIZACION POTENTE, EL CIELO VA A MEDIA RESOLUCION
+            // (ver render/CieloBarato.h): eran de 7 a 17 ms por cuadro de
+            // puro relleno de nubes, y asi son cuatro veces menos pixeles.
+            GLint vp[4] = { 0, 0, 0, 0 };
+            glGetIntegerv(GL_VIEWPORT, vp);
+            if (g_opciones[Opciones::OPTIMIZACION] && vp[0] == 0 && vp[1] == 0 &&
+                g_cieloBarato.empezar(vp[2], vp[3])) {
+                const auto tCielo0 = std::chrono::high_resolution_clock::now();
+                g_escalaCielo = 1.0f / (float)g_cieloBarato.divisor;
+                dibujarCieloYAstros();
+                g_escalaCielo = 1.0f;
+                g_cieloBarato.acabar();
+                if (g_textureManager) g_textureManager->invalidateBindCache();
+                // Lo que costo, para que el cielo baje su resolucion si hace falta.
+                g_cieloBarato.regular(std::chrono::duration<double, std::milli>(
+                    std::chrono::high_resolution_clock::now() - tCielo0).count());
+            } else {
+                dibujarCieloYAstros();
+            }
+        }
 
         // ====================================================================
         // POSICIÓN DEL OJO: la calcula el CameraSystem, no el struct Player.
@@ -54459,6 +60510,10 @@ int main() {
                 // malla fino ni se distingue que esta simplificado.
                 float fracInicio = Render::nieblaInicioFraccion(
                     g_gameState->renderDistance);
+                // Bajo el agua y en la lava, la de antes (0.75-0.28): alli la niebla ES
+                // el agua turbia, y alejarla dejaria ver lejos bajo el agua.
+                if (!g_atmosfera.nieblaDelCielo)
+                    fracInicio = 0.75f - (0.82f - fracInicio) * (0.47f / 0.24f);
                 // La opcion DIFUMINADO manda sobre la barra si no es NORMAL.
                 const float inicioOpcion = Opciones::inicioNiebla(g_opciones);
                 if (inicioOpcion > 0.0f) fracInicio = inicioOpcion;
@@ -54521,7 +60576,128 @@ int main() {
         }
 
         // Pasar posición del jugador para near plane culling
+        g_aguaAlFinal = (g_gameState->screenState == SCREEN_IN_GAME);
+        // ⭐ QUIEN APARTA LA HIERBA ESTE CUADRO: el jugador siempre, y lo que
+        // tenga mas cerca (animales, colibries, items).
+        // 2026-12-06 (PEDIDO "mejora las fisicas y reacciones con items, jugador
+        // y animales"): hasta 16, y LOS MAS CERCANOS (antes, los 8 primeros que
+        // salian en la lista, aunque hubiera otro a un paso); la huella dura
+        // mas (5 pisadas, se levanta en 4 s, como el pasto de verdad); y
+        // corriendo se aparta mas hierba que andando.
+        {
+            g_tiempoMata = (float)std::fmod(glfwGetTime(), 3600.0);
+            g_nEmpujeMata = 0;
+            const Vec3 pj = g_gameState->player.position;
+            struct Cand { float x, y, z, r, d2; float f[4]; };   // f: la caja (ver g_formaMata)
+            static std::vector<Cand> cand;
+            cand.clear();
+            auto meter = [&](float x, float y, float z, float r) {
+                const float dx = x - pj.x, dz = z - pj.z;
+                const float d2 = dx * dx + dz * dz;
+                if (d2 > 40.0f * 40.0f) return;               // el cesped llega a 40 m
+                cand.push_back({ x, y, z, r, d2, { 0, 0, 0, 0 } });
+            };
+            // ⭐ UNA CAJA GIRADA: centro, medios lados y giro (radianes, el de glRotatef
+            // en Y). El radio (para el terreno y para filtrar por anillo) es el que
+            // la envuelve. El cesped se aplasta con su silueta (CespedDenso.h).
+            auto caja = [&](float x, float yc, float z, float hx, float hy, float hz, float giro) {
+                const float dx = x - pj.x, dz = z - pj.z;
+                const float d2 = dx * dx + dz * dz;
+                if (d2 > 40.0f * 40.0f) return;
+                // OPTIMIZACION: el giro va ya como coseno (y el signo del seno en el del medio
+                // alto): el shader no calcula cos/sin por vertice y por empuje.
+                const float cg = std::cos(giro), sg = std::sin(giro);
+                cand.push_back({ x, yc, z, std::sqrt(hx * hx + hz * hz) + 0.05f, d2, { hx, sg < 0.0f ? -hy : hy, hz, cg } });
+            };
+            {
+                // Corriendo, el cuerpo abre mas la hierba (y la huella sale igual).
+                static Vec3 antes = pj;
+                static double tAntes = glfwGetTime();
+                const double ahora = glfwGetTime();
+                const float dt = (float)(std::max)(1e-3, ahora - tAntes);
+                const float vel = std::sqrt((pj.x - antes.x) * (pj.x - antes.x) +
+                                            (pj.z - antes.z) * (pj.z - antes.z)) / dt;
+                antes = pj; tAntes = ahora;
+                static float velSuave = 0.0f;
+                velSuave += ((std::min)(vel, 12.0f) - velSuave) * 0.15f;
+                // EL CUERPO, hueso a hueso (esferas, radio negativo: ver CespedDenso.h),
+                // si se dibujo hace nada; si no (o sin cuerpo), el cilindro de siempre.
+                if (g_nCuerpoEsferas > 0 && glfwGetTime() - g_cuerpoEsferasT < 0.25) {
+                    const float extra = 0.012f * velSuave;          // corriendo abre algo mas
+                    for (int i = 0; i < g_nCuerpoEsferas; ++i) {
+                        const float* s = &g_cuerpoEsferas[i * 4];
+                        cand.push_back({ s[0], s[1], s[2], -(s[3] + extra), -1.0f, { 0, 0, 0, 0 } });   // d2 < 0: van primero
+                    }
+                } else {
+                    meter(pj.x, pj.y, pj.z, 0.9f + 0.05f * velSuave);
+                }
+            }
+            // LA HUELLA: por donde paso el jugador la hierba sigue doblada y se
+            // levanta sola en ~4 s (el radio del empuje se encoge con la edad).
+            {
+                constexpr int PISADAS = 5;
+                constexpr float VIDA = 4.0f;
+                struct Paso { float x, y, z, t, giro; };
+                static Paso huella[PISADAS] = {};
+                static bool iniciada = false;
+                if (!iniciada) { for (Paso& p : huella) p = { 0, -999, 0, -99, 0 }; iniciada = true; }
+                static int cabeza = 0;
+                const Paso& ult = huella[(cabeza + PISADAS - 1) % PISADAS];
+                const float mx = pj.x - ult.x, mz = pj.z - ult.z;
+                if (mx * mx + mz * mz > 0.7f * 0.7f) {
+                    huella[cabeza] = { pj.x, pj.y, pj.z, g_tiempoMata, std::atan2(mx, mz) };
+                    cabeza = (cabeza + 1) % PISADAS;
+                }
+                for (const Paso& h : huella) {
+                    const float edad = g_tiempoMata - h.t;
+                    if (edad < 0.0f || edad > VIDA) continue;
+                    // Se levanta deprisa al principio y despacio al final.
+                    const float k = 1.0f - edad / VIDA;
+                    // La huella es la del PASO (dos pies, 0.32 x 0.52), a lo largo de
+                    // la marcha; su techo sube con la edad: la hierba se levanta.
+                    const float techo = h.y + 0.55f * (1.0f - k * k);
+                    caja(h.x, techo + 0.05f, h.z, 0.16f, 0.05f, 0.26f, h.giro);
+                }
+            }
+            if (g_gameState->pecaries)
+                for (const auto& a : g_gameState->pecaries->todos()) {
+                    // El cuerpo del pecari: su caja (Fauna::HitboxDe), girada como
+                    // mira. Bajo la PANZA solo se dobla la hierba alta.
+                    const Fauna::HitboxPecari hb = Fauna::HitboxDe(a);
+                    const float panza = a.y + 0.45f * hb.alto;
+                    caja(a.x, 0.5f * (panza + a.y + hb.alto), a.z, hb.semiAncho, 0.5f * (a.y + hb.alto - panza),
+                         hb.semiLargo, a.orientacion);
+                }
+            for (const auto& c : g_gameState->colibries.aves) meter(c.x, c.y - 0.3f, c.z, 0.5f);
+            for (const auto& it : g_gameState->items) {
+                // El item, con SU forma (la misma que dibuja): el bloque dejado es un
+                // cubo de GROSOR; lo tirado, una pieza plana de su tamano; lo que
+                // flota para recogerlo, un cubito.
+                const float giro = it.giro * 0.01745329f;
+                if (it.tirado && seDejaComoCubo(it.blockType)) {
+                    const float h = 0.5f * ItemsTirados::GROSOR;
+                    caja(it.position.x, it.position.y + h, it.position.z, h, h, h, giro);
+                } else if (it.tirado) {
+                    const float e = tamanoDeItemDejado(it.blockType, it.giro);
+                    const float mg = esPencaDeMaguey(it.blockType) ? (0.05f * e + 0.01f) : 0.5f * ItemsTirados::GROSOR;
+                    caja(it.position.x, it.position.y + mg, it.position.z, 0.2f * e, mg, 0.2f * e, giro);
+                } else {
+                    caja(it.position.x, it.position.y + 0.14f, it.position.z, 0.14f, 0.14f, 0.14f, giro);
+                }
+            }
+            // Los mas cercanos primero (el jugador, a distancia 0, siempre entra).
+            const size_t n = (std::min)(cand.size(), (size_t)24);
+            std::partial_sort(cand.begin(), cand.begin() + n, cand.end(),
+                              [](const Cand& a, const Cand& b) { return a.d2 < b.d2; });
+            for (size_t i = 0; i < n; ++i) {
+                float* e = &g_empujeMata[g_nEmpujeMata++ * 4];
+                e[0] = cand[i].x; e[1] = cand[i].y; e[2] = cand[i].z; e[3] = cand[i].r;
+                for (int k = 0; k < 4; ++k) g_formaMata[i * 4 + k] = cand[i].f[k];
+            }
+        }
+        TiempoGPU::marca(1);
         { MedirTramo m_(T_MUNDO); g_gameState->world.render(g_gameState->player.position); }
+        TiempoGPU::marca(3);
 
         // ⭐ LA NIEBLA TAMBIEN PARA LO QUE NO ES TERRENO.
         //
@@ -54535,6 +60711,7 @@ int main() {
         glEnable(GL_FOG);
         t2 = std::chrono::high_resolution_clock::now();
         render_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
+        g_tramoDibujo.empezar();
 
         // Renderizar selección de bloque (wireframe)
         // ⭐⭐⭐ DESHABILITADO COMPLETAMENTE: Las líneas son molestas
@@ -54756,6 +60933,7 @@ int main() {
             // cuatro patas y una cola minuscula. La geometria ya viene
             // colocada y orientada desde PecariEntidad.h; aqui solo se pintan
             // cubos.
+        g_tramoDibujo.corte(1);
             if (g_gameState->pecaries) {
                 // ================================================================
                 // RENDER DE MALLA ORGANICA
@@ -55158,6 +61336,87 @@ int main() {
             // arreglar solo uno de los dos deja el archivo peor que antes.
 
             // ================================================================
+            // ⭐ LOS COLIBRIES (fauna/Colibri.h)
+            // ================================================================
+            // Las cuatro mallas OBJ (perchado, estacionario, direccional,
+            // torpor) con su atlas, tal como las dejo ColibriModelo3D.h: alas y
+            // cola son tarjetas de doble cara con prueba de alfa, asi que va
+            // sin descarte de caras. ~830 triangulos cada uno y como mucho 8
+            // en el mundo: modo inmediato sobra. El aleteo (12 Hz visuales, la
+            // cifra del modelo) alterna estacionario/direccional en vuelo.
+            if (!g_gameState->colibries.aves.empty()) {
+                static Colibries::Malla mallas[Colibries::N_POSES];
+                static GLuint texAtlas = 0;
+                static int estadoCarga = 0;    // 0 sin intentar, 1 listo, -1 falta
+                if (estadoCarga == 0) {
+                    static const char* ARCH[Colibries::N_POSES] = {
+                        "colibri_perchado.obj", "colibri_vuelo_estacionario.obj",
+                        "colibri_vuelo_direccional.obj", "colibri_torpor.obj" };
+                    const std::string base = gamePath("resourcepacks/Modelos/Animales/Colibri/");
+                    bool ok = true;
+                    for (int i = 0; i < Colibries::N_POSES; ++i) ok = Colibries::cargarObj(base + ARCH[i], mallas[i]) && ok;
+                    int w = 0, h = 0, c = 0;
+                    stbi_set_flip_vertically_on_load(true);    // uv del OBJ: origen abajo
+                    unsigned char* px = stbi_load((base + "colibri_atlas.png").c_str(), &w, &h, &c, 4);
+                    if (px && ok) {
+                        glGenTextures(1, &texAtlas);
+                        glBindTexture(GL_TEXTURE_2D, texAtlas);
+                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                        if (Render::pglGenerateMipmap) Render::pglGenerateMipmap(GL_TEXTURE_2D);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                        Render::pglGenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                        if (g_textureManager) g_textureManager->invalidateBindCache(texAtlas);
+                    }
+                    if (px) stbi_image_free(px);
+                    estadoCarga = (ok && texAtlas) ? 1 : -1;
+                    std::cout << "[COLIBRI] mallas " << (ok ? "cargadas" : "FALTAN")
+                              << " (" << mallas[0].v.size() / 15 << " triangulos)" << std::endl;
+                }
+                if (estadoCarga == 1) {
+                    glEnable(GL_TEXTURE_2D);
+                    glBindTexture(GL_TEXTURE_2D, texAtlas);
+                    if (g_textureManager) g_textureManager->invalidateBindCache(texAtlas);
+                    glEnable(GL_ALPHA_TEST);
+                    glAlphaFunc(GL_GREATER, 0.5f);
+                    glDisable(GL_CULL_FACE);
+                    const float sol = luzSolarClima();
+                    const float tAleteo = (float)glfwGetTime();
+                    for (const Colibries::Ave& a : g_gameState->colibries.aves) {
+                        Colibries::Pose pose = Colibries::poseDe(a.estado);
+                        const bool vuela = a.estado != Colibries::PERCHADO && a.estado != Colibries::TORPOR;
+                        if (vuela) {
+                            // 12 Hz visuales: medio ciclo en cada malla de vuelo.
+                            const int medio = (int)((tAleteo + a.fase) * 24.0f) & 1;
+                            pose = medio ? Colibries::P_ESTACIONARIO : Colibries::P_DIRECCIONAL;
+                        }
+                        const Colibries::Malla& M = mallas[pose];
+                        if (M.v.empty()) continue;
+                        const int lx = (int)std::floor(a.x), ly = (int)std::floor(a.y), lz = (int)std::floor(a.z);
+                        const float luz = (float)g_gameState->world.getLightAt(lx, ly, lz) / 15.0f;
+                        const float f = (std::min)(1.0f, 0.18f + 0.82f * luz * (0.25f + 0.75f * sol));
+                        glColor4f(f, f, f, 1.0f);
+                        glPushMatrix();
+                        glTranslatef(a.x, a.y, a.z);
+                        glRotatef(a.yaw * 57.29578f, 0.0f, 1.0f, 0.0f);
+                        glBegin(GL_TRIANGLES);
+                        for (size_t k = 0; k + 4 < M.v.size(); k += 5) {
+                            glTexCoord2f(M.v[k + 3], M.v[k + 4]);
+                            glVertex3f(M.v[k], M.v[k + 1], M.v[k + 2]);
+                        }
+                        glEnd();
+                        glPopMatrix();
+                    }
+                    glDisable(GL_ALPHA_TEST);
+                    glEnable(GL_CULL_FACE);
+                    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+                    glDisable(GL_TEXTURE_2D);   // como lo dejo la fauna de arriba
+                    glAlphaFunc(GL_GREATER, 0.1f);   // el umbral de siempre (ver arranque)
+                }
+            }
+
+            // ================================================================
+        g_tramoDibujo.corte(2);
             // EL CUERPO DEL JUGADOR (ver player/ModeloJugador.h y MallaJugador.h)
             // ================================================================
             // Al mirar abajo se ve el pecho, los brazos, las manos con sus
@@ -55167,7 +61426,8 @@ int main() {
             // alto, ojo a 1.62).
             //
             // Mirando hacia arriba no se ve nada del cuerpo: ni se genera.
-            if (g_playerController && !g_gameState->durmiendo && g_gameState->player.pitch < 40.0f) {
+            static const bool sinCuerpoPrueba = std::getenv("VW_SIN_CUERPO") != nullptr;   // A/B de rendimiento
+            if (!sinCuerpoPrueba && g_playerController && !g_gameState->durmiendo && g_gameState->player.pitch < 40.0f) {
                 const auto& st = g_playerController->getState();
                 const Vec3 ojo = ojoDeLaCapsula(g_gameState->player);   // sin g_ojoCuerpo: el cuerpo lo define
                 // La altura real del ojo, la que la camara va suavizando.
@@ -55636,6 +61896,45 @@ int main() {
                 }
                 const float altoFigura = esq.ojo > 0.3f ? esq.ojo : 1.62f;
 
+                // ⭐ LA HITBOX CON LA FORMA DEL CUERPO, para la vegetacion 3D.
+                // PEDIDO (2026-12-06): "has que la hitbox del personaje sea de la
+                // misma forma y tamaño del jugador, y ahi colisione y reaccione con
+                // estos modelos 3D". Una esfera por hueso que toca el mundo
+                // (tobillos, puntas de los pies, rodillas, pelvis, pecho, manos,
+                // cabeza), sacadas del MISMO esqueleto que se dibuja este cuadro y
+                // pasadas al mundo con la misma cuenta que la malla. El pasto, los
+                // helechos, el musgo y las enredaderas reaccionan a ESTO (ver
+                // CespedDenso.h: radio negativo = esfera). Con un margen de 5 cm:
+                // la hierba se aparta justo antes de que la toques.
+                // (Los choques contra BLOQUES siguen con la caja de 0.6 x 1.8: una
+                // caja que siguiera el brazo se engancharia en cada esquina.)
+                {
+                    auto aMundoH = [&](const ModeloJugador::V& p) -> Vec3 {
+                        const float lx = p.x - cuelloLocal.x;
+                        const float ly = (p.y - baseMalla) * ky;
+                        const float lz = p.z - p.y * atrasPorAlto - cuelloLocal.z;
+                        return Vec3(cuelloX + rx * lx + fx * lz, pieY + ly, cuelloZ + rz * lx + fz * lz);
+                    };
+                    int n = 0;
+                    auto pon = [&](const ModeloJugador::V& p, float radio) {
+                        if (n >= 12) return;
+                        const Vec3 w = aMundoH(p);
+                        float* s = &g_cuerpoEsferas[n++ * 4];
+                        s[0] = w.x; s[1] = w.y; s[2] = w.z; s[3] = radio + 0.05f;
+                    };
+                    for (int l = 0; l < 2; ++l) {
+                        pon(esq.pie[l].tobillo.p, 0.10f);
+                        pon(esq.pie[l].bola, 0.09f);
+                        pon(esq.rodilla[l].p, 0.11f);
+                        pon(esq.mano[l].muneca.p, 0.09f);
+                    }
+                    pon(esq.pelvis.p, 0.19f);
+                    pon(esq.pecho.p, 0.23f);
+                    pon(ModeloJugador::suma(esq.cuello.p, ModeloJugador::V{ 0.0f, 0.13f, 0.0f }), 0.14f);
+                    g_nCuerpoEsferas = n;
+                    g_cuerpoEsferasT = glfwGetTime();
+                }
+
                 // Al mundo, con la luz por vertice (el motor no usa
                 // GL_LIGHTING): sol desde arriba y algo de lado, como en los
                 // animales.
@@ -55883,7 +62182,23 @@ int main() {
             };
 
             glPushMatrix();
+            g_tramoDibujo.corte(0);
+            TiempoGPU::marca(4);
+            // ⭐ NO SE DIBUJA LO QUE NO SE VE, Y DE LEJOS, CON MENOS DETALLE.
+            // Fuera: los que quedan a la espalda y los de mas alla de 48
+            // bloques (un item mide 0,4: a esa distancia es un punto). A mas
+            // de 9 bloques, el modelo ligero (ver g_item3dLod).
+            const Vec3 ojoIt = g_gameState->player.getEyePosition();
+            const Vec3 miraIt = g_gameState->player.getForward();
             for (const ItemEntity& item : g_gameState->items) {
+            {
+                const float dxI = item.position.x - ojoIt.x, dyI = item.position.y - ojoIt.y,
+                            dzI = item.position.z - ojoIt.z;
+                const float d2 = dxI * dxI + dyI * dyI + dzI * dzI;
+                if (d2 > 48.0f * 48.0f) continue;
+                if (d2 > 9.0f && dxI * miraIt.x + dyI * miraIt.y + dzI * miraIt.z < -0.25f * std::sqrt(d2)) continue;
+                g_item3dLod = d2 > 9.0f * 9.0f ? 2 : 1;
+            }
             glPushMatrix();
 
             // La luz de este item, ya lista para multiplicar por el color de
@@ -55896,16 +62211,46 @@ int main() {
             // que la del potatorum, y dos de la misma especie tampoco salen
             // iguales (ver tamanoDePenca y tamanoDeItemDejado).
             const bool pencaMaguey = esPencaDeMaguey(item.blockType);
+            // ⭐ EL BLOQUE DEJADO (con Q): su cubo, de pie y del alto justo de
+            // la caja de la fisica (ItemsTirados::GROSOR), para que apoye en
+            // el suelo y los que caigan encima se apilen sin hundirse. No se
+            // tumba: un tronco dejado conserva su cara de arriba arriba.
+            if (item.tirado && seDejaComoCubo(item.blockType)) {
+                const float lado = ItemsTirados::GROSOR / 0.4f;       // el cubo del item mide 0,4
+                glTranslatef(item.position.x, item.position.y + 0.5f * ItemsTirados::GROSOR, item.position.z);
+                glRotatef(item.giro, 0, 1, 0);
+                glScalef(lado, lado, lado);
+                dibujarItem3D(item.blockType, luzIt, false);
+                glPopMatrix();
+                continue;
+            }
             if (item.tirado) {
                 const float e = tamanoDeItemDejado(item.blockType, item.giro);
                 // Apoyada en el suelo: medio grosor de la hoja por encima
                 // (una penca de maguey mide 0,1 de grueso por su tamano).
-                const float medioGrosor = pencaMaguey ? (0.05f * e + 0.01f) : 0.5f * ItemsTirados::GROSOR;
+                float medioGrosor = pencaMaguey ? (0.05f * e + 0.01f) : 0.5f * ItemsTirados::GROSOR;
+                if (item.blockType == BLOCK_PEDAZO_BARRO || item.blockType == BLOCK_LADRILLO_BARRO ||
+                    item.blockType == BLOCK_PEDAZO_ARCILLA)
+                    medioGrosor *= e * BarroAlSol::escalaAlto(item.blockType != BLOCK_LADRILLO_BARRO ? item.aplastado : 0.0f);
                 glTranslatef(item.position.x, item.position.y + medioGrosor, item.position.z);
                 glRotatef(item.giro, 0, 1, 0);
                 glRotatef(-90.0f, 1, 0, 0);         // el modelo va de pie en su plano: se tumba
                 if (e != 1.0f) glScalef(e, e, e);
+                // El barro pisado: mas bajo y mas ancho (tumbado, su alto es Z).
+                if ((item.blockType == BLOCK_PEDAZO_BARRO || item.blockType == BLOCK_PEDAZO_ARCILLA) && item.aplastado > 0.0f) {
+                    const float lado = BarroAlSol::escalaLado(item.aplastado);
+                    glScalef(lado, lado, BarroAlSol::escalaAlto(item.aplastado));
+                }
+                // El polvo dejado: su monton, mas extendido cuanto mas aplanado.
+                if (item.aplastado > 0.0f && Materia::fisicaDe(item.blockType).seDesparrama) {
+                    const float lado = Materia::ladoDelMonton(item.aplastado);
+                    glTranslatef(0.0f, 0.0f, -0.5f * ItemsTirados::GROSOR);
+                    glScalef(lado, lado, Materia::altoDelMonton(item.aplastado));
+                    glTranslatef(0.0f, 0.0f, 0.5f * ItemsTirados::GROSOR);
+                }
+                g_itemTumbado = true;
                 dibujarItem3D(item.blockType, luzIt, false);
+                g_itemTumbado = false;
                 glPopMatrix();
                 continue;
             }
@@ -55925,9 +62270,13 @@ int main() {
             dibujarItem3D(item.blockType, luzIt, false);
             glPopMatrix();
         }
+        g_item3dLod = 0;
         glPopMatrix();
 
         // ====================================================================
+        g_tramoDibujo.corte(3);
+        // ⭐ EL AGUA, AHORA QUE YA ESTAN DETRAS LOS ITEMS Y EL CUERPO (World::pasadasAgua).
+        g_gameState->world.dibujarAguaDiferida();
         // ⭐ LO QUE SE HA JUNTADO A UNA CASILLA (ver CeldasJuntas.h)
         // ====================================================================
         // El bloque de la casilla lo dibuja el mundo, como siempre. Lo que se
@@ -56293,16 +62642,23 @@ int main() {
         glDisable(GL_TEXTURE_2D);
 
         // Las hojas secas que caen y las que estan tiradas.
-        dibujarHojasSecas();
+        if (opSi(Opciones::HOJAS_SECAS)) dibujarHojasSecas();
 
         // Renderizar partículas (en modo 3D)
         glEnable(GL_BLEND);
         glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
         g_gameState->particles.render();
+        dibujarEspuma();
         glDisable(GL_BLEND);
 
         // La lluvia, el granizo, la nieve o el polvo del clima.
-        dibujarPrecipitacion();
+        {
+            const auto tP0 = std::chrono::high_resolution_clock::now();
+            dibujarPrecipitacion();
+            g_usPrecipitacion += std::chrono::duration_cast<std::chrono::microseconds>(
+                                     std::chrono::high_resolution_clock::now() - tP0).count();
+            ++g_nPrecipitacion;
+        }
 
         // La mano de cubos de antes ya no se dibuja: lo que se lleva en la
         // mano lo dibuja el cuerpo del jugador, con su modelo 3D
@@ -56334,7 +62690,7 @@ int main() {
         // (Formas::alColocar), asi que lo que se ve es lo que queda.
         if (rayResult.hit && !g_gameState->isPaused && !g_gameState->inventoryOpen) {
             const BlockType enManoV = g_gameState->inventory.getSelectedBlock();
-            if (Formas::esPieza(enManoV)) {
+            if (Formas::esPieza(enManoV) && opSi(Opciones::VISTA_PIEZA)) {
                 float alturaV = rayOrigin.y + rayDirection.y * rayResult.distance - (float)rayResult.blockPos.y;
                 alturaV = alturaV < 0.0f ? 0.0f : (alturaV > 1.0f ? 1.0f : alturaV);
                 const BlockType comoQueda = Formas::alColocar(enManoV, rayDirection.x, rayDirection.z,
@@ -56348,7 +62704,7 @@ int main() {
                     glEnable(GL_BLEND);
                     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                     glLineWidth(1.5f);
-                    glColor4f(1.0f, 1.0f, 1.0f, 0.55f);
+                    glColor4f(1.0f, 1.0f, 1.0f, opF(Opciones::VISTA_PIEZA_OPACIDAD));
                     for (int q = 0; q < nV; ++q) {
                         const float x0 = donde.x + cajasV[q][0], y0 = donde.y + cajasV[q][1], z0 = donde.z + cajasV[q][2];
                         const float x1 = donde.x + cajasV[q][3], y1 = donde.y + cajasV[q][4], z1 = donde.z + cajasV[q][5];
@@ -56432,19 +62788,53 @@ int main() {
         // Mas pequena (se pidio): 5 px de brazo en vez de 10 y linea de 1.5.
         // Las coordenadas van a medio pixel para que la cruz caiga entera en
         // una fila y una columna de pixeles y no se emborrone entre dos.
-        if (!g_gameState->isPaused) {
-            constexpr float BRAZO = 5.0f;
+        // Todo sale de OPCIONES > MIRA: tamano, grueso, hueco, punto, sombra,
+        // color y opacidad. De fabrica es la de siempre: 5 px, 1,5, blanca.
+        if (!g_gameState->isPaused && opSi(Opciones::MIRA_VER)) {
+            const float BRAZO = (float)opN(Opciones::MIRA_TAMANO);
+            const float HUECO = (float)opN(Opciones::MIRA_HUECO);
+            const float grueso = Opciones::grosorLinea(g_opciones[Opciones::MIRA_GROSOR]);
+            const float cr = opN(Opciones::MIRA_ROJO) / 255.0f, cg = opN(Opciones::MIRA_VERDE) / 255.0f,
+                        cb = opN(Opciones::MIRA_AZUL) / 255.0f, ca = opF(Opciones::MIRA_OPACIDAD);
             const float cx = std::floor(width * 0.5f) + 0.5f;
             const float cy = std::floor(height * 0.5f) + 0.5f;
-            glColor3f(1, 1, 1);
-            glLineWidth(1.5f);
-            glBegin(GL_LINES);
-            glVertex2f(cx - BRAZO, cy);
-            glVertex2f(cx + BRAZO + 1.0f, cy);
-            glVertex2f(cx, cy - BRAZO);
-            glVertex2f(cx, cy + BRAZO + 1.0f);
-            glEnd();
+            const GLboolean teniaTex = glIsEnabled(GL_TEXTURE_2D), teniaBlend = glIsEnabled(GL_BLEND);
+            glDisable(GL_TEXTURE_2D);
+            glEnable(GL_BLEND);
+            glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+            auto cruz = [&](float dx, float dy, float extra) {
+                glLineWidth(grueso + extra);
+                glBegin(GL_LINES);
+                if (HUECO <= 0.0f) {
+                    glVertex2f(cx - BRAZO + dx, cy + dy); glVertex2f(cx + BRAZO + 1.0f + dx, cy + dy);
+                    glVertex2f(cx + dx, cy - BRAZO + dy); glVertex2f(cx + dx, cy + BRAZO + 1.0f + dy);
+                } else {
+                    // Cuatro brazos separados del centro.
+                    const float a = HUECO, b = HUECO + BRAZO;
+                    glVertex2f(cx - b + dx, cy + dy); glVertex2f(cx - a + dx, cy + dy);
+                    glVertex2f(cx + a + 1.0f + dx, cy + dy); glVertex2f(cx + b + 1.0f + dx, cy + dy);
+                    glVertex2f(cx + dx, cy - b + dy); glVertex2f(cx + dx, cy - a + dy);
+                    glVertex2f(cx + dx, cy + a + 1.0f + dy); glVertex2f(cx + dx, cy + b + 1.0f + dy);
+                }
+                glEnd();
+                if (opSi(Opciones::MIRA_PUNTO)) {
+                    glPointSize(grueso + 1.0f + extra);
+                    glBegin(GL_POINTS);
+                    glVertex2f(cx + dx, cy + dy);
+                    glEnd();
+                    glPointSize(1.0f);
+                }
+            };
+            if (opSi(Opciones::MIRA_SOMBRA)) {       // un contorno oscuro: se ve sobre la nieve
+                glColor4f(0.0f, 0.0f, 0.0f, 0.55f * ca);
+                cruz(1.0f, 1.0f, 1.0f);
+            }
+            glColor4f(cr, cg, cb, ca);
+            cruz(0.0f, 0.0f, 0.0f);
             glLineWidth(1.0f);
+            glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+            if (teniaTex) glEnable(GL_TEXTURE_2D);
+            if (!teniaBlend) glDisable(GL_BLEND);
         }
 
         // ====================================================================
@@ -56461,7 +62851,9 @@ int main() {
             // TODAS las partidas, encima del juego. No volver a ponerlo en el HUD.
 
             // ⭐⭐⭐ OVERLAY DE AGUA: Renderizar filtro azul cuando estás bajo el agua
-            if (g_gameState->player.isUnderwater) {
+            // IMAGEN > FILTRO BAJO EL AGUA (cuanto) y PANTALLA > TEXTURA / TINTE.
+            const float filtroAgua = opF(Opciones::FILTRO_AGUA);
+            if (g_gameState->player.isUnderwater && filtroAgua > 0.0f) {
                 // Configurar OpenGL para overlay 2D
                 glDisable(GL_DEPTH_TEST);
                 glDisable(GL_LIGHTING);
@@ -56480,13 +62872,13 @@ int main() {
 
                 // ⭐ Renderizar textura de agua muy transparente con tinte azul
                 // Si tienes textura de agua, úsala; si no, solo el filtro
-                if (g_textureManager) {
+                if (g_textureManager && opSi(Opciones::FILTRO_TEXTURA)) {
                     glEnable(GL_TEXTURE_2D);
                     GLuint waterTexture = g_textureManager->getBlockTexture(BLOCK_WATER, 0);
                     if (g_textureManager) g_textureManager->bindForUI(waterTexture);
 
                     // Color azul con transparencia muy alta (95% transparente)
-                    glColor4f(0.3f, 0.5f, 1.0f, 0.15f); // Azul muy transparente
+                    glColor4f(0.3f, 0.5f, 1.0f, (std::min)(1.0f, 0.15f * filtroAgua)); // Azul muy transparente
 
                     glBegin(GL_QUADS);
                     glTexCoord2f(0, 0); glVertex2f(0, 0);
@@ -56499,13 +62891,15 @@ int main() {
                 }
 
                 // ⭐ Filtro azul adicional encima para el efecto submarino
-                glColor4f(0.2f, 0.4f, 0.8f, 0.25f); // Azul semi-transparente
-                glBegin(GL_QUADS);
-                glVertex2f(0, 0);
-                glVertex2f(width, 0);
-                glVertex2f(width, height);
-                glVertex2f(0, height);
-                glEnd();
+                if (opSi(Opciones::FILTRO_TINTE)) {
+                    glColor4f(0.2f, 0.4f, 0.8f, (std::min)(1.0f, 0.25f * filtroAgua)); // Azul semi-transparente
+                    glBegin(GL_QUADS);
+                    glVertex2f(0, 0);
+                    glVertex2f(width, 0);
+                    glVertex2f(width, height);
+                    glVertex2f(0, height);
+                    glEnd();
+                }
 
                 // Restaurar matrices
                 glPopMatrix();
@@ -56527,7 +62921,7 @@ int main() {
             {
                 static ModeloJugador::Parpadeo parpadeo;
                 const bool activo = !g_gameState->isPaused && !g_gameState->inventoryOpen &&
-                                    !g_gameState->durmiendo;
+                                    !g_gameState->durmiendo && opSi(Opciones::PARPADEO_OJOS);
                 const float c = activo ? parpadeo.avanzar(deltaTime) : 0.0f;
                 if (c > 0.0f) {
                     const ModeloJugador::Parpados pp = ModeloJugador::parpados(c);
@@ -56537,7 +62931,7 @@ int main() {
                     glEnable(GL_BLEND);
                     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
                     const float H = (float)height, W = (float)width;
-                    const float borde = H * 0.07f;
+                    const float borde = H * 0.07f * opF(Opciones::PARPADEO_BORDE);
                     constexpr int TRAMOS = 32;
                     for (int lado = 0; lado < 2; ++lado) {
                         // El negro del parpado.
@@ -56574,16 +62968,39 @@ int main() {
 
             // Renderizar hotbar (salvo con el HUD oculto desde el menu de pausa;
             // el inventario abierto la necesita, asi que entonces se dibuja).
+        g_tramoDibujo.corte(4);
             const bool hudVisible = !g_hudOculto || g_gameState->inventoryOpen;
-            if (hudVisible) renderHotbar(&g_gameState->inventory, width, height);
 
-            // Barra de vida encima de la hotbar (solo en supervivencia).
+            // Los velos van a pantalla completa: sin escala.
             renderVeloTemperatura(width, height);
             renderVeloDeDano(width, height);
-            if (hudVisible) renderVidaCuerpo(g_gameState, width, height, deltaTime);
 
-            // Y encima de todo, la tecla F si se mira un pedacito del suelo.
-            if (hudVisible) renderAvisoRecoger(g_gameState, width, height);
+            // ================================================================
+            // ⭐ EL HUD, MAS GRANDE (Y A LA MEDIDA DEL JUGADOR)
+            // ================================================================
+            // PEDIDO: "haz un poco mas grande el HUD del juego". Todo el HUD
+            // (hotbar, barras, brujula, temperatura, aviso de F) se dibuja en
+            // una pantalla VIRTUAL de width/e x height/e y se agranda e veces.
+            // Asi cada pieza sigue pegada a su borde (la hotbar abajo al
+            // centro, la temperatura arriba a la derecha) y crece junta, sin
+            // tocar las cuentas de cada una. La hotbar no recibe clics, asi
+            // que no hay rectangulos de clic que desalinear.
+            // La escala sale de HUD > TAMANO DEL HUD (125 % por defecto).
+            if (hudVisible) {
+                const float e = Opciones::escalaHud(g_opciones);
+                const int hw = (std::max)(1, (int)std::lround(width / e));
+                const int hh = (std::max)(1, (int)std::lround(height / e));
+                glMatrixMode(GL_MODELVIEW);
+                glPushMatrix();
+                glScalef(e, e, 1.0f);
+                if (Opciones::muestra(g_opciones, Opciones::HUD_HOTBAR))
+                    renderHotbar(&g_gameState->inventory, hw, hh);
+                renderVidaCuerpo(g_gameState, hw, hh, deltaTime);
+                // Y encima de todo, la tecla F si se mira un pedacito del suelo.
+                if (opSi(Opciones::HUD_AVISO)) renderAvisoRecoger(g_gameState, hw, hh);
+                glMatrixMode(GL_MODELVIEW);
+                glPopMatrix();
+            }
 
 
             // (El recuadro con el icono plano del item en la esquina de
@@ -56600,7 +63017,8 @@ int main() {
             // Y va antes de los avisos de guardado, que si tienen que verse
             // pase lo que pase.
             if (g_gameState->durmiendo) {
-                const float osc = Dormir::Oscuridad(g_gameState->tiempoDurmiendo);
+                const float osc = Dormir::Oscuridad(g_gameState->tiempoDurmiendo) *
+                                  opF(Opciones::DORMIR_OSCURO);          // PANTALLA > NEGRO AL DORMIR
                 if (osc > 0.001f) {
                     glDisable(GL_TEXTURE_2D);
                     glDisable(GL_DEPTH_TEST);
@@ -56626,7 +63044,7 @@ int main() {
             // Sale cuando el jugador pulsa Z donde no debe. Dice el motivo
             // concreto --sin techo, sin paredes, sin sitio-- porque "no puedes
             // dormir aqui" a secas deja al jugador probando a ciegas.
-            if (g_gameState->avisoDormirTimer > 0.0f) {
+            if (g_gameState->avisoDormirTimer > 0.0f && opSi(Opciones::HUD_AVISO_DORMIR)) {
                 const char* txt =
                     Dormir::TextoDeMotivo(g_gameState->motivoNoDormir);
                 if (txt && *txt) {
@@ -56644,7 +63062,7 @@ int main() {
                     // Fondo oscuro para que el texto se lea sobre cualquier
                     // terreno.
                     glDisable(GL_TEXTURE_2D);
-                    glColor4f(0.0f, 0.0f, 0.0f, 0.55f * a);
+                    glColor4f(0.0f, 0.0f, 0.0f, opF(Opciones::AVISO_DORMIR_FONDO) * a);
                     glBegin(GL_QUADS);
                     glVertex2f(cx - 12.0f, cy - 8.0f);
                     glVertex2f(cx + ancho + 12.0f, cy - 8.0f);
@@ -56659,12 +63077,12 @@ int main() {
             }
 
             // ⭐⭐⭐ INDICADOR VISUAL DE AUTO-GUARDADO ⭐⭐⭐
-            if (g_gameState->showSavingIndicator) {
+            if (g_gameState->showSavingIndicator && opSi(Opciones::HUD_GUARDADO)) {
                 glEnable(GL_BLEND);
                 glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 
                 // Calcular alpha basado en timer (fade out)
-                float alpha = g_gameState->savingIndicatorTimer / 3.0f;
+                float alpha = g_gameState->savingIndicatorTimer / (float)opN(Opciones::GUARDADO_SEG);
                 if (alpha > 1.0f) alpha = 1.0f;
                 if (alpha < 0.0f) alpha = 0.0f;
 
@@ -56732,8 +63150,8 @@ int main() {
             const float cx = width / 2.0f;
             const float cy = height / 2.0f;
 
-            // Oscurecer la escena
-            glColor4f(0.0f, 0.0f, 0.0f, 0.72f);
+            // Oscurecer la escena (PANTALLA > FONDO AL GUARDAR)
+            glColor4f(0.0f, 0.0f, 0.0f, opF(Opciones::OSCURO_GUARDAR));
             glBegin(GL_QUADS);
             glVertex2f(0, 0); glVertex2f((float)width, 0);
             glVertex2f((float)width, (float)height); glVertex2f(0, (float)height);
@@ -56996,6 +63414,8 @@ int main() {
             // (Con la mesa de refineria abierta, en su lugar va su pantalla.)
             if (g_refineria.abierta) {
                 dibujarRefineria(window, width, height);
+            } else if (g_hornoUI.abierto) {
+                dibujarHorno(window, width, height);
             } else
             {
                 const float CRAFT_START_X = craftStartX((float)width);  // A la derecha del inventario
@@ -57128,6 +63548,9 @@ int main() {
             renderText("CRAFTEO: Clic IZQ = tomar/poner todo | Clic DER = tomar/poner mitad", width / 2.0f - 380, height - 50, 14);
             renderText("Mueve items entre slots con el cursor del mouse", width / 2.0f - 270, height - 30, 14);
 
+            // El catalogo del creativo, a la izquierda del inventario.
+            if (g_gameState->currentGameMode == 1) dibujarCatalogo(window, (int)width);
+
             // ⭐⭐⭐ RENDERIZAR ITEM EN EL CURSOR (HELD SLOT) ⭐⭐⭐
             if (!g_gameState->heldSlot.isEmpty()) {
                 double mouseX, mouseY;
@@ -57184,7 +63607,7 @@ int main() {
                 double mx, my;
                 glfwGetCursorPos(window, &mx, &my);
 
-                const Casilla c = casillaBajoCursor(
+                Casilla c = casillaBajoCursor(
                     (float)mx, (float)my, (float)width,
                     g_gameState->inventory.scroll,
                     g_gameState->inventory.total());
@@ -57196,6 +63619,16 @@ int main() {
                     tipo = g_gameState->craftingGrid.slots[c.indice].blockType;
                 else if (c.zona == Zona::RESULTADO)
                     tipo = g_gameState->craftingResult.blockType;
+                // Y lo del catalogo del creativo.
+                if (g_gameState->currentGameMode == 1) {
+                    BlockType tc = BLOCK_AIR;
+                    float cx = 0.0f, cy = 0.0f, cl = 0.0f;
+                    if (catalogoBajoCursor((float)mx, (float)my, (int)width, tc, cx, cy, cl)) {
+                        tipo = tc;
+                        c.zona = Zona::INVENTARIO; c.indice = 0;
+                        c.x = cx; c.y = cy; c.lado = cl;
+                    }
+                }
 
                 const char* nombre = (tipo != BLOCK_AIR)
                                    ? NombreItem::nombreDeItem(tipo) : nullptr;
@@ -57294,16 +63727,53 @@ int main() {
                         g_textureManager->invalidateBindCache();
                 }
             }
+        g_tramoDibujo.corte(5);
             guardarCapturaSiSePidio(window);   // boton CAPTURA DE PANTALLA de la pausa
-            if (benchFotoStr && !benchFotoHecha && glfwGetTime() - benchInicio > 17.0 &&
+            static long long cuadrosBanco = 0;
+            static double primerCuadroBanco = glfwGetTime();
+            ++cuadrosBanco;
+            if (benchFotoStr && !benchFotoHecha && ((benchFotoEn > 0.0 && glfwGetTime() > benchFotoEn) || glfwGetTime() - benchInicio > benchFotoSeg) &&
                 g_gameState && g_gameState->screenState == SCREEN_IN_GAME) {
                 benchFotoHecha = true;
                 std::cout << "[BENCH] foto " << (escribirFrameEnPNG(window, benchFotoStr) ? "guardada" : "FALLIDA")
                           << ": " << benchFotoStr << std::endl;
+                // Junto a la foto, donde estaba el jugador y cuanto mundo habia
+                // cargado: para saber leer una foto que sale sin terreno.
+                {
+                    std::ofstream nota(std::string(benchFotoStr) + ".txt");
+                    const Vec3 pj = g_gameState->player.position;
+                    nota << "pos " << pj.x << " " << pj.y << " " << pj.z
+                         << " | chunks " << g_gameState->world.getChunkCount()
+                         << " | agua " << aguaAqui() << " nieve " << nieveAqui() << " mojado " << g_mojadoLluvia
+                         << " | segundos " << (glfwGetTime() - benchInicio)
+                         << " | minerales: " << g_minChunks.load() << " chunks, " << g_minCristales.load()
+                         << " cristales, " << g_minMicros.load() / 1000 << " ms | dibujados " << g_minDibujados.load()
+                         << " sinTextura " << g_minSinTextura.load() << " (especie " << g_minEspecieSinTextura.load()
+                         << ") excepciones " << g_minExcepciones.load() << " | cuadros " << cuadrosBanco << " (" << (int)((double)cuadrosBanco / (std::max)(0.001, glfwGetTime() - primerCuadroBanco))
+                         << " FPS de media, objetivo " << g_perfil.fpsMinimo << ", distancia " << g_gameState->renderDistance << ")"
+                         << " | stream(ms media/peor):"
+                         << " integrar " << g_tramoStream.ms[0] / (double)(std::max)(1LL, g_tramoStream.n) << "/" << g_tramoStream.peor[0]
+                         << " escanear " << g_tramoStream.ms[1] / (double)(std::max)(1LL, g_tramoStream.n) << "/" << g_tramoStream.peor[1]
+                         << " descargar " << g_tramoStream.ms[2] / (double)(std::max)(1LL, g_tramoStream.n) << "/" << g_tramoStream.peor[2]
+                         << " lista " << g_tramoStream.ms[3] / (double)(std::max)(1LL, g_tramoStream.n) << "/" << g_tramoStream.peor[3]
+                         << " subir " << g_tramoStream.ms[4] / (double)(std::max)(1LL, g_tramoStream.n) << "/" << g_tramoStream.peor[4]
+                         << " encolar " << g_tramoStream.ms[5] / (double)(std::max)(1LL, g_tramoStream.n) << "/" << g_tramoStream.peor[5]
+                         << " | dibujo(ms): previo " << g_tramoDibujo.ms[1] / (double)(std::max)(1LL, g_tramoDibujo.n)
+                         << " fauna " << g_tramoDibujo.ms[2] / (double)(std::max)(1LL, g_tramoDibujo.n)
+                         << " cuerpo " << g_tramoDibujo.ms[0] / (double)(std::max)(1LL, g_tramoDibujo.n)
+                         << " items " << g_tramoDibujo.ms[3] / (double)(std::max)(1LL, g_tramoDibujo.n)
+                         << " juntos+lluvia " << g_tramoDibujo.ms[4] / (double)(std::max)(1LL, g_tramoDibujo.n)
+                         << " hud " << g_tramoDibujo.ms[5] / (double)(std::max)(1LL, g_tramoDibujo.n) << " | "
+                         << " versionForma " << modeloImportado().versionForma << " | items " << g_gameState->items.size() << " (" << censoItemsBanco(g_gameState) << ") " << " evitados " << g_encargosEvitados << " aplazados " << g_malladosAplazados << " | mallados cerca/medio/lejos " << g_malladosPorDistancia[0] << "/" << g_malladosPorDistancia[1] << "/" << g_malladosPorDistancia[2] << " sinVecinos " << g_malladosPorDistancia[3] << " remallados " << g_malladosPorDistancia[4] << " | precipitacion " << (g_nPrecipitacion ? (double)g_usPrecipitacion / (double)g_nPrecipitacion / 1000.0 : 0.0) << " ms/cuadro"
+                         << " mallados " << g_nMalladoWorker.load() << " quitadas " << g_rocaQuitada.size() << std::endl;
+                }
             }
             {
                 const auto tSwap = std::chrono::high_resolution_clock::now();
+                TiempoGPU::marca(5);
                 glfwSwapBuffers(window);
+                TiempoGPU::finCuadro();
+                TiempoGPU::marca(0);
                 swap_ms = std::chrono::duration<double, std::milli>(
                     std::chrono::high_resolution_clock::now() - tSwap).count();
             }
@@ -57314,13 +63784,27 @@ int main() {
             {
                 using Reloj = std::chrono::steady_clock;
                 static Reloj::time_point proximo = Reloj::now();
-                const int limite = Opciones::limiteFps(g_opciones);
+                // RENDIMIENTO > FPS EN PAUSA: en pausa o en los menus, otro tope.
+                int limite = Opciones::limiteFps(g_opciones);
+                // (La pantalla de carga NO: ahi cada cuadro genera terreno, y
+                // frenarla haria tardar mas en entrar al mundo.)
+                const bool enPausa = g_gameState && g_gameState->screenState != SCREEN_LOADING &&
+                                     (g_gameState->isPaused || g_gameState->screenState != SCREEN_IN_GAME);
+                if (enPausa && Opciones::fpsEnPausa(g_opciones) > 0) limite = Opciones::fpsEnPausa(g_opciones);
                 const Reloj::time_point ahora = Reloj::now();
                 if (limite > 0) {
                     const auto paso = std::chrono::nanoseconds(1000000000LL / limite);
                     proximo += paso;
                     if (proximo < ahora) proximo = ahora;
-                    else std::this_thread::sleep_until(proximo);
+                    else {
+                        // A 200 FPS el cuadro es de 5 ms y Windows se pasa
+                        // hasta ~1 ms al despertar: se duerme hasta 1,2 ms
+                        // antes y el resto se apura cediendo el hilo, asi el
+                        // tope cae en 200 y no en ~170.
+                        const auto margen = std::chrono::microseconds(1200);
+                        if (proximo - ahora > margen) std::this_thread::sleep_until(proximo - margen);
+                        while (Reloj::now() < proximo) std::this_thread::yield();
+                    }
                 } else {
                     proximo = ahora;
                 }
@@ -57399,20 +63883,40 @@ int main() {
 
     // Limpiar memoria de forma segura
     std::cout << "Liberando recursos..." << std::endl;
+    // ⭐ EL CIERRE NO PUEDE COLGARSE (2026-12-05). MEDIDO en el banco: 2 de ~10
+    // cierres se quedaban parados aqui, con el mundo YA guardado. Cada paso
+    // deja su nombre en `g_faseCierre`; si en 8 s no se ha terminado, un hilo
+    // vigia escribe en que paso se atasco y termina el proceso (nada se pierde:
+    // el guardado ya ocurrio). Asi el juego nunca queda vivo en segundo plano.
+    static std::atomic<const char*> g_faseCierre{"inicio"};
+    std::thread([] {
+        std::this_thread::sleep_for(std::chrono::seconds(8));
+        std::cout << "[CIERRE] atascado en: " << g_faseCierre.load() << " -- se termina el proceso" << std::endl;
+        std::cout.flush();
+        TerminateProcess(GetCurrentProcess(), 0);
+    }).detach();
 
+    g_faseCierre = "sonidos";
     if (g_soundManager) {
         delete g_soundManager;
         g_soundManager = nullptr;
     }
 
+    Muestreo::informe();    // VW_MUESTREO=1: antes de destruir nada
     // Cerrar el audio antes que nada: el callback de waveOut corre en otro
     // hilo y podría tocar estructuras que estamos a punto de destruir.
+    g_faseCierre = "mezclador";
     g_audioMixer.shutdown();
+    g_faseCierre = "musica (MCI)";
     g_musica.cerrar();     // MCI, antes de salir: en la destruccion de estaticos se colgaba
+    g_faseCierre = "hornos";
+    sonarHornos(nullptr, 0.0f, true);     // y el sonido del horno, igual
+    g_faseCierre = "avatar";
     guardarAvatar();
 
     // Liberar el character controller ANTES que GameState: el adaptador de
     // mundo guarda un puntero a g_gameState->world.
+    g_faseCierre = "controlador";
     if (g_playerController) {
         delete g_playerController;
         g_playerController = nullptr;
@@ -57422,16 +63926,19 @@ int main() {
         g_worldQuery = nullptr;
     }
 
+    g_faseCierre = "estado del juego (hilos del mundo)";
     if (g_gameState) {
         delete g_gameState;
         g_gameState = nullptr;
     }
 
+    g_faseCierre = "texturas";
     if (g_textureManager) {
         delete g_textureManager;
         g_textureManager = nullptr;
     }
 
+    g_faseCierre = "ventana";
     glfwDestroyWindow(window);
     glfwTerminate();
 

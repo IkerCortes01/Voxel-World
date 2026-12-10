@@ -122,17 +122,20 @@ namespace PecariMovimiento {
     // tranquilo de ungulado pequeno y produce esa media al alternar con
     // paradas.
     // confianza: DERIVADO (de la distancia diaria MEDIDA)
-    constexpr float VEL_ANDANDO = 1.1f;
+    constexpr float VEL_ANDANDO_FABRICA = 1.1f;
+    inline float VEL_ANDANDO = VEL_ANDANDO_FABRICA;   // OPCIONES lo ajusta
 
     // El trote para reincorporarse al grupo. No hay medicion publicada de la
     // velocidad de carrera de esta especie.
     // confianza: ESTIMADO
-    constexpr float VEL_TROTANDO = 3.2f;
+    constexpr float VEL_TROTANDO_FABRICA = 3.2f;
+    inline float VEL_TROTANDO = VEL_TROTANDO_FABRICA;   // OPCIONES lo ajusta
 
     // --- Giro ---
     // Radianes por segundo. Un animal de patas cortas gira rapido.
     // confianza: ESTIMADO
-    constexpr float VEL_GIRO = 3.0f;
+    constexpr float VEL_GIRO_FABRICA = 3.0f;
+    inline float VEL_GIRO = VEL_GIRO_FABRICA;   // OPCIONES lo ajusta
 
     // --- ACELERACION ---
     //
@@ -151,7 +154,8 @@ namespace PecariMovimiento {
     // La frenada es mas rapida que el arranque: parar cuesta menos que
     // acelerar, porque se puede clavar las pezunas.
     // confianza: ESTIMADO
-    constexpr float ACELERACION = 9.0f;    // bloques/s^2
+    constexpr float ACELERACION_FABRICA = 9.0f;
+    inline float ACELERACION = ACELERACION_FABRICA;   // OPCIONES lo ajusta    // bloques/s^2
     constexpr float FRENADA     = 14.0f;   // bloques/s^2
 
     // --- Cohesion de manada ---
@@ -162,7 +166,8 @@ namespace PecariMovimiento {
     // Distancia a la que un miembro se siente comodo respecto al centro del
     // grupo. Mas alla, tiende a volver.
     // confianza: ESTIMADO (el valor) / MEDIDO (que debe ser pequeno)
-    constexpr float RADIO_COMODO_BLOQUES = 7.0f;
+    constexpr float RADIO_COMODO_BLOQUES_FABRICA = 7.0f;
+    inline float RADIO_COMODO_BLOQUES = RADIO_COMODO_BLOQUES_FABRICA;   // OPCIONES lo ajusta
 
     // A partir de aqui trota para reincorporarse: se ha quedado atras.
     // confianza: ESTIMADO
@@ -183,12 +188,15 @@ namespace PecariMovimiento {
     // Las interacciones sociales medidas son "breves" (Byers y Bekoff), asi
     // que el animal cambia de idea a menudo.
     // confianza: ESTIMADO
-    constexpr float TIEMPO_DECISION_MIN = 3.0f;
-    constexpr float TIEMPO_DECISION_MAX = 9.0f;
+    constexpr float TIEMPO_DECISION_MIN_FABRICA = 3.0f;
+    inline float TIEMPO_DECISION_MIN = TIEMPO_DECISION_MIN_FABRICA;   // OPCIONES lo ajusta
+    constexpr float TIEMPO_DECISION_MAX_FABRICA = 9.0f;
+    inline float TIEMPO_DECISION_MAX = TIEMPO_DECISION_MAX_FABRICA;   // OPCIONES lo ajusta
 
     // Cuanto se aleja del centro de la manada al elegir destino.
     // confianza: ESTIMADO
-    constexpr float RADIO_DEAMBULAR = 6.0f;
+    constexpr float RADIO_DEAMBULAR_FABRICA = 6.0f;
+    inline float RADIO_DEAMBULAR = RADIO_DEAMBULAR_FABRICA;   // OPCIONES lo ajusta
 }
 
 // ----------------------------------------------------------------------------
@@ -500,14 +508,16 @@ namespace PecariAmenaza {
 
     // Distancia BASE a la que el animal se aleja del peligro, en bloques.
     // La real se modula con la audacia (ver DistanciaHuida).
-    constexpr float DISTANCIA_HUIDA_BASE = 18.0f;
+    constexpr float DISTANCIA_HUIDA_BASE_FABRICA = 18.0f;
+    inline float DISTANCIA_HUIDA_BASE = DISTANCIA_HUIDA_BASE_FABRICA;   // OPCIONES lo ajusta
 
     // Lo que corre huyendo. Mas que el trote normal: es una carrera, no un
     // desplazamiento.
     //
     // ESTIMADO. La velocidad punta de la especie no la encontre medida en la
     // literatura revisada; se toma el doble del trote, que ya era ESTIMADO.
-    constexpr float VEL_HUIDA = 6.0f;
+    constexpr float VEL_HUIDA_FABRICA = 6.0f;
+    inline float VEL_HUIDA = VEL_HUIDA_FABRICA;   // OPCIONES lo ajusta
 
     // Cuanto dura el sobresalto antes de calmarse, en segundos.
     //
@@ -516,21 +526,26 @@ namespace PecariAmenaza {
     // impracticable en un juego, y ademas dejaria manadas huyendo para
     // siempre. Se comprime a una escala jugable y se declara como tal.
     constexpr float DURACION_HUIDA  = 8.0f;
-    constexpr float DURACION_ALERTA = 5.0f;
-    constexpr float DURACION_DEFENSA = 10.0f;
+    constexpr float DURACION_ALERTA_FABRICA = 5.0f;
+    inline float DURACION_ALERTA = DURACION_ALERTA_FABRICA;   // OPCIONES lo ajusta
+    constexpr float DURACION_DEFENSA_FABRICA = 10.0f;
+    inline float DURACION_DEFENSA = DURACION_DEFENSA_FABRICA;   // OPCIONES lo ajusta
 
     // Radio en el que un grito de alarma llega a los companeros de manada.
     // Por debajo del radio de alarma de cohesion (14): la manada se entera de
     // lo que le pasa a un miembro que tiene cerca, no de lo que pasa al otro
     // lado del mapa.
-    constexpr float RADIO_ALARMA = 12.0f;
+    constexpr float RADIO_ALARMA_FABRICA = 12.0f;
+    inline float RADIO_ALARMA = RADIO_ALARMA_FABRICA;   // OPCIONES lo ajusta
 
     // Radio en el que se busca una CRIA para decidir si toca defender.
-    constexpr float RADIO_CRIA = 8.0f;
+    constexpr float RADIO_CRIA_FABRICA = 8.0f;
+    inline float RADIO_CRIA = RADIO_CRIA_FABRICA;   // OPCIONES lo ajusta
 
     // A que distancia del agresor deja de acercarse el que defiende. Es su
     // alcance de embestida: se le echa encima y se para ahi.
-    constexpr float ALCANCE_EMBESTIDA = 1.6f;
+    constexpr float ALCANCE_EMBESTIDA_FABRICA = 1.6f;
+    inline float ALCANCE_EMBESTIDA = ALCANCE_EMBESTIDA_FABRICA;   // OPCIONES lo ajusta
 
     // Audacia por encima de la cual un adulto encara en vez de huir aunque no
     // haya crias de por medio.

@@ -46,6 +46,17 @@ enum Clase { ESCALERA, PARED, PISO, TECHO, COLUMNA, NUM_CLASES };
 constexpr int POR_CLASE = 10;
 constexpr int NUM = NUM_CLASES * POR_CLASE;           // 50
 
+// ⭐ EL BLOQUE ENTERO Y SUS NIVELES, COMO PIEZA. PEDIDO: "que lo del clic
+// derecho del martillo tambien aplique con bloques enteros o con todos los
+// niveles de bloques". Un bloque corriente no guarda hacia donde mira; para
+// poder girarlo, el martillo lo vuelve una pieza con ESTA forma: la del bloque
+// entero o la de su nivel (1..7), con la misma altura. No estan en el catalogo
+// de la mesa (que sigue teniendo 50): solo nacen del martillo, y al recogerlas
+// vuelven a ser el bloque o el nivel de siempre (ver alRecoger).
+constexpr int FORMA_ENTERO = NUM;             // 50
+constexpr int FORMA_NIVEL_1 = NUM + 1;        // 51..57: los niveles 1..7
+constexpr int NUM_TODAS = NUM + 8;            // 58 (caben 64 en el estado)
+
 struct Forma {
     const char* nombre;
     int n;                // cuantas cajas
@@ -117,6 +128,21 @@ inline const Forma& forma(int i) {
         { "COLUMNA DE ESQUINA",   1, { {10,0,10,16,16,16} } },
         { "PILAR ADOSADO",        1, { {4,0,10,12,16,16} } },
     };
+    if (i >= NUM && i < NUM_TODAS) {
+        // El bloque entero y sus siete niveles: una caja a lo ancho, con la
+        // altura del nivel (la misma tabla que usan los niveles de verdad).
+        static const Forma* const E = [] {
+            static Forma e[8];
+            static const char* const N[8] = { "BLOQUE GIRADO", "NIVEL 1 GIRADO", "NIVEL 2 GIRADO", "NIVEL 3 GIRADO",
+                                              "NIVEL 4 GIRADO", "NIVEL 5 GIRADO", "NIVEL 6 GIRADO", "NIVEL 7 GIRADO" };
+            for (int k = 0; k < 8; ++k) {
+                const int alto = k == 0 ? 16 : alturaNivelPx(k);
+                e[k] = { N[k], 1, { { 0, 0, 0, 16, (uint8_t)(alto > 16 ? 16 : alto), 16 } } };
+            }
+            return e;
+        }();
+        return E[i - NUM];
+    }
     return F[i >= 0 && i < NUM ? i : 0];
 }
 inline int claseDe(int formaIdx) { return formaIdx / POR_CLASE; }
@@ -150,7 +176,7 @@ inline int rinde(int formaIdx) {
 // ---------------------------------------------------------------------------
 // LOS MATERIALES: los bloques enteros que la mesa sabe trabajar.
 // ---------------------------------------------------------------------------
-constexpr int NUM_MATERIALES = 43;
+constexpr int NUM_MATERIALES = 59;
 inline BlockType bloqueDeMaterial(int m) {
     static const BlockType M[NUM_MATERIALES] = {
         // Madera: tablones y troncos.
@@ -176,6 +202,16 @@ inline BlockType bloqueDeMaterial(int m) {
         BLOCK_LEAVES_PSEUDOSTROBUS,
         BLOCK_TECHO_HOJAS, BLOCK_TECHO_SUELO,
         BLOCK_SNOW, BLOCK_GLASS, BLOCK_IRON_ORE, BLOCK_BEDROCK,
+        // El mezquite: su tronco y sus hojas.
+        BLOCK_WOOD_MEZQUITE, BLOCK_LEAVES_MEZQUITE,
+        // Sus tablones, y la dalbergia y el campeche enteros.
+        BLOCK_PLANKS_MEZQUITE,
+        BLOCK_WOOD_DALBERGIA, BLOCK_LEAVES_DALBERGIA, BLOCK_PLANKS_DALBERGIA,
+        BLOCK_WOOD_CAMPECHE, BLOCK_LEAVES_CAMPECHE, BLOCK_PLANKS_CAMPECHE,
+        // La parkinsonia, el guayacan y el basalto.
+        BLOCK_WOOD_PARKINSONIA, BLOCK_LEAVES_PARKINSONIA, BLOCK_PLANKS_PARKINSONIA,
+        BLOCK_WOOD_GUAYACAN, BLOCK_LEAVES_GUAYACAN, BLOCK_PLANKS_GUAYACAN,
+        BLOCK_BASALTO,
     };
     return m >= 0 && m < NUM_MATERIALES ? M[m] : BLOCK_AIR;
 }
@@ -234,7 +270,7 @@ inline BlockType pieza(int material, int formaIdx, int giro = 0, bool invertida 
 inline int materialDePieza(BlockType t) { return Compuesto::leer(Compuesto::estadoDe(t), C_MATERIAL); }
 inline int formaDePieza(BlockType t) {
     const int f = Compuesto::leer(Compuesto::estadoDe(t), C_FORMA);
-    return f < NUM ? f : 0;
+    return f < NUM_TODAS ? f : 0;
 }
 inline int giroDePieza(BlockType t) { return Compuesto::leer(Compuesto::estadoDe(t), C_GIRO); }
 inline bool invertidaDe(BlockType t) { return Compuesto::leer(Compuesto::estadoDe(t), C_INVERTIDA) != 0; }
@@ -524,4 +560,111 @@ int cajasDeChoque(BlockType t, TGet get, float out[][6], int maximo) {
 }
 
 
+// ============================================================================
+// ⭐ EL MARTILLO TAMBIEN GIRA LOS BLOQUES ENTEROS Y SUS NIVELES
+// ============================================================================
+// ¿Es una pieza nacida de un bloque entero o de un nivel?
+inline bool esBloqueGirado(BlockType t) {
+    return esPieza(t) && formaDePieza(t) >= NUM;
+}
+// El bloque (o el nivel) como pieza, para poder girarlo. Mira al SUR, que es
+// como se ve un bloque corriente: nada cambia a la vista hasta que se gira.
+// BLOCK_AIR si ese bloque no se puede girar (no es de los materiales de la
+// mesa, o ya es una pieza).
+// El techo de hojas, que cuelga de lo alto de su casilla, sale invertido.
+inline BlockType giradoDeBloque(BlockType b) {
+    if (b == BLOCK_AIR || esPieza(b) || Compuesto::esCompuesto(b)) return BLOCK_AIR;
+    const BlockType base = bloqueBaseDe(b);
+    const int m = materialDe(base);
+    if (m < 0) return BLOCK_AIR;
+    const int nivel = nivelDe(b);
+    const int f = nivel >= 8 ? FORMA_ENTERO : FORMA_NIVEL_1 + (nivel - 1);
+    return pieza(m, f, 0, base == BLOCK_TECHO_HOJAS && nivel < 8, false);
+}
+// Y la vuelta: el bloque o el nivel del que salio.
+inline BlockType bloqueDeGirado(BlockType t) {
+    const int f = formaDePieza(t);
+    const BlockType base = materialBloque(t);
+    return f == FORMA_ENTERO ? base : conNivel(base, f - FORMA_NIVEL_1 + 1);
+}
+// Lo que se lleva uno al recoger una pieza: la pieza sin orientacion; y si
+// era un bloque o un nivel girado, el bloque o el nivel de siempre.
+inline BlockType alRecoger(BlockType t) {
+    if (!esBloqueGirado(t)) return conGiro(t, 0);
+    // Un NIVEL de algo que no tiene niveles propios (un tronco rebajado con
+    // el hacha): no hay otro item que lo sea, asi que se lleva la pieza. Sin
+    // esto, bloqueDeGirado devolveria el tronco ENTERO y rebajar un tronco
+    // siete veces daria siete capas y ademas el tronco completo.
+    const int f = formaDePieza(t);
+    if (f != FORMA_ENTERO && !admiteNiveles(materialBloque(t))) return pieza(materialDePieza(t), f);
+    return bloqueDeGirado(t);
+}
+
+// ============================================================================
+// ⭐ EL HACHA REBAJA LA MADERA, CAPA A CAPA
+// ============================================================================
+// PEDIDO: "si con el hacha le haces clic derecho solo a los bloques de troncos
+// y tablones y todo lo de madera, le quita una fila de pixeles a un bloque y
+// lo convierte en diferentes niveles, y te suelta capas de madera que puedes
+// volver a anadir al bloque".
+//
+// Cada golpe baja el bloque un nivel (de entero a nivel 7, de 7 a 6... y el
+// nivel 1 desaparece) y suelta UNA capa: el nivel 1 de esa madera. Los
+// tablones que tienen niveles propios usan esos; los troncos y las demas
+// maderas, la pieza de nivel de la mesa (FORMA_NIVEL_n), que conserva hacia
+// donde miraba.
+inline bool esMaderaParaHacha(BlockType t) {
+    if (esPieza(t)) t = materialBloque(t);
+    t = bloqueBaseDe(t);
+    return esTroncoDeArbol(t) || esTablon(t);
+}
+// La capa suelta de esa madera (BLOCK_AIR si no se puede rebajar).
+inline BlockType capaDeMadera(BlockType madera) {
+    madera = bloqueBaseDe(madera);
+    if (admiteNiveles(madera)) return conNivel(madera, 1);
+    const int m = materialDe(madera);
+    return m < 0 ? BLOCK_AIR : pieza(m, FORMA_NIVEL_1);
+}
+// Un golpe de hacha sobre `tocado`: en `queda` lo que queda en la casilla
+// (BLOCK_AIR si era la ultima capa) y en `suelta` la capa que cae. false si
+// eso no es madera que se pueda rebajar.
+inline bool rebajadoPorHacha(BlockType tocado, BlockType& queda, BlockType& suelta) {
+    queda = suelta = BLOCK_AIR;
+    if (tocado == BLOCK_AIR || !esMaderaParaHacha(tocado)) return false;
+    if (esPieza(tocado)) {
+        // Solo los bloques y los niveles vueltos pieza: una escalera no.
+        if (!esBloqueGirado(tocado)) return false;
+        const int f = formaDePieza(tocado), m = materialDePieza(tocado);
+        const int nivel = f == FORMA_ENTERO ? 8 : f - FORMA_NIVEL_1 + 1;
+        suelta = capaDeMadera(materialBloque(tocado));
+        if (suelta == BLOCK_AIR) return false;
+        if (nivel > 1)
+            queda = pieza(m, FORMA_NIVEL_1 + (nivel - 2), giroDePieza(tocado), invertidaDe(tocado), diagonalDe(tocado));
+        return true;
+    }
+    if (Compuesto::esCompuesto(tocado) || esCeldaDeCapas(tocado)) return false;
+    const BlockType base = bloqueBaseDe(tocado);
+    suelta = capaDeMadera(base);
+    if (suelta == BLOCK_AIR) return false;
+    const int nivel = nivelDe(tocado);
+    if (admiteNiveles(base)) {
+        if (nivel > 1) queda = conNivel(base, nivel - 1);
+    } else {
+        // Un tronco entero: pasa a ser su pieza de nivel 7.
+        queda = pieza(materialDe(base), FORMA_NIVEL_1 + 6);
+    }
+    return true;
+}
+// Un golpe de martillo sobre lo que sea: la pieza, girada; el bloque o el
+// nivel, vuelto pieza y girado. BLOCK_AIR si eso no se gira.
+inline BlockType giradoPorMartillo(BlockType tocado) {
+    const BlockType comoPieza = esPieza(tocado) ? tocado : giradoDeBloque(tocado);
+    return comoPieza == BLOCK_AIR ? BLOCK_AIR : siguienteOrientacion(comoPieza);
+}
+// La textura de arriba y de abajo gira con la pieza: `giro` cuartos de vuelta
+// deshechos sobre la coordenada (u, v), para que la veta de un tablon girado
+// se vea girada.
+inline void uvGirada(int giro, float& u, float& v) {
+    for (int k = 0; k < (giro & 3); ++k) { const float a = u; u = v; v = 1.0f - a; }
+}
 }  // namespace Formas

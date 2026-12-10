@@ -70,6 +70,19 @@ BlockType estadoNuevo(TGet get) {
     const BlockType b = get(0, 0, 0);
     if (esFuente(b)) return b;
 
+    // ⭐ El CHARCO se sostiene solo (ver Agua::charco). Deja de serlo si le
+    // cae agua encima o si le llega una corriente mas fuerte: entonces es
+    // parte de esa agua.
+    if (A::esCharco(b)) {
+        if (esAguaCualquiera(get(0, 1, 0))) return A::nuevo(A::LLENA, true);
+        int mayorC = 0;
+        for (const auto& l : LADOS) {
+            const int f = fuerza(get(l[0], 0, l[1]));
+            if (f > mayorC) mayorC = f;
+        }
+        return mayorC - 1 > 1 ? A::nuevo((uint16_t)(mayorC - 1)) : b;
+    }
+
     // Con agua encima, cae. La planta se queda como esta: no se vuelve fuente.
     if (esAguaCualquiera(get(0, 1, 0)))
         return esPlantaEnAgua(b) ? b : A::nuevo(A::LLENA, true);
@@ -157,6 +170,36 @@ Plan planear(TGet get) {
     Plan plan;
     plan.propia = estadoNuevo(get);
     if (!esAguaCualquiera(plan.propia)) return plan;
+
+    // ⭐ EL CHARCO NO SE EXTIENDE: SE MUEVE. Es la misma poca agua, que baja
+    // hasta donde puede y ahi se queda (se encharca):
+    //   - con hueco debajo, cae a el;
+    //   - sobre otra agua, se une a ella;
+    //   - con un desnivel cerca (a BUSQUEDA_HUECO pasos, como el agua de
+    //     siempre), escurre un paso hacia el mas cercano;
+    //   - si no, se queda donde esta.
+    if (A::esCharco(plan.propia)) {
+        const BlockType debajo = get(0, -1, 0);
+        if (debajo == BLOCK_AIR) {
+            plan.esc[plan.n++] = { 0, -1, 0, plan.propia };
+            plan.propia = BLOCK_AIR;
+        } else if (esAguaCualquiera(debajo)) {
+            plan.propia = BLOCK_AIR;
+        } else {
+            int mejor = 1000, cual = -1;
+            for (int i = 0; i < 4; ++i) {
+                const int nx = LADOS[i][0], nz = LADOS[i][1];
+                if (get(nx, 0, nz) != BLOCK_AIR) continue;
+                const int d = puedePasar(get(nx, -1, nz)) ? 0 : 1 + distanciaAlHueco(get, nx, nz, i, 1);
+                if (d < mejor) { mejor = d; cual = i; }
+            }
+            if (cual >= 0 && mejor < 1000) {
+                plan.esc[plan.n++] = { LADOS[cual][0], 0, LADOS[cual][1], plan.propia };
+                plan.propia = BLOCK_AIR;
+            }
+        }
+        return plan;
+    }
 
     int fuentes = 0;
     for (const auto& l : LADOS)

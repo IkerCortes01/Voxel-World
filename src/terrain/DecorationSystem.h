@@ -54,7 +54,12 @@ enum TreeType : uint8_t {
     TREE_PATULA,     // Pinus patula: alto y esbelto, acicula pendula
     TREE_PINONERO,   // Pinus cembroides: pequeño, de zona seca
     TREE_ALTURAS,    // Pinus hartwegii: achaparrado, limite arboreo
-    TREE_PSEUDOSTROBUS // Pinus pseudostrobus: fuste recto y limpio
+    TREE_PSEUDOSTROBUS, // Pinus pseudostrobus: fuste recto y limpio
+    TREE_MEZQUITE,     // Mezquite (Prosopis): bajo, torcido, de copa ancha; tierra seca
+    TREE_DALBERGIA,    // Dalbergia (granadillo): mediano, de copa redonda; bosque calido
+    TREE_CAMPECHE,     // Campeche (palo de tinte): bajo y retorcido; tierra baja y orillas
+    TREE_PARKINSONIA,  // Parkinsonia aculeata (palo verde): arbolillo ralo de tierra seca
+    TREE_GUAYACAN      // Guayacan: bajo y de copa densa; selva seca
 };
 
 class DecorationSystem {
@@ -216,7 +221,11 @@ public:
                 if (r < 0.75f) return TREE_PSEUDOSTROBUS;
                 if (r < 0.85f) return TREE_ENCINO;
                 if (r < 0.91f) return TREE_OAK;
-                if (r < 0.96f) return TREE_BIRCH;
+                // ⭐ LA DALBERGIA, madera preciosa de la selva seca: solo en
+                // el bosque CALIDO, en el tramo que en lo fresco es del abedul.
+                // (Y con ella el GUAYACAN, su vecino de la selva seca.)
+                if (r < 0.935f) return temperature > 0.55f ? TREE_DALBERGIA : TREE_BIRCH;
+                if (r < 0.96f) return temperature > 0.55f ? TREE_GUAYACAN : TREE_BIRCH;
                 return TREE_SMALL_OAK;
 
             case BIOME_PLAINS:
@@ -230,8 +239,16 @@ public:
                 if (r < 0.56f) return TREE_OYAMEL;
                 if (r < 0.63f) return TREE_OCOTE;
                 if (r < 0.70f) return TREE_PINONERO;
-                if (r < 0.84f) return TREE_SMALL_OAK;
-                if (r < 0.93f) return TREE_OAK;
+                // ⭐ EL MEZQUITE, el arbol del llano seco: salpica la planicie
+                // (uno de cada diez), a costa de los robles.
+                if (r < 0.76f) return TREE_MEZQUITE;
+                // La PARKINSONIA (palo verde), su companera del llano seco.
+                if (r < 0.80f) return TREE_PARKINSONIA;
+                if (r < 0.89f) return TREE_SMALL_OAK;
+                if (r < 0.95f) return TREE_OAK;
+                // ⭐ EL CAMPECHE, arbol de tierra baja: suelto en la planicie
+                // (y sobre todo junto al agua: eso lo decide quien genera).
+                if (r < 0.975f) return TREE_CAMPECHE;
                 return TREE_ENCINO;
 
             // ================================================================

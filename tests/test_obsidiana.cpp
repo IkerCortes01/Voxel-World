@@ -56,10 +56,11 @@ TEST_CASE("Obsidiana: se afila con cualquiera de los dos martillos") {
         const std::string r = src.substr(k, 260);
         CHECK(r.find("recipe.pattern[1] = BLOCK_PEDAZO_OBSIDIANA;") != std::string::npos);
         CHECK((r.find("recipe.pattern[0] = BLOCK_MARTILLO_PIEDRA;") != std::string::npos ||
-               r.find("recipe.pattern[0] = BLOCK_MARTILLO_PEDERNAL;") != std::string::npos));
+               r.find("recipe.pattern[0] = BLOCK_MARTILLO_PEDERNAL;") != std::string::npos ||
+               r.find("recipe.pattern[0] = BLOCK_MARTILLO_COBRE;") != std::string::npos));
         ++recetas;
     }
-    CHECK(recetas == 2);
+    CHECK(recetas == 3);        // piedra, pedernal y, desde que existe, cobre
     // Y la afilada corta, como la lasca de pedernal.
     size_t filos = 0;
     for (size_t k = src.find("herramienta == BLOCK_OBSIDIANA_AFILADA ||"); k != std::string::npos;
@@ -78,7 +79,7 @@ TEST_CASE("Obsidiana: sale en todos lados, y mas en montes, crateres y cuevas") 
     CHECK(src.find("if (enMonte)   meter(BLOCK_PEDAZO_OBSIDIANA, 5);") != std::string::npos);
     CHECK(src.find("if (enCrater)  meter(BLOCK_PEDAZO_OBSIDIANA, 16);") != std::string::npos);
     // En el crater, ademas, hay muchos mas pedazos.
-    CHECK(src.find("const unsigned cada = enCrater ? 9u") != std::string::npos);
+    CHECK(src.find("const unsigned cada = enCrater ? 4u") != std::string::npos);
     // En las cuevas: 4 de 14.
     const size_t cueva = src.find("static const BlockType DE_CUEVA[14] = {");
     REQUIRE(cueva != std::string::npos);

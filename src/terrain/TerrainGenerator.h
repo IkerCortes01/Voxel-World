@@ -10,6 +10,7 @@
 #include "RiverGenerator.h"
 #include "DecorationSystem.h"
 #include "BiomeTypes.h"
+#include <unordered_map>
 
 // ============================================================================
 // TERRAIN GENERATOR - ETAPA 3 (Relieve multicapa) + ETAPA 10 (Transiciones)
@@ -56,6 +57,16 @@ struct ColumnData {
     bool        isOcean;
     float       riverStrength;// [0,1] intensidad del cauce (0 = sin rio)
     bool        isRiverBed;   // true si es lecho de rio (arcilla/arena)
+    // La cota de la lamina de un LAGO que cubre esta columna (-1 = no hay).
+    // El agua llega justo hasta ahi, plana, sea como sea el fondo.
+    int         lakeLevel = -1;
+    // La cota de la lamina del RIO en esta columna (el bloque de agua mas
+    // alto), o -1 si no lleva agua de rio. Ver TerrainGenerator::ApplyRiver.
+    int         riverLevel = -1;
+    // La costa aqui: mas de 0, tendida y de arena; menos de 0, de roca y en
+    // escalon (ver TerrainGenerator::ApplyCoast).
+    float       coast = 0.0f;
+    bool        rockyShore = false;   // la franja de roca de una costa rocosa
 };
 
 class TerrainGenerator {
@@ -249,6 +260,235 @@ public:
     }
 
     // ========================================================================
+    // ⭐ LOS LAGOS
+    // ========================================================================
+    // PEDIDO: "haz mas grandes y anchos los rios y lagos y mas profundos la
+    // mayoria". El generador no tenia lagos en tierra: solo rios y mar.
+    //
+    // El mundo se parte en casillas de LAKE_CELL bloques y algo mas de la
+    // mitad -- casi todas las que no caen en mar o en cuesta -- lleva UN lago, con el centro movido dentro de la casilla (nunca
+    // tan cerca del borde como para salirse de ella), un radio de 26 a 62
+    // bloques y de 6 a 16 de hondo -- la mayoria, de 9 para arriba.
+    //
+    // Lo que hace lago a un lago es que su lamina es PLANA: la cota se toma
+    // del terreno en el centro y vale para todo el. Por dentro el terreno se
+    // rebaja en cuenco (la orilla queda un bloque bajo el agua, el centro lo
+    // que mida de hondo), y en un anillo de fuera se sube lo que quedara por
+    // debajo de la lamina, para que el agua no tenga por donde salirse.
+    //
+    // No hay lago donde el terreno cae mucho (haria falta una presa de diez
+    // bloques), ni casi a nivel del mar, ni en la alta montana.
+    static constexpr float ROCKY_COAST = -0.12f;    // por debajo de esto la costa es de roca
+    static constexpr int   LAKE_CELL = 300;
+    static constexpr float LAKE_RIM  = 9.0f;
+    struct Lake {
+        bool  hay = false;
+        float cx = 0, cz = 0, radio = 0, hondo = 0;
+        int   nivel = -1;       // el bloque de agua mas alto
+    };
+    Lake LakeOfCell(int gx, int gz) const {
+        // Lo mismo para todas las columnas de la casilla: se guarda. (Un mapa
+        // por hilo: el terreno se genera en varios a la vez.)
+        struct Clave { int s, x, z; bool operator==(const Clave& o) const { return s == o.s && x == o.x && z == o.z; } };
+        struct Hash { size_t operator()(const Clave& k) const { return (size_t)detail::hash3D(k.s, k.x, k.z, 77); } };
+        thread_local std::unordered_map<Clave, Lake, Hash> cache;
+        const Clave k{ seed, gx, gz };
+        const auto it = cache.find(k);
+        if (it != cache.end()) return it->second;
+        if (cache.size() > 2048) cache.clear();
+
+        Lake l;
+        const uint32_t h = detail::hash2D(seed + 5119873, gx, gz);
+        if ((h & 255u) < 225u) {                                            // ~88% (luego se descartan las de mar o cuesta)
+            const float ux = detail::hashToUnit(detail::hash2D(seed + 5119874, gx, gz));
+            const float uz = detail::hashToUnit(detail::hash2D(seed + 5119875, gx, gz));
+            const float ur = detail::hashToUnit(detail::hash2D(seed + 5119876, gx, gz));
+            const float uh = detail::hashToUnit(detail::hash2D(seed + 5119877, gx, gz));
+            l.radio = 26.0f + 36.0f * ur;
+            l.hondo = 6.0f + 10.0f * std::sqrt(uh);                         // la raiz: la mayoria, hondos
+            const float margen = l.radio * 1.3f + LAKE_RIM + 4.0f;
+            l.cx = (float)gx * LAKE_CELL + margen + ux * ((float)LAKE_CELL - 2.0f * margen);
+            l.cz = (float)gz * LAKE_CELL + margen + uz * ((float)LAKE_CELL - 2.0f * margen);
+            const ClimateData cc = climate.GetClimateData(l.cx, l.cz);
+            const float hc = GetTerrainHeight(l.cx, l.cz, cc);
+            float lo = hc, hi = hc;
+            for (int a = 0; a < 8; ++a) {
+                const float ang = (float)a * 0.7853982f;
+                const float px = l.cx + std::cos(ang) * l.radio, pz = l.cz + std::sin(ang) * l.radio;
+                const float hp = GetTerrainHeight(px, pz, climate.GetClimateData(px, pz));
+                if (hp < lo) lo = hp;
+                if (hp > hi) hi = hp;
+            }
+            l.nivel = (int)floorf((hc + lo) * 0.5f) - 1;
+            // Solo en cotas bajas y medias (nada de lagos en la alta montana) y
+            // donde el clima es humedo: en lo arido no se sostiene un lago.
+            l.hay = lo > (float)SEA_LEVEL + 7.0f && hi < 96.0f && (hi - lo) < 16.0f &&
+                    cc.humidity > RiverGenerator::HUMEDAD_PLENA;
+        }
+        cache.emplace(k, l);
+        return l;
+    }
+    // Lo que el lago le hace a la altura `h` de esta columna. Devuelve la cota
+    // de la lamina si la columna queda bajo el agua, o -1.
+    int ApplyLake(float x, float z, float& h, bool* enAnillo = nullptr) const {
+        const int gx = (int)floorf(x / (float)LAKE_CELL), gz = (int)floorf(z / (float)LAKE_CELL);
+        const Lake l = LakeOfCell(gx, gz);
+        if (!l.hay) return -1;
+        const float dx = x - l.cx, dz = z - l.cz;
+        const float tope = l.radio * 1.3f + LAKE_RIM;
+        if (dx * dx + dz * dz > tope * tope) return -1;
+        // La orilla no es un circulo: el radio cambia con la direccion.
+        const float forma = Noise::fbmSimplex2D(seed + 5119878, x * 0.021f, z * 0.021f, 2, 2.0f, 0.5f);
+        const float radio = l.radio * (1.0f + 0.28f * forma);
+        const float d = std::sqrt(dx * dx + dz * dz);
+        const float nivel = (float)l.nivel;
+        if (d < radio) {
+            // Dentro: cuenco. En la orilla, un bloque de agua; en el centro, todo el hondo.
+            float t = 1.0f - d / radio;
+            t = t * t * (3.0f - 2.0f * t);
+            float fondo = nivel - 0.5f - l.hondo * t;
+            if (fondo < (float)SEA_LEVEL + 1.0f) fondo = (float)SEA_LEVEL + 1.0f;     // nunca por debajo del mar: seria oceano
+            if (fondo > nivel - 0.5f) fondo = nivel - 0.5f;
+            if (h > fondo) h = fondo;
+            // (Un rio que cruce el lago puede haber excavado mas: tampoco baja del mar.)
+            if (h < (float)SEA_LEVEL + 1.0f) h = (float)SEA_LEVEL + 1.0f;
+            return l.nivel;
+        }
+        if (d < radio + LAKE_RIM) {
+            if (enAnillo) *enAnillo = true;
+            // El anillo: nada por debajo de la lamina, y lo de encima sube poco a poco.
+            const float u = (d - radio) / LAKE_RIM;
+            const float lo = nivel + 0.25f;
+            const float hi = nivel + 1.0f + u * u * 14.0f;
+            if (h < lo) h = lo;
+            if (h > hi) h = hi;
+        }
+        return -1;
+    }
+
+    // ========================================================================
+    // ⭐ LAS COSTAS
+    // ========================================================================
+    // PEDIDO: "mejora la generacion de costas, terreno y todo para que sea mas
+    // realista". Todas las costas eran iguales: el terreno entraba en el mar
+    // con la pendiente que trajera y una franja de arena a la altura del agua.
+    //
+    // Ahora cada tramo de costa tiene un caracter, que cambia despacio (cada
+    // varios cientos de bloques) y sin saltos:
+    //
+    //   TENDIDA (tipo > 0)  la franja de alrededor del nivel del mar se aplana
+    //       hasta la mitad de su pendiente: playa ancha por arriba y, por
+    //       debajo, un bajio que gana fondo poco a poco. Es donde hay arena.
+    //   ROCOSA  (tipo < 0)  al reves: lo que asoma sube de golpe (un cantil de
+    //       hasta cuatro bloques) y lo sumergido cae pronto. Sin arena: roca
+    //       y grava.
+    //
+    // Solo toca la franja de la costa (de 10 bloques bajo el mar a 13 sobre
+    // el) y se desvanece en sus bordes, DESPACIO: si el escalon se deshiciera
+    // en menos bloques de los que mide, el terreno se daria la vuelta (lo mas
+    // alto quedaria por debajo). El interior y el mar abierto no cambian.
+    float CoastType(float x, float z) const {
+        return Noise::fbmSimplex2D(seed + 6200417, x * 0.0030f, z * 0.0030f, 2, 2.0f, 0.5f);
+    }
+    void ApplyCoast(float x, float z, float& h) const {
+        const float d = h - (float)SEA_LEVEL;
+        if (d < -10.0f || d > 13.0f) return;
+        const float t = CoastType(x, z);
+        if (t >= 0.0f) {
+            const float k = Noise::smoothstep(0.0f, 0.35f, t);
+            const float w = 1.0f - Noise::smoothstep(3.0f, d < 0.0f ? 7.0f : 9.0f, fabsf(d));
+            h = (float)SEA_LEVEL + d * (1.0f - 0.5f * k * w);
+        } else {
+            const float k = Noise::smoothstep(0.0f, 0.35f, -t);
+            if (d > 0.5f) {
+                const float w = Noise::smoothstep(0.5f, 2.5f, d) * (1.0f - Noise::smoothstep(5.0f, 13.0f, d));
+                h += 4.0f * k * w;
+            } else if (d < 0.0f) {
+                const float w = Noise::smoothstep(0.0f, 2.0f, -d) * (1.0f - Noise::smoothstep(4.0f, 10.0f, -d));
+                h -= 3.0f * k * w;
+            }
+        }
+    }
+
+    // ========================================================================
+    // ⭐ SIN CASCADAS DEL TAMANO DE UNA MONTANA
+    // ========================================================================
+    // PEDIDO: "elimina que las cascadas sean de montanas enteras".
+    //
+    // DE DONDE SALIAN. El rio es una franja de cien bloques que serpentea por
+    // el mapa sin mirar el relieve, y su agua se pone "hasta la cota del
+    // terreno" de cada columna. En llano eso es un rio. Pero cuando la franja
+    // cruzaba una montana, un cerro o un volcan, el agua subia y bajaba con la
+    // ladera: una lamina de cien bloques de ancho tumbada sobre el monte, de
+    // la base a la cumbre. El corte de altitud que ya habia mira la altura
+    // BASE del continente, que no incluye las montanas, asi que no lo evitaba.
+    //
+    // Ahora el cauce se cierra donde hay relieve levantado: con menos de
+    // RIO_RELIEVE_LIBRE bloques de monte el rio va entero; a partir de ahi se
+    // estrecha y se hace somero, y con RIO_RELIEVE_CORTE ya no queda. El rio
+    // rodea el pie de la montana en vez de escalarla.
+    static constexpr float RIO_RELIEVE_LIBRE = 1.5f;
+    static constexpr float RIO_RELIEVE_CORTE = 6.0f;
+    float RiverStrengthAt(float x, float z, const ClimateData& c) const {
+        const float s = rivers.GetRiverStrength(x, z, c);
+        if (s <= 0.0f) return 0.0f;
+        float relieve = mountains.GetMountainHeight(x, z, c) + mountains.GetLandformHeight(x, z, c);
+        if (relieve < 0.0f) relieve = 0.0f;
+        return s * (1.0f - Noise::smoothstep(RIO_RELIEVE_LIBRE, RIO_RELIEVE_CORTE, relieve));
+    }
+
+    // ========================================================================
+    // ⭐ EL RIO TIENE SU COTA, COMO UN LAGO
+    // ========================================================================
+    // Quitar el rio de las laderas no bastaba. El agua se ponia "tantos bloques
+    // sobre el fondo" de cada columna, y el fondo era el terreno de ESA columna
+    // menos lo excavado: la lamina subia y bajaba con cada ondulacion del
+    // suelo. MEDIDO: una de cada tres parejas de columnas vecinas del mismo rio
+    // tenia el agua a distinta altura, y habia paredes de agua de diez bloques
+    // (cien de ancho) donde el fondo bajaba del nivel del mar o tocaba el
+    // borde de un lago.
+    //
+    // Ahora la lamina es una cota PROPIA y suave: RIO_BAJO_LA_BASE bloques por
+    // debajo de la altura base del continente (la que cambia a lo largo de
+    // cientos de bloques, sin colinas ni rugosidad), y nunca por debajo del
+    // mar. El terreno se adapta a ella, no al reves:
+    //   - donde hay agua (lo de dentro del cauce) el fondo se excava DESDE la
+    //     lamina: un bloque en la orilla, RIO_HONDO mas en el centro;
+    //   - la franja de fuera es la ORILLA: baja en cuesta hasta quedar justo
+    //     por encima de la lamina, y si el terreno era mas bajo que el agua,
+    //     sube hasta ahi (un ribazo). El agua no tiene por donde salirse;
+    //   - cerca de la costa la cota es la del mar y el cauce es una ria: se
+    //     llena como mar, a su nivel, sin escalon.
+    // Devuelve la cota de la lamina si la columna lleva agua de rio, o -1.
+    static constexpr float RIO_BAJO_LA_BASE = 5.0f;
+    static constexpr float RIO_HONDO = 10.0f;
+    static constexpr float RIO_ORILLA = 0.6f;       // lo que asoma la orilla sobre la lamina
+    int RiverLevel(const ClimateData& c) const {
+        const int nivel = (int)floorf(c.baseHeight - RIO_BAJO_LA_BASE);
+        return nivel < SEA_LEVEL ? SEA_LEVEL : nivel;
+    }
+    int ApplyRiver(float s, const ClimateData& c, float& h) const {
+        if (s <= 0.0f) return -1;
+        const int nivel = RiverLevel(c);
+        if (RiverGenerator::IsRiverBed(s)) {
+            const float u = (s - RiverGenerator::BED_THRESHOLD) / (1.0f - RiverGenerator::BED_THRESHOLD);
+            const float fondo = (float)nivel - 0.5f - RIO_HONDO * u;
+            if (h > fondo) h = fondo;
+            // (El fondo puede quedar por debajo de la cota del mar: sigue
+            // siendo rio y se llena hasta SU lamina. Ver col.isOcean.)
+            return nivel;
+        }
+        // La orilla. (A nivel del mar no hace falta ribazo: lo que quede por
+        // debajo es mar, a la misma cota.) Su cota se redondea hacia arriba:
+        // la lamina cambia de bloque en bloque a lo largo del rio, y la orilla
+        // tiene que cubrir tambien la de la columna de al lado.
+        const float orilla = floorf(c.baseHeight - RIO_BAJO_LA_BASE + 0.5f) + RIO_ORILLA;
+        if (h > orilla) h += (orilla - h) * Noise::smoothstep(0.0f, RiverGenerator::BED_THRESHOLD, s);
+        else if (orilla > (float)SEA_LEVEL + 1.0f) h += (orilla - h) * Noise::smoothstep(0.0f, 0.06f, s);
+        return -1;
+    }
+
+    // ========================================================================
     // ALTURA FINAL (incluye bioma) - punto de entrada para el muestreo
     // ========================================================================
     float GetFinalHeight(float x, float z) const {
@@ -256,9 +496,11 @@ public:
         const float base = GetTerrainHeight(x, z, c);
         const BiomeSample s = biomes.SampleBiome(climate, x, z);
         float h = ApplyBiomeDetail(x, z, base, s, c);
+        ApplyCoast(x, z, h);
         // El cauce debe verse tambien aqui: esta funcion alimenta el calculo
         // de pendiente, y sin el rio las orillas parecerian planas.
-        h -= rivers.GetRiverCarve(x, z, c);
+        ApplyRiver(RiverStrengthAt(x, z, c), c, h);
+        ApplyLake(x, z, h);
         return h;
     }
 
@@ -285,15 +527,39 @@ public:
         const float baseH = GetTerrainHeight(x, z, col.climate);
         float h = ApplyBiomeDetail(x, z, baseH, sample, col.climate);
 
+        // ---- COSTAS: tendida o rocosa (ver ApplyCoast) ----
+        // Antes que el rio, para que el cauce corte la costa ya formada.
+        ApplyCoast(x, z, h);
+        col.coast = CoastType(x, z);
+
         // ---- RIOS: excavar el cauce ----
         // Se resta DESPUES del detalle de bioma para que el rio corte por
         // encima de dunas y rugosidad; si se restara antes, el micro relieve
         // volveria a rellenar el lecho y el cauce quedaria roto.
-        col.riverStrength = rivers.GetRiverStrength(x, z, col.climate);
-        col.isRiverBed = false;
-        if (col.riverStrength > 0.0f) {
-            h -= col.riverStrength * RiverGenerator::RIVER_DEPTH;
-            col.isRiverBed = RiverGenerator::IsRiverBed(col.riverStrength);
+        // (RiverStrengthAt: el cauce se cierra en las laderas, ver arriba.)
+        col.riverStrength = RiverStrengthAt(x, z, col.climate);
+        col.riverLevel = ApplyRiver(col.riverStrength, col.climate, h);
+        col.isRiverBed = col.riverLevel >= 0;
+        // ---- LAGOS: el cuenco y su anillo (ver ApplyLake) ----
+        // Bajo un lago la columna se trata como lecho: fondo de arena, sin
+        // arboles, y el generador de cuevas no la perfora.
+        bool enAnilloDeLago = false;
+        col.lakeLevel = ApplyLake(x, z, h, &enAnilloDeLago);
+        if (col.lakeLevel >= 0) {
+            col.isRiverBed = true;
+            col.riverLevel = -1;            // manda la lamina del lago
+            if (col.riverStrength < 0.5f) col.riverStrength = 0.5f;
+        } else if (enAnilloDeLago && col.riverStrength > 0.0f) {
+            // ⭐ EL BORDE DEL LAGO ES TIERRA, NO RIO. El anillo de un lago es el
+            // dique que lo contiene. Si por ahi pasaba un cauce, quedaban
+            // pegadas dos aguas a distinta cota (la del lago y la del rio): un
+            // escalon de agua rodeando el lago. En el anillo no hay rio, y el
+            // dique asoma tambien por encima de la lamina del rio de al lado.
+            const int nivelRio = RiverLevel(col.climate);
+            if (nivelRio > SEA_LEVEL && h < (float)nivelRio + RIO_ORILLA) h = (float)nivelRio + RIO_ORILLA;
+            col.riverStrength = 0.0f;
+            col.isRiverBed = false;
+            col.riverLevel = -1;
         }
 
         // --------------------------------------------------------------------
@@ -350,7 +616,9 @@ public:
             else if (mont > 35.0f) effective = BIOME_MOUNTAINS;
         }
 
-        col.isOcean = (col.surfaceHeight < SEA_LEVEL);
+        // (El fondo de un rio que corre por encima del mar puede bajar de la
+        // cota 62 sin ser mar: su agua llega a la lamina del rio.)
+        col.isOcean = (col.surfaceHeight < SEA_LEVEL) && !(col.riverLevel > SEA_LEVEL);
 
         // ETAPA 6: la playa se decide GEOMETRICAMENTE, no por clima.
         // Solo se evalua si el bioma base no es ya oceano profundo ni montana:
@@ -360,7 +628,10 @@ public:
             effective != BIOME_MOUNTAIN_PEAKS &&
             effective != BIOME_OCEAN_DEEP) {
 
-            if (beaches.IsBeach(x, z, SEA_LEVEL, col.surfaceHeight, col.slope)) {
+            // En la costa rocosa no hay playa: hay una franja de roca.
+            if (col.coast < ROCKY_COAST) {
+                col.rockyShore = !col.isRiverBed && col.surfaceHeight >= SEA_LEVEL - 3 && col.surfaceHeight <= SEA_LEVEL + 3;
+            } else if (beaches.IsBeach(x, z, SEA_LEVEL, col.surfaceHeight, col.slope)) {
                 effective = BIOME_BEACH;
                 col.isBeach = true;
             }

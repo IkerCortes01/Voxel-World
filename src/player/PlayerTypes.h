@@ -138,7 +138,28 @@ struct MovementConfig {
     float fallGravityMult  = 1.28f;  // Gravedad extra al caer -> respuesta mas nitida
     float maxFallSpeed     = 78.4f;  // Velocidad terminal
     float waterGravity     = 4.5f;   // Gravedad reducida en agua
-    float buoyancy         = 3.6f;   // Empuje hacia arriba en agua
+    float buoyancy         = 3.6f;   // (ya no se usa: el empuje sale de la inmersion)
+
+    // ---- EL AGUA, COMO AGUA ----
+    // PEDIDO: "mejora el agua, para que ya no sea un bloque como tal y se
+    // comporte mas como agua de la realidad".
+    // Para el jugador el agua era un interruptor: tocar UNA casilla con agua
+    // -- aunque fuese un charco de dos pixeles -- lo ponia a nadar. Ahora lo
+    // que cuenta es CUANTA agua le cubre (la inmersion, de 0 a 1):
+    //   - poca: vadea. Anda por el fondo, mas despacio cuanto mas le cubre,
+    //     y salta menos.
+    //   - le pasa del pecho: nada.
+    //   - y flota por Arquimedes: el empuje crece con lo sumergido y se
+    //     iguala al peso cuando el agua le llega a la linea de flotacion, asi
+    //     que quieto se queda con la cabeza fuera, meciendose con las olas.
+    // La corriente del agua lo arrastra, mas cuanto mas hundido va.
+    float swimEnter        = 0.60f;  // inmersion a partir de la cual nada...
+    float swimExit         = 0.45f;  // ...y por debajo de la cual vuelve a hacer pie
+    float floatLine        = 0.90f;  // inmersion a la que flota en equilibrio
+    float wadeDrag         = 0.55f;  // lo que pierde de velocidad al vadear con el agua al pecho
+    float wadeJumpLoss     = 0.45f;  // lo que pierde de salto, igual
+    float wadeMin          = 0.08f;  // menos inmersion que esto no se nota (un charco)
+    float currentPush      = 0.85f;  // cuanta de la velocidad de la corriente se lleva el cuerpo
 
     // ---- ESCALONES ----
     // Era 1.05, para subir bloques completos andando. Ya no: los bloques
@@ -203,7 +224,11 @@ struct MovementState {
     bool isSigilo      = false;  // andando despacio (ver Postura.h)
     bool isInspeccion  = false;  // medio agachado; implica isSigilo
     bool isFlying      = false;
-    bool isInWater     = false;  // cuerpo en agua
+    bool isInWater     = false;  // nadando: el agua le pasa del pecho
+    bool vadeando      = false;  // con agua, pero haciendo pie
+    float inmersion    = 0.0f;   // que parte del cuerpo esta bajo el agua (0..1)
+    float corrienteX   = 0.0f;   // la corriente del agua donde esta (bloques/s)
+    float corrienteZ   = 0.0f;
     bool isSubmerged   = false;  // ojos bajo el agua
     bool isOnLadder    = false;
 
@@ -276,6 +301,19 @@ public:
     virtual bool isLiquid(int x, int y, int z) const = 0;
     // Escalera: permite ascenso vertical controlado.
     virtual bool isClimbable(int x, int y, int z) const = 0;
+
+    // ⭐ EL AGUA NO ES UN BLOQUE: TIENE NIVEL Y CORRE.
+    // Hasta donde llena el liquido esa casilla (0 = no hay, 1 = entera; puede
+    // pasar de 1 o quedarse corto si hay oleaje). Por defecto, lo de antes:
+    // la casilla entera.
+    virtual float liquidLevel(int x, int y, int z) const {
+        return isLiquid(x, y, z) ? 1.0f : 0.0f;
+    }
+    // La corriente del liquido de esa casilla, en bloques/s. false = quieto.
+    virtual bool liquidFlow(int, int, int, float& vx, float& vz) const {
+        vx = vz = 0.0f;
+        return false;
+    }
 
     // ------------------------------------------------------------------------
     // HITBOX POR BLOQUE

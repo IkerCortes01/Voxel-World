@@ -44,7 +44,10 @@ public:
         // Gravedad reducida + empuje de flotabilidad. El resultado es un
         // hundimiento lento con posibilidad de mantenerse a flote nadando.
         if (state.isInWater) {
-            const float net = cfg->waterGravity - cfg->buoyancy;
+            // ARQUIMEDES: el empuje crece con lo que hay sumergido y se iguala
+            // al peso en la linea de flotacion. Mas hundido que eso, sube; con
+            // medio cuerpo fuera, baja: quieto, flota con la cabeza fuera.
+            const float net = cfg->waterGravity * (1.0f - state.inmersion / cfg->floatLine);
             state.velocity.y -= net * dt;
 
             // Amortiguacion vertical: el agua frena tanto la subida como la

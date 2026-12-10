@@ -280,9 +280,12 @@ namespace LOD {
     // (RENDER_DISTANCE=5 x CHUNK_SIZE=16 = 80 bloques) y contra la niebla, que
     // se vuelve opaca a 78.4 bloques. No tiene sentido gastar detalle en algo
     // que la niebla ya esta ocultando.
-    constexpr float DIST_LOD0 = 12.0f;   // 7.2 m: el animal llena la pantalla
-    constexpr float DIST_LOD1 = 30.0f;   // 18 m
-    constexpr float DIST_LOD2 = 55.0f;   // 33 m
+    constexpr float DIST_LOD0_FABRICA = 12.0f;
+    inline float DIST_LOD0 = DIST_LOD0_FABRICA;   // OPCIONES lo ajusta   // 7.2 m: el animal llena la pantalla
+    constexpr float DIST_LOD1_FABRICA = 30.0f;
+    inline float DIST_LOD1 = DIST_LOD1_FABRICA;   // OPCIONES lo ajusta   // 18 m
+    constexpr float DIST_LOD2_FABRICA = 55.0f;
+    inline float DIST_LOD2 = DIST_LOD2_FABRICA;   // OPCIONES lo ajusta   // 33 m
     // mas alla: LOD3
 
     // HISTERESIS. Sin ella, un animal justo en el umbral oscila entre dos

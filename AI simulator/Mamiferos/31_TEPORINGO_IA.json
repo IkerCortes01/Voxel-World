@@ -1,0 +1,295 @@
+{
+  "_meta": {
+    "titulo": "Teporingo o zacatuche — especificación de la IA",
+    "version": "0.1",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-11-26",
+    "rol": "Traducción de 30_TEPORINGO_BIOLOGIA.json a parámetros de simulación (fase 4 del protocolo 02). Es la instancia de la arquitectura 01_ para esta especie.",
+    "regla": "Cada parámetro enlaza con su origen biológico. Los inventados se marcan ESTIMADO sin disimulo. La auditoría completa está en 32_TEPORINGO_TRAZABILIDAD.json.",
+    "decisiones_de_arquitectura_heredadas_sin_reabrir": [
+      "Selector Dual-Utility (Dill) con ranks 10/8/5/3/1 y momentum ~1.2",
+      "Boids con vecindad topológica (k≈7)",
+      "Crecimiento de Gompertz",
+      "Estado afectivo PAD",
+      "Hormonas dH/dt = S - kH, normalizadas 0-1",
+      "Dominancia por puntuación Elo",
+      "Rejilla espacial (spatial hash) y LOD de la arquitectura"
+    ],
+    "advertencia_general": "Esta especie está MUCHO peor documentada que el pecarí en conducta y demografía. La proporción de ESTIMADO es más alta y no se ha maquillado: ver el resumen de 32_."
+  },
+
+  "escala_temporal": {
+    "decision": "Se HEREDA sin cambios la escala de 11_PECARI_IA.json: factor de reloj 60 (1 día de juego = 24 min reales) y factor de compresión biológica 8. El factor debe ser único y global; este archivo no define otro.",
+    "consecuencias": [
+      { "proceso": "Gestación", "real": "39.8 días", "en_juego": "~5 días de juego (~2 h reales)" },
+      { "proceso": "Estancia en el nido", "real": "14 días", "en_juego": "~1.75 días de juego (~42 min reales)" },
+      { "proceso": "Destete", "real": "21 días", "en_juego": "~2.6 días de juego (~1 h real)" },
+      { "proceso": "Madurez sexual", "real": "5 meses (macho) / 8 meses (hembra)", "en_juego": "~19 / ~30 días de juego (~7.5 / ~12 h reales)" }
+    ],
+    "observacion": "A diferencia del pecarí, el ciclo de vida del teporingo SÍ es observable por el jugador con la compresión heredada: una generación cabe en una docena de horas de juego.",
+    "confianza": "ESTIMADO (la compresión es decisión de ritmo de juego); MEDIDO (las duraciones reales)"
+  },
+
+  "individuo": {
+    "atributos_persistentes": {
+      "nota": "Se generan al nacer y no cambian.",
+      "campos": [
+        { "campo": "id", "tipo": "entero", "descripcion": "Identificador único" },
+        { "campo": "sexo", "tipo": "enum {MACHO, HEMBRA}", "distribucion": "50:50", "origen": "La razón de sexos al nacer NO se localizó (el único dato, 4 hembras y 3 machos destetados de una hembra, no sirve)", "confianza": "ESTIMADO" },
+        { "campo": "masa_asintotica_g", "tipo": "float", "distribucion": "MACHO: Normal(417, 40); HEMBRA: Normal(536, 40); truncada a [387, 602]", "origen": "biologia.morfologia_y_crecimiento.masa_adulta", "confianza": "MEDIDO (medias por sexo y rango); ESTIMADO (la desviación de 40 g)" },
+        { "campo": "audacia", "tipo": "float [0,1]", "distribucion": "Normal(0.35, 0.15) truncada a [0,1]", "origen": "NINGUNO en esta especie. En el pecarí la audacia está MEDIDA; aquí no hay ningún estudio de personalidad. Se conserva el campo porque la arquitectura lo usa para modular el umbral de huida, sesgado hacia tímido porque la especie se describe como 'tímida'.", "efectos_fisiologicos": "NINGUNO. No se copia del pecarí el vínculo audacia-digestión: sería inventar biología.", "confianza": "ESTIMADO" },
+        { "campo": "linaje_materno", "tipo": "id", "descripcion": "Identificador de la matrilínea", "razon": "Reproducibilidad del tono del pelaje y coherencia con la dominancia femenina", "confianza": "ESTIMADO (no hay dato de filopatría)" }
+      ]
+    },
+
+    "crecimiento": {
+      "modelo": "Gompertz",
+      "expresion": "W(t) = A * exp(-b * exp(-k*t)), t en días reales",
+      "parametros": {
+        "A": { "valor": "masa_asintotica_g del individuo (referencia 476.5 g = media de 417 y 536)", "origen": "MEDIDO" },
+        "W0_g": { "valor": 29, "derivacion": "Centro de los pesos al nacer medidos (25-27 g hembras, 32 g machos)", "confianza": "DERIVADO" },
+        "b": { "valor": 2.80, "derivacion": "b = ln(A / W0) = ln(476.5 / 29) = 2.799", "confianza": "DERIVADO" },
+        "k": { "valor": 0.0293, "unidad": "por día", "derivacion": "Resuelto para que W(21 d) = 105 g, centro del rango medido a las 3 semanas (80-130 g): k = -ln( ln(A/105) / b ) / 21. Con los extremos 80 y 130 g, k va de 0.0214 a 0.0366.", "confianza": "DERIVADO" }
+      },
+      "comprobacion": "Con k = 0.0293: 74 g a los 14 días, 139 g a los 28, 294 g a los 60, 390 g a los 90, 460 g a los 150 (97% del adulto, coincide con la madurez del macho a los 5 meses).",
+      "ADVERTENCIA_OBLIGATORIA": "La curva de crecimiento de esta especie NO está publicada. Esta es una interpolación propia entre tres anclajes de CAUTIVERIO (uno de ellos, de una sola hembra). La forma de Gompertz es una decisión de arquitectura, no un hallazgo.",
+      "dimorfismo": "Hembras mayores (536 g frente a 417 g): se obtiene con A distinta por sexo y los mismos b y k."
+    },
+
+    "etapas_vitales": [
+      { "etapa": "NEONATO", "edad_dias": [0, 14], "criterio": "Permanece en el nido; ojos abiertos entre los días 4 y 8", "peso_aprox_g": [29, 74], "comportamiento": "Inmóvil en el nido; emite llamada de angustia que atrae a la madre", "confianza": "MEDIDO" },
+      { "etapa": "CRIA", "edad_dias": [14, 21], "criterio": "Sale del nido, empieza a comer sólido, sigue mamando y moviéndose con la madre", "peso_aprox_g": [74, 105], "comportamiento": "Sigue a la madre", "confianza": "MEDIDO" },
+      { "etapa": "JUVENIL", "edad_dias": [21, 150], "criterio": "Destetado, no reproductor", "peso_aprox_g": [105, 460], "comportamiento": "Forrajea con el grupo; juega y persigue", "confianza": "MEDIDO (destete, cautiverio); DERIVADO (pesos)" },
+      { "etapa": "ADULTO", "edad_dias": "MACHO desde 150; HEMBRA desde 240", "criterio": "Madurez sexual en cautiverio: 5 meses el macho, 8 la hembra", "comportamiento": "Repertorio completo", "confianza": "MEDIDO (cautiverio)" },
+      { "etapa": "MUERTE_POR_EDAD", "edad_dias": 1825, "criterio": "Tope de diseño de 5 años", "confianza": "ESTIMADO", "nota": "La longevidad es AUSENTE. La mortalidad extrínseca de la tabla de vida mata casi siempre antes; este tope solo evita individuos inmortales." }
+    ],
+
+    "necesidades": {
+      "hambre": {
+        "modelo": "Lineal con modulador metabólico",
+        "tasa_base": {
+          "consumo_objetivo_g_MS_dia": 42,
+          "origen": "Consumo medido en cautiverio (Sánchez 2009 vía Martínez-García et al. 2012)",
+          "formula": "tasa = 1 / (tiempo en que un estómago lleno se vacía); el estómago se dimensiona para que hagan falta ~42 g MS/día",
+          "confianza": "MEDIDO (el consumo); ESTIMADO (la conversión a tasa, porque la capacidad estomacal no se conoce)"
+        },
+        "escalado_alometrico": { "formula": "tasa *= (masa / 476.5)^0.75", "origen": "Ley de Kleiber", "confianza": "INFERIDO" },
+        "modulador_actividad": { "descansar": 1.0, "forrajear": 1.3, "caminar": 1.5, "correr": 3.0, "confianza": "ESTIMADO" },
+        "que_cuenta_como_comida": {
+          "principal": "Gramínea amacollada (zacatón): 40-61% de la dieta medida",
+          "secundaria": "Herbáceas: Lupinus (11-23%), Eryngium (7-18%), Geranium, Penstemon",
+          "estacional": "Arbustos: 1.3% en lluvias, 12.8% en secas. Cultivos (avena, maíz) en lluvias",
+          "confianza": "MEDIDO"
+        },
+        "advertencia_energetica": "El balance energético NO cierra con los datos publicados (ver 30_.validacion_fase_3). La tasa de hambre es por tanto un ajuste de diseño anclado a un solo número."
+      },
+      "sed": {
+        "modelo": "Lineal, de baja prioridad",
+        "justificacion": "Sin dato de requerimiento hídrico. Hábitat húmedo y forraje verde.",
+        "tasa_relativa_al_hambre": 0.3,
+        "confianza": "ESTIMADO"
+      },
+      "fatiga": { "modelo": "Sube con la actividad, baja descansando entre macollas o en madriguera", "confianza": "ESTIMADO" },
+      "estres_termico": {
+        "modelo": "Solo por FRÍO y lluvia; se satisface en refugio",
+        "justificacion": "Vive a 9.6 °C de media anual con pelaje muy denso. No hay ningún dato de termorregulación.",
+        "peso": "bajo",
+        "confianza": "ESTIMADO"
+      },
+      "seguridad": {
+        "determinantes": [
+          { "factor": "Proximidad de depredador", "peso": "Dominante" },
+          { "factor": "Distancia a cobertura (macolla alta, roca, madriguera)", "justificacion": "MEDIDO: la abundancia sube con la altura y cobertura del zacatón y con el estrato arbustivo (Rizo-Aguilar et al. 2015); la especie no es rápida y depende de la cobertura (ADW)" },
+          { "factor": "Distancia al grupo", "justificacion": "Gregario (grupos de 2-5)", "confianza": "ESTIMADO (el peso)" },
+          { "factor": "Presencia humana y de perros", "justificacion": "MEDIDO: la ocupación cae cerca de asentamientos y con caza (Osuna et al. 2022; Hunter y Cresswell 2015)" }
+        ],
+        "modulacion_por_audacia": "peso_seguridad *= (1.5 - audacia)",
+        "confianza": "MEDIDO (los factores); ESTIMADO (los pesos)"
+      },
+      "contacto_social": { "modelo": "Sube al alejarse del grupo", "confianza": "ESTIMADO" },
+      "impulso_reproductivo": {
+        "modelo": "Continuo, modulado por estación; SIN ciclo estral",
+        "modulador_estacional": { "pico": "mayo-septiembre (lluvias)", "valor_pico": 1.0, "valor_fuera_de_pico": 0.35, "confianza": "MEDIDO (que cría todo el año con pico en lluvias); ESTIMADO (el 0.35)" },
+        "bloqueos": ["Gestación", "Cortisol alto", "Hambre severa", "Edad inferior a la madurez"]
+      }
+    },
+
+    "sistema_endocrino": {
+      "nota_de_modelado": "Todas las hormonas NORMALIZADAS 0-1 con la forma de la arquitectura (dH/dt = S - kH). NO existe ningún valor hormonal publicado que se haya localizado para esta especie: todo este bloque es forma genérica.",
+      "eje_reproductivo_hembra": {
+        "modelo": "Ovulación INDUCIDA por la cópula: no hay fase lútea espontánea ni ciclo que avanzar",
+        "receptividad": "Estado continuo = impulso_reproductivo * condicion_corporal * (1 - cortisol)",
+        "confianza": "MEDIDO (ovulación inducida, ADW); ESTIMADO (la fórmula)"
+      },
+      "gestacion": {
+        "duracion_dias": { "distribucion": { "39": 0.35, "40": 0.50, "41": 0.15 }, "media": 39.8 },
+        "progesterona": "Meseta normalizada durante la gestación (forma INFERIDA de mamíferos en general)",
+        "confianza": "MEDIDO (duración, cautiverio, n=20 partos); INFERIDO (la hormona)"
+      },
+      "estro_postparto": { "activo": true, "efecto": "La hembra puede concebir inmediatamente después del parto; gestación y lactancia se solapan", "confianza": "MEDIDO" },
+      "lactancia": { "duracion_dias": 21, "confianza": "MEDIDO (cautiverio)" },
+      "testosterona_macho": { "modelo": "Sigue al modulador estacional", "confianza": "ESTIMADO" },
+      "cortisol": {
+        "modelo": "Dos escalas temporales: adrenalina rápida, cortisol lento (el de la arquitectura)",
+        "disparadores": ["Depredador detectado", "Llamada de alarma oída", "Separación del grupo", "Presencia humana o de perros", "Hambre severa"],
+        "efectos": ["Prioriza huir a refugio", "Suprime el impulso reproductivo"],
+        "valores_absolutos": { "estado": "AUSENTE", "solucion": "Modelo normalizado" },
+        "confianza": "INFERIDO"
+      }
+    },
+
+    "comportamientos": {
+      "nota": "Cada comportamiento tiene un RANK (prioridad categórica: 10/8/5/3/1) y consideraciones que producen su WEIGHT. Momentum 1.2 sobre el comportamiento en curso. Ver arquitectura, dual-utility.",
+      "momentum": 1.2,
+      "catalogo": [
+        { "id": "HUIR_A_REFUGIO", "rank": 10, "consideraciones": ["proximidad_depredador (logística, umbral modulado por audacia)", "distancia_a_madriguera_o_macolla", "existe_vereda_hacia_el_refugio"], "nota": "Huye por una VEREDA hasta una madriguera (MEDIDO). Sin refugio alcanzable, se mete en la macolla más cercana.", "confianza": "MEDIDO (la conducta); ESTIMADO (umbrales)" },
+        { "id": "DAR_ALARMA", "rank": 10, "consideraciones": ["depredador_detectado", "hay_congeneres_al_alcance_del_oido"], "nota": "Llamada aguda y penetrante al alarmarse (MEDIDO). Se emite al empezar la huida, no la sustituye. Emite el evento de audio y propaga la alerta al grupo.", "confianza": "MEDIDO" },
+        { "id": "REFUGIARSE", "rank": 8, "consideraciones": ["estres_termico", "lluvia", "noche_cerrada", "cortisol"], "confianza": "ESTIMADO" },
+        { "id": "FORRAJEAR", "rank": 5, "consideraciones": ["hambre", "modulador_circadiano", "distancia_a_cobertura (penaliza comer lejos de una macolla)", "calidad_del_parche (hoja verde y tierna)"], "confianza": "MEDIDO (qué come y la dependencia de cobertura); ESTIMADO (curvas)" },
+        { "id": "DESCANSAR", "rank": 5, "consideraciones": ["fatiga", "mediodia", "seguridad_alta"], "nota": "Al mediodía muchos están FUERA de la madriguera pero poco activos (MEDIDO): descansar no implica esconderse.", "confianza": "MEDIDO (cualitativo)" },
+        { "id": "BEBER", "rank": 5, "consideraciones": ["sed", "distancia_al_agua"], "confianza": "ESTIMADO" },
+        { "id": "SEGUIR_GRUPO", "rank": 3, "consideraciones": ["contacto_social", "distancia_al_centroide_del_grupo"], "confianza": "ESTIMADO" },
+        { "id": "CORTEJAR", "rank": 3, "consideraciones": ["impulso_reproductivo", "rango_Elo", "pareja_receptiva_cerca"], "confianza": "ESTIMADO" },
+        { "id": "CONSTRUIR_NIDO", "rank": 3, "condicion": "Hembra en el último tramo de la gestación", "nota": "Hoyo somero de ~15 cm de diámetro y ~11 cm de hondo junto a una macolla, forrado con pelo propio, con la entrada tapada (MEDIDO). Nidos entre abril y septiembre.", "confianza": "MEDIDO" },
+        { "id": "CUIDAR_CRIA", "rank": 3, "consideraciones": ["tiene_crias_lactantes", "llamada_de_angustia_de_la_cria"], "nota": "La madre NO se queda en el nido: acude a amamantar y cuando la cría llama (MEDIDO en cautiverio).", "confianza": "MEDIDO (cautiverio)" },
+        { "id": "AGREDIR", "rank": 3, "condicion": "Sobre todo hembra contra hembra", "consideraciones": ["diferencia_de_Elo_pequena", "recurso_disputado (pareja, refugio)"], "nota": "La agresión hembra-hembra es la más frecuente y violenta; los machos dominantes no agreden a subordinados (MEDIDO en cautiverio). Mantener la frecuencia BAJA: el dato puede estar inflado por el encierro.", "confianza": "MEDIDO (cautiverio); ESTIMADO (frecuencia)" },
+        { "id": "USAR_LETRINA", "rank": 1, "nota": "Defeca en letrinas a lo largo de las veredas y junto a las madrigueras (MEDIDO). Es la señal de presencia que el jugador puede rastrear.", "confianza": "MEDIDO" },
+        { "id": "JUGAR_Y_PERSEGUIR", "rank": 1, "nota": "Jugar, pelear y perseguirse entre las macollas son actividades diurnas descritas (MEDIDO, cualitativo).", "confianza": "MEDIDO" },
+        { "id": "CECOTROFIA", "rank": 1, "nota": "Reingestión de heces blandas durante el descanso (coprofagia MEDIDA; el horario es de Leporidae).", "confianza": "INFERIDO" },
+        { "id": "ACICALAR", "rank": 1, "confianza": "ESTIMADO" },
+        { "id": "EXPLORAR", "rank": 1, "nota": "Radio corto; nunca fuera del zacatonal.", "confianza": "ESTIMADO" }
+      ],
+      "comportamientos_NO_implementados_a_proposito": [
+        { "id": "DEFENSA_GRUPAL / MOBBING", "razon": "No documentado. No se inventa." },
+        { "id": "EXCAVAR_MADRIGUERA", "razon": "DEBATIDO: HMW dice que probablemente no cava y reutiliza madrigueras ajenas. El refugio se trata como recurso del terreno." },
+        { "id": "GOLPEAR_EL_SUELO", "razon": "DEBATIDO entre fuentes. La alarma se modela solo vocal, que es el rasgo distintivo y seguro." }
+      ]
+    },
+
+    "ritmo_circadiano": {
+      "clasificacion": "DIURNO-CREPUSCULAR, bimodal",
+      "curva": "Suma de dos gaussianas: pico de mañana centrado en ~08:00 (ventana 07:00-09:00) y pico de tarde centrado en ~18:00; valle de actividad al mediodía con el animal visible fuera del refugio; actividad nocturna residual de 0.15",
+      "parametros": {
+        "pico_manana_h": { "valor": 8.0, "confianza": "MEDIDO (ventana 7-9 h citada en Rizo-Aguilar et al. 2016)" },
+        "pico_tarde_h": { "valor": 18.0, "confianza": "ESTIMADO ('atardecer' en HMW, sin hora)" },
+        "anchura_h": { "valor": 1.5, "confianza": "ESTIMADO" },
+        "actividad_mediodia": { "valor": 0.35, "confianza": "ESTIMADO" },
+        "actividad_nocturna": { "valor": 0.15, "confianza": "ESTIMADO" }
+      },
+      "implementacion": "Modulador de utilidad de FORRAJEAR y de las conductas sociales, no un horario fijo.",
+      "ADVERTENCIA": "Las fuentes no coinciden (diurno / crepuscular / día y noche) y no existe curva cuantitativa. La forma bimodal es la síntesis más conservadora, no un dato.",
+      "confianza": "MEDIDO (cualitativo, debatido); ESTIMADO (toda la forma numérica salvo el pico de mañana)"
+    }
+  },
+
+  "manada": {
+    "_nota_de_nombre": "Se conserva la clave 'manada' del esquema; para esta especie es un GRUPO pequeño.",
+    "tamano": { "objetivo": [2, 5], "confianza": "MEDIDO" },
+    "cohesion": {
+      "modelo": "Boids con vecindad TOPOLÓGICA, k = min(7, n-1)",
+      "consecuencia": "Con grupos de 2-5, k vale siempre n-1: cada individuo ve a TODO su grupo. El k≈7 de la arquitectura no se alcanza nunca; no se cambia la arquitectura, simplemente satura.",
+      "radio_de_grupo_m": { "valor": 8, "confianza": "ESTIMADO" },
+      "confianza": "DERIVADO (k); ESTIMADO (pesos y radio)"
+    },
+    "jerarquia": {
+      "modelo_adoptado": "Puntuación Elo (arquitectura) con sesgo inicial a favor de las hembras",
+      "regla": "El individuo de mayor rango del grupo es una HEMBRA. Se obtiene con Elo inicial = base + bonus_hembra, y con la masa (las hembras son ~28% mayores) como término de la probabilidad de ganar.",
+      "bonus_hembra_elo": { "valor": 150, "confianza": "ESTIMADO" },
+      "acceso_reproductivo": "En grupos de hasta seis: UN macho reproductor y 1-2 hembras reproductoras (las de mayor Elo).",
+      "confianza": "MEDIDO (dominancia femenina y pareja/trío reproductor, en CAUTIVERIO); ESTIMADO (los números del Elo)",
+      "advertencia": "No verificado en vida libre."
+    },
+    "fision_fusion": { "activa": false, "justificacion": "Sin ningún dato. Se deja inactiva en vez de inventarla.", "confianza": "AUSENTE" },
+    "dispersion_juvenil": {
+      "regla_de_diseno": "Al madurar, el individuo que no ocupa plaza reproductora abandona el grupo si este supera 5 y busca un parche de zacatonal libre a menos de 250 m",
+      "origen_del_250": "Osuna et al. 2022 trataron como independientes los parches separados 250 m o más (criterio de muestreo, no distancia de dispersión)",
+      "sexo_que_dispersa": "Ambos",
+      "confianza": "ESTIMADO"
+    },
+    "territorio": {
+      "ambito_hogareno_ha": { "valor": [0.25, 3.5], "confianza": "ESTIMADO", "nota": "Intervalo ofrecido por ADW sin dato directo. El ámbito hogareño de la especie es AUSENTE." },
+      "mecanismo": "Sin exclusión territorial en campo (no documentada). Las letrinas en veredas se generan como rastro, no como frontera.",
+      "confianza": "ESTIMADO"
+    },
+    "comunicacion": {
+      "canal_principal": "VOCAL — es el rasgo distintivo de la especie entre los lepóridos",
+      "vocalizaciones": [
+        { "id": "ALARMA", "descripcion": "Llamada aguda y penetrante; dispara HUIR_A_REFUGIO en los oyentes", "alcance_m": 40, "confianza": "MEDIDO (existe); ESTIMADO (alcance)" },
+        { "id": "CHILLIDO_SUAVE", "descripcion": "Chillido más bajo, de contacto", "alcance_m": 8, "confianza": "MEDIDO (existe); ESTIMADO (alcance y función)" },
+        { "id": "ANGUSTIA_DE_CRIA", "descripcion": "Llamada de la cría que atrae a la madre", "alcance_m": 15, "confianza": "MEDIDO (existe, cautiverio); ESTIMADO (alcance)" }
+      ],
+      "tipos_descritos_en_literatura": 5,
+      "tipos_implementados": 3,
+      "nota": "Se describen 'hasta cinco' tipos pero no se localizó su catálogo. Solo se implementan los tres con función identificable."
+    }
+  },
+
+  "poblacion": {
+    "densidad_objetivo": {
+      "valor": [11, 420],
+      "unidad": "individuos/km² DENTRO de parche de zacatonal adecuado",
+      "multiplicador_de_juego": 1.0,
+      "confianza": "MEDIDO",
+      "nota": "0.11-1.2 ind/ha en El Pelado y 4.2 ind/ha en Chichinautzin. No hace falta multiplicador: dentro de su hábitat es localmente denso. La RAREZA de la especie no sale de bajar la densidad sino de que el hábitat son parches pequeños y escasos."
+    },
+    "demografia": {
+      "tamano_de_camada": { "media": 2.1, "rango": [1, 5], "distribucion_discreta": { "1": 0.25, "2": 0.50, "3": 0.18, "4": 0.05, "5": 0.02 }, "media_de_la_distribucion": 2.09, "confianza": "MEDIDO (media y rango); ESTIMADO (las probabilidades, ajustadas para dar ~2.1)" },
+      "camadas_por_hembra_por_ano": { "valor": 3, "techo_cautiverio": [4, 5], "confianza": "ESTIMADO", "nota": "En campo es AUSENTE. Se pone por debajo del techo cautivo." },
+      "supervivencia_anual_adulta": { "valor": 0.40, "confianza": "ESTIMADO" },
+      "supervivencia_de_cria_a_reproductor": { "valor": 0.19, "confianza": "ESTIMADO" },
+      "tabla_de_vida_de_diseno": {
+        "formula": "lambda = S_adulto + (camadas * camada / 2) * S_juvenil",
+        "calculo": "0.40 + (3 * 2.1 / 2) * 0.19 = 0.40 + 3.15 * 0.19 = 0.9985",
+        "lambda": 0.9985,
+        "lectura": "Población estable POR CONSTRUCCIÓN: las dos supervivencias se eligieron para que lambda ≈ 1. No es una validación, es una calibración. Ningún dato de campo la respalda.",
+        "confianza": "ESTIMADO"
+      },
+      "validacion_obligatoria": "Repetir la tabla de vida dentro del motor con la mortalidad emergente (depredación + hambre + edad) y verificar lambda ≈ 1.0 antes de dar por buena la especie."
+    },
+    "acoplamiento_con_el_clima": { "regla": "La fecundidad sigue al modulador estacional de lluvias", "confianza": "MEDIDO (pico en lluvias); ESTIMADO (magnitud)" },
+    "aparicion_por_bioma": {
+      "nota": "Mapeo a los biomas que el motor ya define (los mismos nombres que usa 11_PECARI_IA.json).",
+      "_PRINCIPIO": "ESPECIALISTA DE HÁBITAT. Lo contrario del pecarí: aparece en muy pocos sitios y solo si hay zacatonal.",
+      "reglas": [
+        { "bioma_motor": "BIOME_MOUNTAINS", "densidad_relativa": 1.0, "condicion": "Solo en la franja equivalente a 2,800-4,250 m y con cobertura de pasto alto", "justificacion": "Bosque abierto de pino con zacatón y zacatonal subalpino", "confianza": "MEDIDO" },
+        { "bioma_motor": "BIOME_MOUNTAIN_PEAKS", "densidad_relativa": 0.4, "condicion": "Solo por debajo de la línea de nieve", "justificacion": "El límite superior medido es 4,250 m; por encima no hay registros", "confianza": "MEDIDO (el límite); ESTIMADO (el 0.4)" },
+        { "bioma_motor": "BIOME_FOREST", "densidad_relativa": 0.0, "justificacion": "La ocurrencia cae 97.1% bajo bosque de pino cerrado. Solo entra como borde de BIOME_MOUNTAINS vía modificador.", "confianza": "MEDIDO" },
+        { "bioma_motor": "BIOME_PLAINS", "densidad_relativa": 0.0, "justificacion": "Fuera del rango altitudinal", "confianza": "MEDIDO" },
+        { "bioma_motor": "BIOME_DESERT", "densidad_relativa": 0.0, "confianza": "MEDIDO" },
+        { "bioma_motor": "BIOME_BEACH", "densidad_relativa": 0.0, "confianza": "MEDIDO" },
+        { "bioma_motor": "BIOME_OCEAN / BIOME_OCEAN_DEEP", "densidad_relativa": 0.0, "confianza": "MEDIDO" }
+      ],
+      "_PENDIENTE_DE_MOTOR": "La correspondencia entre la altura en bloques del generador y los metros sobre el nivel del mar NO se revisó (el encargo prohíbe tocar src/). La 'franja equivalente' es por tanto ESTIMADO hasta que se defina.",
+      "modificadores_dentro_del_bioma": [
+        { "factor": "cobertura_de_pasto_alto", "multiplicador": [0.0, 1.5], "regla": "0 sin pasto alto; máximo con cobertura > 75%", "justificacion": "Abundancia +124% de 0 a 95% de zacatón (Hunter y Cresswell 2015); umbral del 75% (Osuna et al. 2022)", "confianza": "MEDIDO (dirección y umbral); ESTIMADO (multiplicador)" },
+        { "factor": "pendiente", "multiplicador": [0.2, 1.0], "justificacion": "Ocurrencia -78.5% de pendiente suave a fuerte", "confianza": "MEDIDO (dirección); ESTIMADO (multiplicador)" },
+        { "factor": "roca_dispersa", "multiplicador": [0.8, 1.2], "justificacion": "Ocupación máxima con 5-15% de roca", "confianza": "MEDIDO (dirección); ESTIMADO (multiplicador)" },
+        { "factor": "cercania_a_construcciones_del_jugador", "multiplicador": [0.05, 1.0], "justificacion": "Ocupación < 5% a menos de 4 km de un asentamiento. La distancia de juego debe reescalarse.", "confianza": "MEDIDO (dirección); ESTIMADO (escala de juego)" },
+        { "factor": "ganado", "multiplicador": [0.5, 1.0], "justificacion": "Abundancia -46.6% con pastoreo", "confianza": "MEDIDO (dirección); ESTIMADO (multiplicador)" }
+      ],
+      "regla_de_grupo": "Aparecer como GRUPO de 2-5 con al menos una hembra adulta, sobre un parche con refugio (macolla alta o roca) a menos de 10 m.",
+      "unidad_de_parche": "Parches de zacatonal; dos parches a más de 250 m se tratan como poblaciones distintas."
+    },
+    "resiliencia_obligatoria": {
+      "justificacion": "Lección de Ultima Online (ver 01_). Agravada aquí: la especie real está En Peligro y sus parches son pequeños; un jugador puede vaciar un parche entero.",
+      "mecanismos": [
+        { "mecanismo": "Refugios", "detalle": "Madrigueras y macollas donde el animal es inalcanzable" },
+        { "mecanismo": "Recolonización", "detalle": "Desde parches vecinos no visitados, a menos de 250 m" },
+        { "mecanismo": "Reproducción densodependiente", "detalle": "La fecundidad sube a baja densidad dentro del parche" },
+        { "mecanismo": "Límites duros", "detalle": "Mínimo y máximo por parche; el máximo nunca por encima de la densidad medida más alta (4.2 ind/ha)" }
+      ],
+      "confianza": "ESTIMADO"
+    },
+    "nota_de_diseno_sobre_especie_en_peligro": "La especie es EN PELIGRO (UICN) y en peligro de extinción (NOM-059). Cómo refleje eso el juego (rareza, consecuencias de cazarla) es decisión de diseño pendiente; este archivo solo garantiza que la rareza espacial sea la real."
+  },
+
+  "conexiones_con_el_contenido_existente_del_motor": {
+    "nota": "Solo se MIRÓ src/ con una búsqueda de nombres; no se modificó ni se verificó la semántica de nada.",
+    "conexiones": [
+      { "elemento_del_motor": "BLOCK_TALLGRASS (aparece en BlockCompat.h)", "conexion_biologica": "El zacatón es comida, refugio y sitio de nido a la vez", "oportunidad": "Candidato a 'macolla'. Falta confirmar que el motor distingue pasto alto amacollado de pasto corto." },
+      { "elemento_del_motor": "Ocote / pinos (AciculaOcote.h, BlockType.h)", "conexion_biologica": "Bosque ABIERTO de Pinus con sotobosque de zacatón", "oportunidad": "El dosel cerrado debe excluir al animal; el abierto, admitirlo" },
+      { "elemento_del_motor": "Ciclo día/noche", "conexion_biologica": "Ritmo bimodal diurno-crepuscular", "oportunidad": "El reloj ya existe" },
+      { "elemento_del_motor": "GetBiomeAt y la altura del terreno", "conexion_biologica": "Franja altitudinal 2,800-4,250 m", "oportunidad": "Pendiente de definir la equivalencia bloques-msnm" }
+    ]
+  }
+}

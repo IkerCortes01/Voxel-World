@@ -175,7 +175,7 @@ TEST_CASE("Texto: el motor escribe y dibuja con todo el teclado en sus campos") 
     CHECK(src.find("renderChar(toupper(text[i]), currentX, y, size);") == std::string::npos);
     // Lo del jugador se dibuja tal cual.
     CHECK(src.find("void renderTextoTal(const char* text, float x, float y, float size) {") != std::string::npos);
-    CHECK(src.find("renderTextoTalConSombra(worldName.c_str(), btn.x + 20, btn.y + 15);") != std::string::npos);
+    CHECK(src.find("renderTextoTalConSombra(world.name.c_str(), tx, compacta ? btn.y + btn.height * 0.5f - 10.0f : btn.y + 11.0f);") != std::string::npos);
     CHECK(src.find("renderTextoTal(c.reg.nombre.c_str(), tx, i.cy - 18.0f, 16);") != std::string::npos);
     // Se escribe en UTF-8 y se borra por caracteres enteros, en todos los campos.
     CHECK(src.find("Utf8::anadir(g_gameState->editingWorldNewName, codepoint);") != std::string::npos);

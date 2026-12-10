@@ -337,6 +337,41 @@ public:
             [this](int x,int y,int z){ return world->isLiquid(x,y,z); });
     }
 
+    // ⭐ CUANTO CUERPO HAY BAJO EL AGUA (0..1). Se mira la columna en la que
+    // esta de pie: desde los pies hasta la superficie del liquido, que es la
+    // casilla mas alta con liquido mas lo que este la llena (liquidLevel).
+    float inmersion(const MoveVec3& pos, float height) const {
+        if (height <= 0.0f) return 0.0f;
+        const int x = floorToInt(pos.x), z = floorToInt(pos.z);
+        const int y0 = floorToInt(pos.y), y1 = floorToInt(pos.y + height);
+        float superficie = -1e9f, fondo = 1e9f;
+        for (int y = y0; y <= y1; ++y) {
+            const float nivel = world->liquidLevel(x, y, z);
+            if (nivel <= 0.0f) continue;
+            if ((float)y < fondo) fondo = (float)y;
+            const float tope = (float)y + nivel;
+            if (tope > superficie) superficie = tope;
+        }
+        if (superficie < -1e8f) return 0.0f;
+        // Y si por encima de la cabeza sigue habiendo liquido, esta cubierto.
+        if (world->liquidLevel(x, y1 + 1, z) > 0.0f && superficie >= (float)(y1 + 1) - 0.08f) return 1.0f;
+        const float desde = fondo > pos.y ? fondo : pos.y;
+        const float f = (superficie - desde) / height;
+        return f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
+    }
+
+    // La corriente del liquido que le cubre (la de la casilla mas alta que la tenga).
+    bool corriente(const MoveVec3& pos, float height, float& vx, float& vz) const {
+        const int x = floorToInt(pos.x), z = floorToInt(pos.z);
+        const int y0 = floorToInt(pos.y), y1 = floorToInt(pos.y + height);
+        for (int y = y1; y >= y0; --y) {
+            if (world->liquidLevel(x, y, z) <= 0.0f) continue;
+            if (world->liquidFlow(x, y, z, vx, vz)) return true;
+        }
+        vx = vz = 0.0f;
+        return false;
+    }
+
     bool isOnLadder(const MoveVec3& pos, float height) const {
         return anyBlockInBox(pos, height,
             [this](int x,int y,int z){ return world->isClimbable(x,y,z); });

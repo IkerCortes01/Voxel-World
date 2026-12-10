@@ -231,7 +231,9 @@ TEST_CASE("Pinos: la acicula no se suelta siempre al romperla") {
                     "las hojas nuevas no estan en el case de getDroppedItem: "
                     "caerian al default y se soltarian siempre");
 
-    const std::string cerca = fuente.substr(grupo, 900);
+    // (2600: las cuatro pasaron al grupo de las especies sin rama, unas lineas
+    // mas abajo, que ademas del 20% de hoja da un 15% de palo.)
+    const std::string cerca = fuente.substr(grupo, 2600);
     CHECK(cerca.find("BLOCK_LEAVES_PATULA") != std::string::npos);
     CHECK(cerca.find("BLOCK_LEAVES_PINONERO") != std::string::npos);
     CHECK(cerca.find("BLOCK_LEAVES_ALTURAS") != std::string::npos);
@@ -247,7 +249,7 @@ TEST_CASE("Pinos: cada especie da sus propios tablones") {
 
     const size_t m = fuente.find("LOS CUATRO PINOS NUEVOS: CADA UNO DA SU PROPIO TABLON");
     REQUIRE(m != std::string::npos);
-    const std::string bloque = fuente.substr(m, 2400);
+    const std::string bloque = fuente.substr(m, 3600);
 
     // Las cuatro parejas tronco -> tablon.
     CHECK(bloque.find("BLOCK_PLANKS_PATULA") != std::string::npos);

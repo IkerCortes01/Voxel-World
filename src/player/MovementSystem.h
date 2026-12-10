@@ -49,6 +49,14 @@ private:
     float getTargetSpeed(const MovementState& s) const {
         if (s.isFlying)   return s.isSprinting ? cfg->flySprintSpeed : cfg->flySpeed;
         if (s.isInWater)  return cfg->swimSpeed;
+        // VADEAR: el agua frena, mas cuanto mas cubre (hasta el pecho).
+        if (s.vadeando) {
+            const float cubre = MathUtil::clamp(s.inmersion / cfg->swimEnter, 0.0f, 1.0f);
+            return velocidadEnSeco(s) * (1.0f - cfg->wadeDrag * cubre);
+        }
+        return velocidadEnSeco(s);
+    }
+    float velocidadEnSeco(const MovementState& s) const {
         if (s.isProne && s.onGround) return cfg->proneSpeed;
         if (s.isInspeccion && s.onGround) return cfg->inspeccionSpeed;
         if (s.isSigilo && s.onGround) return cfg->sigiloSpeed;

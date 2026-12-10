@@ -312,12 +312,82 @@ TEST_CASE("Orientacion: colocar, la vista previa y el martillo usan las mismas f
     // El martillo, con clic derecho, sobre una pieza.
     const size_t m = src.find("EL MARTILLO GIRA LA PIEZA");
     REQUIRE(m != std::string::npos);
-    const std::string cuerpo = src.substr(m, 1500);
+    const std::string cuerpo = src.substr(m, 2300);
     CHECK(cuerpo.find("if (esMartillo(state->inventory.getSelectedBlock())) {") != std::string::npos);
-    CHECK(cuerpo.find("const BlockType girada = Formas::siguienteOrientacion(tocada);") != std::string::npos);
+    CHECK(cuerpo.find("const BlockType girada = Formas::giradoPorMartillo(tocada);") != std::string::npos);
     // Dibujar, apuntar y chocar parten de las mismas cajas, con las vecinas.
     CHECK(src.find("const int nCajas = Formas::cajasDePiezaEnMundo(block,") != std::string::npos);
     CHECK(src.find("if (enDiagonal) Formas::puntoEnDiagonal(px, pz);") != std::string::npos);
     CHECK(src.find("const int n = Formas::cajasDeChoque(type, get, c, MAX_PIEZAS_FORMA);") != std::string::npos);
     CHECK(src.find("const int k = Formas::cajasDeChoque(t, [&](int dx, int dy, int dz) {") != std::string::npos);
+}
+
+
+// PEDIDO: "anade que lo del clic derecho del martillo tambien aplique con
+// bloques enteros o con todos los niveles de bloques".
+TEST_CASE("Orientacion: el martillo tambien gira los bloques enteros y todos sus niveles") {
+    REQUIRE(NUM == 50);                            // el catalogo de la mesa no crece
+    REQUIRE(NUM_TODAS <= 64);                      // caben en los 6 bits de la forma
+    int conNiveles = 0;
+    for (int m = 0; m < NUM_MATERIALES; ++m) {
+        const BlockType entero = bloqueDeMaterial(m);
+        for (int nivel = 1; nivel <= 8; ++nivel) {
+            const BlockType b = conNivel(entero, nivel);
+            if (nivel < 8 && b == entero) continue;            // ese bloque no tiene niveles
+            if (nivel < 8) ++conNiveles;
+            INFO("material " << m << " nivel " << nivel);
+            const BlockType p = giradoDeBloque(b);
+            REQUIRE(p != BLOCK_AIR);
+            CHECK(esBloqueGirado(p));
+            CHECK(materialDePieza(p) == m);
+            // Mide lo mismo que el bloque: a lo ancho entero, y de alto su nivel.
+            float c[4][6];
+            REQUIRE(cajasDePieza(p, c) == 1);
+            CHECK(c[0][0] == 0.0f); CHECK(c[0][3] == 1.0f);
+            CHECK(c[0][2] == 0.0f); CHECK(c[0][5] == 1.0f);
+            CHECK((c[0][4] - c[0][1]) == doctest::Approx((nivel >= 8 ? 16 : alturaNivelPx(nivel)) / 16.0f));
+            // Apoyado en el suelo; el techo de hojas, colgado de arriba.
+            if (entero == BLOCK_TECHO_HOJAS && nivel < 8) CHECK(c[0][4] == 1.0f);
+            else CHECK(c[0][1] == 0.0f);
+            // Recien convertido se ve igual que el bloque: al sur y sin diagonal.
+            CHECK(giroDePieza(p) == 0);
+            CHECK_FALSE(diagonalDe(p));
+            // El martillo: ocho orientaciones distintas, y siempre el mismo bloque.
+            std::set<int> vistas;
+            BlockType t = b;
+            for (int golpe = 0; golpe < 8; ++golpe) {
+                t = giradoPorMartillo(t);
+                REQUIRE(t != BLOCK_AIR);
+                vistas.insert((int)t);
+                CHECK(alRecoger(t) == b);                      // al romperlo, el bloque de siempre
+                CHECK(bloqueDeGirado(t) == b);
+            }
+            CHECK(vistas.size() == 8);
+            CHECK(orientacionDe(giradoPorMartillo(b)) == 2);   // el primer golpe: al este
+        }
+    }
+    CHECK(conNiveles >= 7);
+    // Lo que no se gira: el aire, los items, las plantas y lo que no es material.
+    CHECK(giradoPorMartillo(BLOCK_AIR) == BLOCK_AIR);
+    CHECK(giradoPorMartillo(BLOCK_STICK) == BLOCK_AIR);
+    CHECK(giradoPorMartillo(BLOCK_MESA_REFINERIA) == BLOCK_AIR);
+    CHECK(giradoPorMartillo(Compuesto::AgaveRigido::nuevo(Compuesto::FAM_MAGUEY_SISAL, 1, 0)) == BLOCK_AIR);
+    // Las piezas de la mesa siguen como estaban: giran y se recogen sin orientacion.
+    const BlockType escalera = pieza(3, 0, 1, true, true);
+    CHECK_FALSE(esBloqueGirado(escalera));
+    CHECK(alRecoger(escalera) == pieza(3, 0));
+    CHECK(giradoPorMartillo(escalera) == siguienteOrientacion(escalera));
+    // Y la textura de arriba gira con la pieza: cuatro cuartos, la vuelta entera.
+    float u = 0.25f, v = 0.75f;
+    uvGirada(1, u, v);
+    CHECK(u == doctest::Approx(0.75f));
+    CHECK(v == doctest::Approx(0.75f));
+    uvGirada(3, u, v);
+    CHECK(u == doctest::Approx(0.25f));
+    CHECK(v == doctest::Approx(0.75f));
+    const std::string src = leerOri("src/main.cpp");
+    REQUIRE_FALSE(src.empty());
+    CHECK(src.find("state->spawnItem(pos, Formas::alRecoger(blockType));") != std::string::npos);
+    CHECK(src.find("state->spawnItem(cae, Formas::alRecoger(j.tipo));") != std::string::npos);
+    CHECK(src.find("if (cara < 2) Formas::uvGirada(Formas::giroDePieza(block), tu, tv);") != std::string::npos);
 }

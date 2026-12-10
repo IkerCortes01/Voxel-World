@@ -1,0 +1,7 @@
+newmtl colibri
+Ka 1 1 1
+Kd 1 1 1
+Ks 0.15 0.15 0.15
+Ns 40
+map_Kd colibri_atlas.png
+map_d colibri_atlas.png

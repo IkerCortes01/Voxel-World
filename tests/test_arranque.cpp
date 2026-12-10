@@ -140,11 +140,14 @@ TEST_CASE("Arranque: el menu se ensena antes de cargar texturas y terreno") {
     // Se reparte por cuadros en el menu, y se termina de golpe al salir de el:
     // a un mundo nunca se entra con texturas a medias.
     CHECK(src.find("if (g_gameState->screenState != SCREEN_MAIN_MENU) g_cargaDeArranque.todo();") != std::string::npos);
-    CHECK(src.find("else if (++cuadrosVistos > 2) g_cargaDeArranque.paso(0.006);") != std::string::npos);
+    CHECK(src.find("else if (++cuadrosVistos > 2) g_cargaDeArranque.paso(0.004, true);") != std::string::npos);
+    // En el menu los PNG se descomprimen en otro hilo y no se genera terreno que se va a tirar.
+    CHECK(src.find("Predecod::empezar(std::move(rutas));") != std::string::npos);
+    CHECK(src.find("fase = enMenu ? 6 : 4;") != std::string::npos);
     // Y lo ultimo que hace es arrancar los hilos de trabajo, como antes.
     const size_t c = src.find("struct CargaDeArranque {");
     REQUIRE(c != std::string::npos);
-    const std::string carga = src.substr(c, 5200);
+    const std::string carga = src.substr(c, 7500);
     CHECK(carga.find("g_gameState->world.finishInitialGeneration();") != std::string::npos);
     CHECK(carga.find("prewarmItemTextures();") != std::string::npos);
     CHECK(carga.find("g_textureManager->precargarTodasLasCaras();") != std::string::npos);

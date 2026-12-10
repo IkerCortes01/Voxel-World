@@ -62,6 +62,24 @@ inline Color colorNivel(float t) {
     return k < 0.2f ? mezcla(templado, calor, k / 0.2f) : mezcla(calor, rojizo, (k - 0.2f) / 0.8f);
 }
 
+// Lo que el jugador ajusta en OPCIONES > TEMPERATURA y en los velos de
+// pantalla: multiplicadores. Todos a 1, el comportamiento de siempre.
+struct Ajustes {
+    float rapidez = 1.0f;      // lo deprisa que el cuerpo sigue al ambiente
+    float mojado = 1.0f;       // lo que enfria ir mojado
+    float secado = 1.0f;       // lo deprisa que se seca
+    float fuego = 1.0f;        // lo que calienta el fuego cerca
+    float altura = 1.0f;       // lo que enfria la montana
+    float lluvia = 1.0f;       // lo que enfrian la lluvia, la nieve y el viento
+    float agua = 1.0f;         // lo que enfria meterse al agua
+    float moverse = 1.0f;      // lo que calienta moverse
+    float dia = 1.0f;          // lo que calienta el sol del mediodia
+    float bioma = 1.0f;        // lo extremo de los climas
+    // Los efectos en pantalla.
+    float tinte = 1.0f, vineta = 1.0f, temblor = 1.0f, ondulacion = 1.0f, campo = 1.0f;
+};
+inline Ajustes ajustes;
+
 struct Entorno {
     float bioma = 0.5f;            // 0 helado .. 1 muy caluroso (el clima del bioma)
     float hora = 12.0f;            // 0..24
@@ -76,18 +94,19 @@ struct Entorno {
 // La temperatura del sitio en la escala -5..+5.
 inline float ambiente(const Entorno& e) {
     // El bioma: 0.5 templado; los extremos llegan a +-4.
-    float t = (e.bioma - 0.5f) * 8.0f;
+    const Ajustes& a = ajustes;
+    float t = (e.bioma - 0.5f) * 8.0f * a.bioma;
     // El dia: el sol del mediodia calienta, la madrugada enfria.
     const float dia = std::cos((e.hora - 14.0f) / 24.0f * 6.2831853f);   // 1 a las 14 h, -1 a las 2 h
-    t += 1.6f * dia * (0.4f + 0.6f * e.cielo) * (dia > 0.0f ? (1.0f - 0.6f * e.nubes) : 1.0f);
+    t += 1.6f * a.dia * dia * (0.4f + 0.6f * e.cielo) * (dia > 0.0f ? (1.0f - 0.6f * e.nubes) : 1.0f);
     // La altura.
-    if (e.altura > 90.0f) t -= (e.altura - 90.0f) / 30.0f;
+    if (e.altura > 90.0f) t -= (e.altura - 90.0f) / 30.0f * a.altura;
     // Lo que cae y el viento (solo a cielo abierto).
-    t -= e.cielo * (1.2f * e.lluvia + 2.2f * e.nieve + 1.0f * e.viento);
+    t -= e.cielo * a.lluvia * (1.2f * e.lluvia + 2.2f * e.nieve + 1.0f * e.viento);
     // Bajo techo abriga: lleva hacia lo templado (pero no anula un desierto).
     t += (1.0f - e.cielo) * (t < 0.0f ? -t * 0.6f : -t * 0.25f + 0.4f);
-    if (e.enAgua) t -= 2.0f;
-    t += 4.5f * e.fuego;
+    if (e.enAgua) t -= 2.0f * a.agua;
+    t += 4.5f * a.fuego * e.fuego;
     return t < -6.0f ? -6.0f : (t > 6.0f ? 6.0f : t);
 }
 
@@ -103,11 +122,11 @@ struct Estado {
         // (mas rapido con calor o junto al fuego).
         const float moja = e.enAgua ? 1.0f : e.lluvia * e.cielo;
         if (moja > mojado) mojado += (moja - mojado) * (1.0f - std::exp(-dt / 3.0f));
-        else mojado = std::fmax(0.0f, mojado - dt * (1.0f / 60.0f) * (1.0f + std::fmax(0.0f, cuerpo) * 0.4f + 3.0f * e.fuego));
-        float meta = ambiente(e) - 2.0f * mojado * (e.enAgua ? 0.0f : 1.0f);
+        else mojado = std::fmax(0.0f, mojado - dt * (1.0f / 60.0f) * ajustes.secado * (1.0f + std::fmax(0.0f, cuerpo) * 0.4f + 3.0f * e.fuego));
+        float meta = ambiente(e) - 2.0f * ajustes.mojado * mojado * (e.enAgua ? 0.0f : 1.0f);
         // Moverse calienta un poco.
-        meta += std::fmin(1.0f, rapidez / 6.0f) * 0.6f;
-        const float tau = (meta < cuerpo ? 40.0f / (1.0f + mojado) : 40.0f);
+        meta += std::fmin(1.0f, rapidez / 6.0f) * 0.6f * ajustes.moverse;
+        const float tau = (meta < cuerpo ? 40.0f / (1.0f + mojado) : 40.0f) / std::fmax(0.05f, ajustes.rapidez);
         cuerpo += (meta - cuerpo) * (1.0f - std::exp(-dt / tau));
         if (cuerpo < -5.0f) cuerpo = -5.0f;
         if (cuerpo > 5.0f) cuerpo = 5.0f;
@@ -142,6 +161,12 @@ inline Efectos efectos(float t) {
         f.ondulacion = a >= 2.5f ? std::fmin(1.0f, (a - 2.5f) / 2.5f) : 0.0f;
         f.campo = 2.5f * k;            // con calor se abre y se marea
     }
+    const Ajustes& j = ajustes;
+    f.tinte[3] = std::fmin(1.0f, f.tinte[3] * j.tinte);
+    f.vineta = std::fmin(1.0f, f.vineta * j.vineta);
+    f.temblor = std::fmin(1.0f, f.temblor * j.temblor);
+    f.ondulacion = std::fmin(1.0f, f.ondulacion * j.ondulacion);
+    f.campo *= j.campo;
     return f;
 }
 

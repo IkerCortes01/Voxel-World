@@ -93,6 +93,39 @@ public:
     const CaveGenerator&    Caves()   const { return caves;   }
 
     // ========================================================================
+    // ⭐ LO QUE LAS CUEVAS CLASICAS NECESITAN SABER DE LA COLUMNA
+    // ========================================================================
+    // TIERRA SECA = donde un gusano o un barranco puede atravesar la
+    // superficie y dejar una boca abierta. Se excluye todo lo que tiene agua
+    // encima o al lado:
+    //   - mar y playa (el agua del mar entraria por la boca),
+    //   - cauce, lago y orilla de rio (riverStrength > 0),
+    //   - costa rocosa,
+    //   - y lo que este a menos de 3 bloques sobre el mar.
+    // Ademas, la boca solo se abre POR ENCIMA del nivel del mar (ver
+    // CuevasClasicas::TallarColumna), asi que ni con un mar al lado puede
+    // colarse agua.
+    //
+    // Es static y publica para que los tests usen EXACTAMENTE la misma regla
+    // que el generador (tests/test_cuevas_clasicas.cpp).
+    static CuevasClasicas::Columna InfoCuevasClasicas(const ColumnData& col,
+                                                      int surfaceY) {
+        CuevasClasicas::Columna c;
+        c.surfaceY  = surfaceY;
+        c.nivelMar  = SEA_LEVEL;
+        c.caveMinY  = CaveGenerator::CAVE_MIN_Y;
+        c.margen    = CaveGenerator::SURFACE_MARGIN;
+        c.losaLecho = CaveGenerator::LOSA_LECHO;
+        c.esLecho   = col.isRiverBed;
+        c.cercaAgua = col.riverStrength > 0.0f || col.lakeLevel >= 0;
+        c.sueloSeco = !col.isOcean && !col.isBeach && !col.isRiverBed &&
+                      !col.rockyShore && col.lakeLevel < 0 &&
+                      col.riverStrength <= 0.0f &&
+                      surfaceY >= SEA_LEVEL + 3;
+        return c;
+    }
+
+    // ========================================================================
     // GENERAR UNA COLUMNA
     // ========================================================================
     // writer      : destino de escritura (ver ArrayChunkWriter)
@@ -134,7 +167,34 @@ public:
         // --------------------------------------------------------------------
         const int subsurfaceStart = surfaceY - def.subsurfaceDepth;
 
+        // ====================================================================
+        // ⭐ CUEVAS CLASICAS: el perfil de la columna, de una vez
+        // ====================================================================
+        // PEDIDO: "cuevas como las de minecraft en versiones viejas, con
+        // entradas abiertas" + "grietas gigantes mas realistas y con erosion".
+        // Los gusanos y barrancos (CuevasClasicas.h) se tallan por COLUMNA, no
+        // por voxel: una sola pasada sobre los nodos cercanos rellena que cota
+        // es tunel, barranco o canchal de grava. Donde se puede abrir boca lo
+        // decide InfoCuevasClasicas (arriba).
+        const CuevasClasicas::Columna infoClasica = InfoCuevasClasicas(col, surfaceY);
+        CuevasClasicas::Perfil perfilClasico;
+        caves.Clasicas().TallarColumna(worldX, worldZ, infoClasica, perfilClasico);
+
+        // Celda de abajo ya hueca: la grava del canchal no se pone sobre un
+        // hueco (quedaria colgando); ahi se deja aire.
+        bool huecoDebajo = false;
+
         for (int y = bedrockTop + 1; y <= surfaceY && y < worldHeight; ++y) {
+            const uint8_t clasica = perfilClasico.en(y);
+            if (clasica == CuevasClasicas::GRAVA && !huecoDebajo) {
+                writer.Set(lx, y, lz, Blocks::GRAVEL);
+                huecoDebajo = false;
+                continue;
+            }
+            const bool hueco = clasica != CuevasClasicas::NADA ||
+                               caves.IsCave((float)worldX, y, (float)worldZ, surfaceY,
+                                            col.isRiverBed);
+            huecoDebajo = hueco;
             // --- ETAPA 9: CUEVAS ---
             // Se consultan ANTES de colocar el bloque: si hay cueva, se deja
             // aire.
@@ -157,8 +217,11 @@ public:
             // no vacie la losa de roca que sostiene el agua del cauce (ver
             // CaveGenerator::LOSA_LECHO). Mas abajo de esa losa la cueva sigue
             // permitida: se puede pasar por debajo de un rio.
-            if (caves.IsCave((float)worldX, y, (float)worldZ, surfaceY,
-                             col.isRiverBed)) {
+            //
+            // ⭐ `hueco` (arriba) junta la red de ruido (IsCave) con los
+            // gusanos y barrancos clasicos: los dos se inundan con las mismas
+            // reglas (mar encima o lago subterraneo).
+            if (hueco) {
                 // ============================================================
                 // ⭐ CUEVA BAJO EL MAR: SE INUNDA
                 // ============================================================
@@ -222,24 +285,40 @@ public:
             }
             else {
                 // --- SUPERFICIE ---
-                if (col.isRiverBed) {
-                    // ---- LECHO DE RIO ----
-                    // El lecho es de ARENA. La arcilla aparece solo en
-                    // vetas escasas dentro del cauce mas profundo, en vez
-                    // de tapizar el rio entero: asi conserva valor como
-                    // recurso que hay que buscar.
-                    //
-                    // Dos condiciones simultaneas la hacen rara:
-                    //   - estar muy cerca del centro del cauce (>0.80)
-                    //   - caer dentro de una veta de ruido de alta frecuencia
-                    block = Blocks::SAND;
-
-                    if (col.riverStrength > 0.80f) {
-                        const float clayVein = Noise::valueAt2D(
-                            seed + 4177291, worldX, worldZ);
-                        // ~22% de las columnas del centro -> arcilla.
-                        if (clayVein > 0.78f) block = Blocks::CLAY;
+                if (col.rockyShore) {
+                    // ---- COSTA ROCOSA: roca viva, con canchales de grava ----
+                    const float canto = Noise::valueAt2D(seed + 4177305, worldX, worldZ);
+                    block = canto > 0.72f ? Blocks::GRAVEL : Blocks::STONE;
+                } else if (col.isRiverBed) {
+                    // ---- LECHO DE RIO O DE LAGO ----
+                    // ⭐ PEDIDO: "que el agua no necesariamente necesite un
+                    // bloque de arena o arcilla o grava para generar el cuerpo
+                    // de agua". El lecho era SIEMPRE arena: un rio cruzando un
+                    // bosque iba por una zanja de playa. Ahora el fondo es del
+                    // material del sitio:
+                    //   montana o ladera fuerte .. roca, con grava donde se junta
+                    //   desierto, playa ........... arena (es lo que hay)
+                    //   lo demas .................. el SUELO del bioma (tierra, casi
+                    //       siempre), con bancos de arena y de grava sueltos
+                    // La arcilla sigue siendo escasa: vetas en el centro del cauce.
+                    const float banco = Noise::fbmSimplex2D(seed + 4177300, (float)worldX * 0.045f, (float)worldZ * 0.045f, 2);
+                    const bool montana = col.biome == BIOME_MOUNTAINS || col.biome == BIOME_MOUNTAIN_PEAKS || col.slope > 0.5f;
+                    if (montana) {
+                        block = banco > 0.10f ? Blocks::GRAVEL : Blocks::STONE;
+                    } else if (def.surfaceBlock == Blocks::SAND) {
+                        block = Blocks::SAND;
+                    } else {
+                        block = def.subsurfaceBlock;
+                        if (banco > 0.34f) block = Blocks::SAND;
+                        else if (banco < -0.38f) block = Blocks::GRAVEL;
+                        if (col.riverStrength > 0.80f) {
+                            const float clayVein = Noise::valueAt2D(seed + 4177291, worldX, worldZ);
+                            if (clayVein > 0.78f) block = Blocks::CLAY;
+                        }
                     }
+                } else if (col.isBeach && col.climate.temperature < 0.28f) {
+                    // Las playas de clima frio son de grava, no de arena.
+                    block = Blocks::GRAVEL;
                 } else if (col.isOcean) {
                     block = def.underwaterBlock;
                 } else {
@@ -301,7 +380,9 @@ public:
         // el bucle de aire NO la sobrescriba.
         int riverWaterTop = -1;
         // Rellena desde la superficie del terreno hasta el nivel del mar.
-        if (surfaceY < SEA_LEVEL) {
+        // (Un rio con la lamina por encima del mar no es mar aunque su fondo
+        // baje de la cota 62: va por la rama del rio, hasta SU cota.)
+        if (surfaceY < SEA_LEVEL && !(col.isRiverBed && col.lakeLevel < 0 && col.riverLevel > SEA_LEVEL)) {
             const int waterTop = (SEA_LEVEL < worldHeight - 1) ? SEA_LEVEL : worldHeight - 1;
 
             // ⭐ LA FRANJA DE ORILLA: DONDE ROMPEN LAS OLAS
@@ -335,15 +416,12 @@ public:
         // que es lo que hace que el rio siga la pendiente del valle en vez
         // de quedar como una zanja seca.
         else if (col.isRiverBed) {
-            // ---- AGUA DEL RIO (GARANTIZADA) ----
-            // Un cauce SIEMPRE lleva agua: como minimo un bloque. Antes la
-            // profundidad salia de truncar strength*3.75 a entero, asi que
-            // el borde del cauce podia quedar en 0 y el rio se veia seco.
-            int depth = (int)(col.riverStrength
-                            * TerrainGen::RiverGenerator::RIVER_DEPTH * 0.75f);
-            if (depth < 1) depth = 1;          // <- garantia de agua
-
-            const int riverTop = surfaceY + depth;
+            // ---- AGUA DEL RIO: HASTA SU COTA ----
+            // El rio tiene su lamina (ColumnData::riverLevel, ver
+            // TerrainGenerator::ApplyRiver), la misma para las columnas de
+            // alrededor: ya no es "tantos bloques sobre el fondo de cada una",
+            // que hacia escalones de agua. Un LAGO se llena hasta la suya.
+            const int riverTop = col.lakeLevel >= 0 ? col.lakeLevel : col.riverLevel;
             const int top = (riverTop < worldHeight - 1) ? riverTop : worldHeight - 1;
 
             // ---- LA DIRECCION DE LA CORRIENTE ----
@@ -358,14 +436,10 @@ public:
             // que es lo que importa: dos celdas vecinas del mismo rio apuntan
             // al mismo sitio en vez de contradecirse.
             uint16_t dirCorriente = Compuesto::Agua::SIN_CORRIENTE;
-            {
-                const float sN = terrain.Rivers().GetRiverStrength((float)worldX, (float)(worldZ - 2), col.climate);
-                const float sS = terrain.Rivers().GetRiverStrength((float)worldX, (float)(worldZ + 2), col.climate);
-                const float sE = terrain.Rivers().GetRiverStrength((float)(worldX + 2), (float)worldZ, col.climate);
-                const float sO = terrain.Rivers().GetRiverStrength((float)(worldX - 2), (float)worldZ, col.climate);
-
-                const float gradZ = sS - sN;   // >0: el cauce crece hacia +Z
-                const float gradX = sE - sO;
+            if (col.lakeLevel < 0) {
+                // A lo largo del cauce (RiverGenerator::GetFlow), no hacia su centro.
+                float gradX = 0.0f, gradZ = 0.0f;
+                terrain.Rivers().GetFlow((float)worldX, (float)worldZ, gradX, gradZ);
 
                 if (fabsf(gradX) > fabsf(gradZ)) {
                     dirCorriente = (gradX > 0.0f) ? Compuesto::Agua::HACIA_ESTE
@@ -377,7 +451,7 @@ public:
             }
 
             for (int y = surfaceY + 1; y <= top; ++y) {
-                if (y == top) {
+                if (y == top && col.lakeLevel < 0) {
                     // La lamina de arriba: un bloque completo, con corriente.
                     BlockType agua = Compuesto::Agua::nuevo(Compuesto::Agua::LLENA);
                     agua = Compuesto::Agua::conCorriente(agua, dirCorriente);
@@ -408,7 +482,10 @@ public:
         // --------------------------------------------------------------------
         // 6. NIEVE en picos
         // --------------------------------------------------------------------
-        if (def.isSnowy && !col.isOcean && surfaceY + 1 < worldHeight) {
+        // (Si un gusano o un barranco abrio la superficie, no se tapa la boca
+        // con nieve.)
+        if (def.isSnowy && !col.isOcean && surfaceY + 1 < worldHeight &&
+            perfilClasico.en(surfaceY) == CuevasClasicas::NADA) {
             // Linea de nieve difusa: no todos los picos se cubren a la misma
             // altura exacta.
             const float snowNoise = Noise::fbmSimplex2D(seedSurface(),

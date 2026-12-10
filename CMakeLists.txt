@@ -36,6 +36,15 @@ set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 # inofensivo -- Release no la usa.
 if (MSVC)
     add_compile_options($<$<CONFIG:Debug>:/fsanitize=address>)
+    # ⭐ SIMBOLOS TAMBIEN EN RELEASE (2026-12-05). /Zi solo escribe el .pdb
+    # aparte: el codigo maquina es el mismo (/OPT:REF e /OPT:ICF devuelven lo
+    # que /DEBUG desactivaria). Sin ellos el perfilador por muestreo
+    # (src/Muestreo.h) y los volcados de un fallo solo ven direcciones.
+    add_compile_options($<$<CONFIG:Release>:/Zi>)
+    # main.cpp con simbolos pasa del limite de secciones de un .obj (C1128).
+    # /bigobj solo cambia el formato del archivo objeto, no el codigo.
+    add_compile_options(/bigobj)
+    add_link_options($<$<CONFIG:Release>:/DEBUG:FULL> $<$<CONFIG:Release>:/OPT:REF> $<$<CONFIG:Release>:/OPT:ICF>)
 endif()
 
 # Output directories

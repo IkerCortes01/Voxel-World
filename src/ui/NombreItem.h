@@ -1,8 +1,10 @@
 #pragma once
 
+#include "../Quimica.h"
 #include "../BlockType.h"
 #include "../BloqueCompuesto.h"
 #include "../Formas.h"
+#include "../Minerales.h"
 #include <string>
 #include <unordered_map>
 
@@ -187,6 +189,7 @@ inline const char* nombreDeBase(BlockType t) {
         case BLOCK_MAGUEY_SISAL_PENCA:      return "PENCA DE MAGUEY SISAL";
         case BLOCK_AGAVE_FOURCROYDES_PENCA: return "PENCA DE AGAVE FOURCROYDES";
         case BLOCK_AGAVE_AMERICANA_PENCA:   return "PENCA DE AGAVE AMERICANA";
+        case BLOCK_MAGUEY_TOBAZICHE_PENCA:  return "PENCA DE TOBAZICHE";
         case BLOCK_FLOR_CEMPASUCHIL:        return "CEMPASUCHIL";
         case BLOCK_FLOR_NOCHEBUENA:         return "NOCHEBUENA";
         case BLOCK_FLOR_COSMOS:             return "COSMOS";
@@ -203,7 +206,7 @@ inline const char* nombreDeBase(BlockType t) {
         case BLOCK_PEDAZO_OBSIDIANA:   return "OBSIDIANA";
         case BLOCK_PEDAZO_CALIZA:      return "PEDAZO DE CALIZA";
         case BLOCK_PEDAZO_TIERRA:      return "TERRON DE TIERRA";
-        case BLOCK_PEDAZO_COBRE:       return "COBRE CRUDO";
+        case BLOCK_PEDAZO_COBRE:       return "PEPITA DE COBRE";
         case BLOCK_PEDAZO_GOETHITA:    return "GOETHITA";
         case BLOCK_PEDAZO_HEMATITE:    return "HEMATITA";
         case BLOCK_PEDAZO_LIMONITA:    return "LIMONITA";
@@ -213,6 +216,7 @@ inline const char* nombreDeBase(BlockType t) {
         // --- Materiales ---
         case BLOCK_DIRT_POWDER:        return "POLVO DE TIERRA";
         case BLOCK_STICK:              return "PALO";
+        case BLOCK_PALOS_SUELO:        return "PALOS CAIDOS";
         case BLOCK_COAL_ITEM:          return "CARBON";
         case BLOCK_RAW_ZINC:           return "ZINC CRUDO";
         case BLOCK_RAW_COPPER:         return "COBRE CRUDO";
@@ -241,6 +245,62 @@ inline const char* nombreDeBase(BlockType t) {
         case BLOCK_HORNO:              return "HORNO DE BARRO";
         case BLOCK_MESA_REFINERIA:     return "MESA DE REFINERIA";
         case BLOCK_HORNO_ENCENDIDO:    return "HORNO DE BARRO ENCENDIDO";
+        case BLOCK_HORNO_ESTE: case BLOCK_HORNO_SUR: case BLOCK_HORNO_OESTE:
+                                       return "HORNO DE BARRO";
+        case BLOCK_HORNO_ENCENDIDO_ESTE: case BLOCK_HORNO_ENCENDIDO_SUR: case BLOCK_HORNO_ENCENDIDO_OESTE:
+                                       return "HORNO DE BARRO ENCENDIDO";
+        // Lo que sale del horno.
+        case BLOCK_LINGOTE_COBRE:      return "LINGOTE DE COBRE";
+        case BLOCK_LINGOTE_ZINC:       return "LINGOTE DE ZINC";
+        case BLOCK_LINGOTE_LATON:      return "LINGOTE DE LATON";
+        case BLOCK_LINGOTE_HIERRO:     return "LINGOTE DE HIERRO";
+        case BLOCK_LINGOTE_ACERO:      return "LINGOTE DE ACERO";
+        case BLOCK_CAL:                return "CAL";
+        case BLOCK_CENIZA:             return "CENIZA";
+        case BLOCK_MORTERO:            return "MORTERO";
+        case BLOCK_LADRILLO_BARRO:     return "LADRILLO DE BARRO";
+        case BLOCK_PIRITA:             return "PIRITA";
+        case BLOCK_PEDAZO_ARCILLA:     return "PEDAZO DE ARCILLA";
+        case BLOCK_PLANKS_MEZQUITE:        return "TABLONES DE MEZQUITE";
+        case BLOCK_WOOD_DALBERGIA:         return "TRONCO DE DALBERGIA";
+        case BLOCK_WOOD_DALBERGIA_DENTRO:  return "DALBERGIA POR DENTRO";
+        case BLOCK_LEAVES_DALBERGIA:       return "HOJAS DE DALBERGIA";
+        case BLOCK_PLANKS_DALBERGIA:       return "TABLONES DE DALBERGIA";
+        case BLOCK_WOOD_CAMPECHE:          return "TRONCO DE CAMPECHE";
+        case BLOCK_WOOD_CAMPECHE_DENTRO:   return "CAMPECHE POR DENTRO";
+        case BLOCK_LEAVES_CAMPECHE:        return "HOJAS DE CAMPECHE";
+        case BLOCK_PLANKS_CAMPECHE:        return "TABLONES DE CAMPECHE";
+        case BLOCK_WOOD_PARKINSONIA:        return "TRONCO DE PARKINSONIA";
+        case BLOCK_WOOD_PARKINSONIA_DENTRO: return "PARKINSONIA POR DENTRO";
+        case BLOCK_LEAVES_PARKINSONIA:      return "HOJAS DE PARKINSONIA";
+        case BLOCK_PLANKS_PARKINSONIA:      return "TABLONES DE PARKINSONIA";
+        case BLOCK_WOOD_GUAYACAN:           return "TRONCO DE GUAYACAN";
+        case BLOCK_WOOD_GUAYACAN_DENTRO:    return "GUAYACAN POR DENTRO";
+        case BLOCK_LEAVES_GUAYACAN:         return "HOJAS DE GUAYACAN";
+        case BLOCK_PLANKS_GUAYACAN:         return "TABLONES DE GUAYACAN";
+        case BLOCK_BASALTO:                 return "BASALTO";
+        case BLOCK_HACHA_COBRE:            return "HACHA DE COBRE";
+        case BLOCK_PICO_COBRE:             return "PICO DE COBRE";
+        case BLOCK_PICO_HIERRO:            return "PICO DE HIERRO";
+        case BLOCK_SMITHSONITA:            return "SMITHSONITA";
+        case BLOCK_MINERAL_HIERRO:         return "MINERAL DE HIERRO";
+        case BLOCK_MINERAL_ESCANDIO:       return "MINERAL DE ESCANDIO";
+        case BLOCK_MINERAL_TITANIO:        return "MINERAL DE TITANIO";
+        case BLOCK_MINERAL_VANADIO:        return "MINERAL DE VANADIO";
+        case BLOCK_MINERAL_CROMO:          return "MINERAL DE CROMO";
+        case BLOCK_MINERAL_MANGANESO:      return "MINERAL DE MANGANESO";
+        case BLOCK_MINERAL_COBALTO:        return "MINERAL DE COBALTO";
+        case BLOCK_MINERAL_NIQUEL:         return "MINERAL DE NIQUEL";
+        case BLOCK_MARTILLO_COBRE:         return "MARTILLO DE COBRE";
+        case BLOCK_ACERO_HEMATITA_MAGNETITA: return "ACERO DE HEMATITA Y MAGNETITA";
+        case BLOCK_ACERO_LIMONITA_HEMATITA:  return "ACERO DE LIMONITA Y HEMATITA";
+        case BLOCK_ACERO_LIMONITA_MAGNETITA: return "ACERO DE LIMONITA Y MAGNETITA";
+        case BLOCK_ACERO_MAGNETITA_PIRITA:   return "ACERO DE MAGNETITA Y PIRITA";
+        case BLOCK_ACERO_PIRITA_LIMONITA:    return "ACERO DE PIRITA Y LIMONITA";
+        case BLOCK_WOOD_MEZQUITE:        return "TRONCO DE MEZQUITE";
+        case BLOCK_WOOD_MEZQUITE_DENTRO: return "MEZQUITE POR DENTRO";
+        case BLOCK_LEAVES_MEZQUITE:      return "HOJAS DE MEZQUITE";
+        case BLOCK_PEDAZO_MAGNETITA:   return "MAGNETITA";
 
         // --- Tazones ---
         case BLOCK_TAZON_PINO:            return "TAZON DE PINO";
@@ -302,6 +362,8 @@ inline const char* nombreDeFamilia(Compuesto::Familia f) {
         case Compuesto::FAM_MAGUEY_SISAL:      return "MAGUEY SISAL";
         case Compuesto::FAM_AGAVE_FOURCROYDES: return "AGAVE FOURCROYDES";
         case Compuesto::FAM_AGAVE_AMERICANA:   return "AGAVE AMERICANA";
+        case Compuesto::FAM_MAGUEY_TOBAZICHE:  return "MAGUEY TOBAZICHE";
+        case Compuesto::FAM_CRISTAL_MINERAL:   return "CRISTAL DE MINERAL";
         default:                           return nullptr;
     }
 }
@@ -328,10 +390,14 @@ inline const char* nombreDeCapa(BlockType base) {
 
 inline const char* nombreDeItem(BlockType t) {
     if (t == BLOCK_AIR) return nullptr;
+    // Los 5000 de la quimica se llaman por lo que son (Quimica.h).
+    if (Quimica::enRango(t)) return Quimica::nombre(t);
     // Una pieza de la mesa de refineria se llama como su forma.
     if (Formas::esPieza(t)) return Formas::forma(Formas::formaDePieza(t)).nombre;
     // Una flor plantada se llama como su flor, tenga la edad que tenga.
     if (Compuesto::Flor::esFlor(t)) return nombreDeBase(itemDeFlor((int)Compuesto::Flor::especieDe(t)));
+    // Un cristal de mineral se llama por su especie.
+    if (Mineral::esCristal(t)) return Mineral::nombreDeCristal(Mineral::especieDe(t));
     if (Compuesto::esCompuesto(t)) return nombreDeFamilia(Compuesto::familiaDe(t));
     if (esCeldaDeCapas(t))         t = materialAbajo(t);
     if (esNivelParcial(t)) {

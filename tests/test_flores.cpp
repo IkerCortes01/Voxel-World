@@ -209,7 +209,7 @@ TEST_CASE("Pinas: solo las dan los pinos; ni el encino ni el oyamel") {
         if (esNivelParcial(b) || !esHojaDeArbol(b)) continue;
         if (!daPinas(b)) ++sinPina;
     }
-    CHECK(sinPina == 2);
+    CHECK(sinPina == 7);          // encino, oyamel, mezquite, dalbergia, campeche, parkinsonia y guayacan
 }
 
 TEST_CASE("Pinas: es un item con nombre e imagen, que se deja en el suelo") {

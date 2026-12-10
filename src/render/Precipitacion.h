@@ -39,6 +39,17 @@ constexpr float ALTO = 26.0f;       // la columna de gotas, en bloques
 constexpr float DEBAJO = 9.0f;      // cuanto baja por debajo del ojo
 constexpr int MAX_GOTAS = 3200;
 
+// Lo que el jugador ajusta en OPCIONES > PRECIPITACION. Todo a 1 (y la noche
+// a 0,25), lo de siempre. Solo cambia lo que se VE: cuanto llueve de verdad
+// lo decide el clima (y su seccion).
+struct Ajustes {
+    float cuanto[4] = { 1.0f, 1.0f, 1.0f, 1.0f };   // lluvia, granizo, nieve, polvo
+    float velocidad = 1.0f, largo = 1.0f, opacidad = 1.0f;
+    float deriva = 1.0f, meceo = 1.0f;
+    float noche = 0.25f;                            // lo que se ven sin luz
+};
+inline Ajustes ajustes;
+
 // Un trazo: de (x0,y0,z0) a (x1,y1,z1), con su color y opacidad. Para lo que
 // se dibuja como punto (granizo, nieve) los dos extremos coinciden.
 struct Trazo {
@@ -126,7 +137,8 @@ struct MascaraNube {
 inline int generar(const Entrada& e, const Techos& techos, Trazo* out, int max) {
     int n = 0;
     const float tf = (float)std::fmod(e.t, 10000.0);
-    const float brillo = 0.25f + 0.75f * e.luz;
+    const Ajustes& aj = ajustes;
+    const float brillo = aj.noche + (1.0f - aj.noche) * e.luz;
     MascaraNube mascara;
     const bool porNube = e.nubeCob >= 0.0f;
     if (porNube) mascara.calcular(e);
@@ -134,17 +146,17 @@ inline int generar(const Entrada& e, const Techos& techos, Trazo* out, int max) 
     struct Clase { float cuanto; int maximo; float velocidad; float largo; float r, g, b, a; uint32_t sal; };
     const Clase clases[4] = {
         // lluvia: rayas de 0,9 bloques que bajan a 16 bloques/s
-        { e.agua,    1400, 16.0f, 0.9f, 0.70f, 0.76f, 0.86f, 0.55f, 0x1234567u },
+        { e.agua,    1400, 16.0f * aj.velocidad, 0.9f * aj.largo, 0.70f, 0.76f, 0.86f, 0.55f, 0x1234567u },
         // granizo: bolitas, 22 bloques/s
-        { e.granizo,  700, 22.0f, 0.0f, 0.92f, 0.95f, 1.00f, 0.90f, 0x2468aceu },
+        { e.granizo,  700, 22.0f * aj.velocidad, 0.0f, 0.92f, 0.95f, 1.00f, 0.90f, 0x2468aceu },
         // nieve: copos a 1,6 bloques/s
-        { e.nieve,   1600,  1.6f, 0.0f, 0.97f, 0.98f, 1.00f, 0.85f, 0x369cf03u },
+        { e.nieve,   1600,  1.6f * aj.velocidad, 0.0f, 0.97f, 0.98f, 1.00f, 0.85f, 0x369cf03u },
         // polvo: rayas pardas que viajan con el viento
         { e.polvo,    900,  0.6f, 0.0f, 0.70f, 0.56f, 0.38f, 0.50f, 0x48d159eu },
     };
     for (int c = 0; c < 4; ++c) {
         const Clase& k = clases[c];
-        const int cuantas = (int)(k.cuanto * (float)k.maximo);
+        const int cuantas = (int)(k.cuanto * aj.cuanto[c] * (float)k.maximo);
         for (int i = 0; i < cuantas && n < max; ++i) {
             const uint32_t s = (uint32_t)i * 0x9E3779B1u ^ k.sal;
             const float ox = azar(s) * LADO, oz = azar(s ^ 0x55u) * LADO;
@@ -153,11 +165,11 @@ inline int generar(const Entrada& e, const Techos& techos, Trazo* out, int max) 
             float caida = std::fmod(fase * ALTO + tf * k.velocidad * (0.85f + 0.3f * azar(s ^ 0x3u)), ALTO);
             // La deriva del viento: en lo que tarda en caer, se desplaza.
             const float tCaida = caida / (k.velocidad > 0.01f ? k.velocidad : 0.01f);
-            float dx = e.vientoX * tCaida * (c == 3 ? 1.0f : 0.5f);
-            float dz = e.vientoZ * tCaida * (c == 3 ? 1.0f : 0.5f);
+            float dx = e.vientoX * tCaida * (c == 3 ? 1.0f : 0.5f * aj.deriva);
+            float dz = e.vientoZ * tCaida * (c == 3 ? 1.0f : 0.5f * aj.deriva);
             if (c == 2) {   // la nieve se mece
-                dx += 0.6f * std::sin(tf * 1.3f + fase * 31.0f);
-                dz += 0.6f * std::cos(tf * 1.1f + fase * 17.0f);
+                dx += 0.6f * aj.meceo * std::sin(tf * 1.3f + fase * 31.0f);
+                dz += 0.6f * aj.meceo * std::cos(tf * 1.1f + fase * 17.0f);
             }
             if (c == 3) {   // el polvo va casi horizontal y a rafagas
                 const float a = std::fmod(fase * 40.0f + tf * 9.0f, 40.0f) - 20.0f;
@@ -194,7 +206,8 @@ inline int generar(const Entrada& e, const Techos& techos, Trazo* out, int max) 
             }
             // Se apagan arriba y abajo de la columna, para que no se vea el corte.
             const float borde = std::fmin(caida / 3.0f, (ALTO - caida) / 3.0f);
-            const float a = k.a * (borde < 1.0f ? (borde > 0.0f ? borde : 0.0f) : 1.0f);
+            float a = k.a * aj.opacidad * (borde < 1.0f ? (borde > 0.0f ? borde : 0.0f) : 1.0f);
+            if (a > 1.0f) a = 1.0f;
             o.r = k.r * brillo; o.g = k.g * brillo; o.b = k.b * brillo; o.a = a;
             if (c == 3) { o.r = k.r * (0.4f + 0.6f * e.luz); o.g = k.g * (0.4f + 0.6f * e.luz); o.b = k.b * (0.4f + 0.6f * e.luz); }
         }

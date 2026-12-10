@@ -93,6 +93,7 @@ add_executable(voxel_tests
     test_planta_en_agua.cpp
     test_recoger_con_f.cpp
     test_opciones.cpp
+    test_inmediato.cpp
     test_pecari_ragdoll.cpp
     test_pecari_heridas.cpp
     test_pecari_cara.cpp
@@ -127,7 +128,30 @@ add_executable(voxel_tests
     test_maguey_espadin.cpp
     test_magueyes_roseta.cpp
     test_formas.cpp
+    test_agua_ligera.cpp
+    test_agua_real.cpp
     test_orientacion.cpp
+    test_charcos.cpp
+    test_horno.cpp
+    test_minerales_cristal.cpp
+    test_barro_al_sol.cpp
+    test_mezquite_hacha.cpp
+    test_anadidos.cpp
+    test_quimica.cpp
+    test_quimica_900.cpp
+    test_materia.cpp
+    test_vhfe.cpp
+    test_catalogo_creativo.cpp
+    test_espuma.cpp
+    test_hierba_3d.cpp
+    test_suelto_en_suelo.cpp
+    test_cesped_denso.cpp
+    test_musgo_enredadera.cpp
+    test_musgo_gpu.cpp
+    test_pisada_pasto.cpp
+    test_calidad_adaptativa.cpp
+    test_cuevas_clasicas.cpp
+    test_hidrografia.cpp
     test_flores.cpp
     test_arranque.cpp
     test_celdas_juntas.cpp

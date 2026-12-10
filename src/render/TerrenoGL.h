@@ -81,6 +81,7 @@ typedef void (APIENTRY *PFN_glUniform1i)(GLint, GLint);
 typedef void (APIENTRY *PFN_glUniform1f)(GLint, GLfloat);
 typedef void (APIENTRY *PFN_glUniform2f)(GLint, GLfloat, GLfloat);
 typedef void (APIENTRY *PFN_glUniform3f)(GLint, GLfloat, GLfloat, GLfloat);
+typedef void (APIENTRY *PFN_glUniform4fv)(GLint, GLsizei, const GLfloat*);
 typedef void (APIENTRY *PFN_glBindAttribLocation)(GLuint, GLuint, const char*);
 typedef void (APIENTRY *PFN_glVertexAttribPointer)(GLuint, GLint, GLenum, GLboolean, GLsizei, const void*);
 typedef void (APIENTRY *PFN_glEnableVertexAttribArray)(GLuint);
@@ -119,6 +120,7 @@ inline PFN_glUniform1i               pglUniform1i = nullptr;
 inline PFN_glUniform1f               pglUniform1f = nullptr;
 inline PFN_glUniform2f               pglUniform2f = nullptr;
 inline PFN_glUniform3f               pglUniform3f = nullptr;
+inline PFN_glUniform4fv              pglUniform4fv = nullptr;   // opcional (la mata que se mueve)
 inline PFN_glBindAttribLocation      pglBindAttribLocation = nullptr;
 inline PFN_glVertexAttribPointer     pglVertexAttribPointer = nullptr;
 inline PFN_glEnableVertexAttribArray pglEnableVertexAttribArray = nullptr;
@@ -151,14 +153,120 @@ out vec2 vUV;
 out vec3 vColor;
 flat out float vCapa;
 out vec3 vOjo;
+out float vEspuma;      // la espuma de la cresta de la ola (0 = nada)
+out vec2 vMundo;        // donde cae el fragmento, para el grano de la espuma
+
+// VHFE: el oleaje del agua. x = la altura de la ola en bloques (0 = no es el
+// pase del agua), y = el tiempo.
+uniform vec2 uOla;
+
+// La mata de pasto que se mueve (ver main).
+uniform float uCapaMata;      // la capa de su textura en el array; -1 = no hay
+uniform float uCapaHoja;      // la de las briznas 3D (#hoja_pasto); -1 = no hay
+uniform float uTiempoMata;
+uniform int   uNumEmpuje;
+uniform vec4  uEmpuje[16];    // quien la aparta: xyz y radio (radio < 0: esfera, el cuerpo hueso a hueso)
 
 void main() {
     // Se usan las matrices de la tuberia fija: el resto del motor las sigue
     // moviendo con glTranslatef/glRotatef y asi no hay dos verdades sobre
     // donde esta la camara. En un contexto de compatibilidad siguen ahi.
-    vec4 ojo = gl_ModelViewMatrix * vec4(aPos, 1.0);
+    // Dos trenes de ola cruzados. Sus longitudes (8 y 16/3 bloques) caben un
+    // numero entero de veces en un chunk, asi que la ola no se rompe en el
+    // borde aunque la posicion venga en coordenadas del chunk.
+    vec3 p = aPos;
+    vec2 uv = aUV;
+    vEspuma = 0.0;
+    vMundo = aPos.xz;
+
+    // ⭐ LA MATA DE PASTO SE MUEVE (render/MataPasto.h). PEDIDO: "un modelo 3D
+    // de hierba que reacciona al movimiento con el jugador, entidades [...] e
+    // items". Solo la PUNTA (v = 1) se desplaza; la base queda clavada al
+    // suelo, asi que la mata se dobla en vez de deslizarse. Brisa suave por
+    // posicion + empuje radial de quien pase cerca (hasta 8: jugador, animales,
+    // colibries, items). En la GPU: no hay que volver a mallar nada.
+    // 2026-12-05: tambien las briznas 3D (uCapaHoja). El peso es la ALTURA en
+    // la brizna (v: 0 base, 1 punta) al cuadrado: se curva como una hoja de
+    // verdad, no se inclina rigida. Rafagas que viajan por el campo + temblor
+    // propio de cada brizna. Y lo que pasa la aparta y la aplasta.
+    bool esMata = (uCapaMata >= 0.0 && abs(aCapa - uCapaMata) < 0.5) ||
+                  (uCapaHoja >= 0.0 && abs(aCapa - uCapaHoja) < 0.5);
+    if (esMata) {
+        float h = clamp(aUV.y, 0.0, 1.0);
+        float w2 = h * h;
+        vec2 dirViento = vec2(0.82, 0.57);
+        float rafaga = 0.5 + 0.5 * sin(dot(aPos.xz, dirViento) * 0.21 - uTiempoMata * 1.4);
+        rafaga = rafaga * rafaga;
+        float temblor = sin(uTiempoMata * 4.3 + aPos.x * 3.1 + aPos.z * 2.7);
+        // 2026-12-06, "que no se mueva tan exagerado con el viento": la mitad.
+        p.xz += dirViento * (0.015 + 0.045 * rafaga) * w2;
+        p.xz += vec2(-dirViento.y, dirViento.x) * temblor * 0.008 * w2;
+        for (int i = 0; i < 16; ++i) {
+            if (i >= uNumEmpuje) break;
+            vec4 e = uEmpuje[i];                  // xyz y radio
+            float k = 0.0;
+            vec2 fuera = vec2(0.0, 1.0);
+            if (e.w > 0.0) {                      // cilindro: pies de items y animales
+                vec2 d = aPos.xz - e.xz;
+                float dist = length(d);
+                float alto = aPos.y - e.y;
+                if (dist < e.w && alto > -0.8 && alto < 2.2) {
+                    k = 1.0 - dist / e.w;
+                    if (dist > 0.001) fuera = d / dist;
+                }
+            } else {                              // esfera: el cuerpo del jugador, en 3D
+                vec3 d = aPos - e.xyz;
+                float dist = length(d);
+                if (dist < -e.w) {
+                    k = 1.0 + dist / e.w;
+                    float dh = length(d.xz);
+                    if (dh > 0.001) fuera = d.xz / dh;
+                }
+            }
+            if (k > 0.0) {
+                k = k * k * (3.0 - 2.0 * k);
+                p.xz += fuera * k * 0.42 * (0.35 * h + 0.65 * w2);
+                p.y  -= k * 0.30 * w2;            // aplastada bajo el pie
+            }
+        }
+    }
+    if (uOla.x > 0.0) {
+        // EL OLEAJE DEL MAR (Oleaje.h; las mismas cifras que alli). El mallador
+        // esconde en la U cuanto se mueve esta esquina: U + 8 * codigo (0..15).
+        float codT = floor((aUV.x + 0.5) / 8.0);
+        // Bit 16 del codigo: ESQUINA DE ORILLA (el mallador la bajo hasta el suelo).
+        float orilla = floor(codT / 16.0);
+        float cod = codT - 16.0 * orilla;
+        uv.x -= 8.0 * codT;
+        if (cod > 0.5) {
+            float amp = cod / 15.0;
+            float f = 0.52 * sin(0.39269908 * aPos.x - 0.9 * uOla.y)
+                    + 0.28 * sin(0.39269908 * (aPos.x + 2.0 * aPos.z) - 1.3 * uOla.y)
+                    + 0.20 * sin(0.39269908 * (aPos.z - 2.0 * aPos.x) + 1.1 * uOla.y);
+            // A escalones de un pixel: son niveles de agua que suben y bajan.
+            p.y += floor(amp * 0.34 * f * 16.0 + 0.5) / 16.0;
+            vEspuma = amp * smoothstep(0.45, 0.90, f);
+        } else if (orilla < 0.5 && fract(aPos.y) > 0.25) {
+            // El agua sin oleaje solo se mece un poco. Ni el fondo (altura
+            // entera) ni una lamina de pocos pixeles, que se metia en el suelo.
+            p.y += uOla.x * 0.5 * (sin(aPos.x * 0.7853982 + uOla.y * 1.7) + sin(aPos.z * 1.1780972 - uOla.y * 1.3));
+        }
+        // ⭐ LA ORILLA: MAREA, RESACA Y ESPUMA. PEDIDO (2026-12-06): "y ahi el agua se
+        // mueva, con corrientes y espuma que sale y levantamientos de marea y olas".
+        // La marea sube y baja despacio (~1,5 min); encima, las olas que llegan a la
+        // playa (frentes que avanzan por el mundo) suben la lamina por la arena y al
+        // retirarse dejan espuma. Solo en las esquinas de orilla: el resto, igual.
+        if (orilla > 0.5) {
+            float marea = 0.5 + 0.5 * sin(uOla.y * 0.07);
+            float frente = uOla.y * 1.15 - (aPos.x * 0.37 + aPos.z * 0.53);
+            float llega = sin(frente);
+            p.y += 0.03 + 0.09 * marea + 0.08 * max(llega, 0.0);
+            vEspuma = max(vEspuma, 0.45 + 0.40 * max(-cos(frente), 0.0) + 0.15 * marea);
+        }
+    }
+    vec4 ojo = gl_ModelViewMatrix * vec4(p, 1.0);
     gl_Position = gl_ProjectionMatrix * ojo;
-    vUV    = aUV;
+    vUV    = uv;
     vColor = aColor;
     vCapa  = aCapa;
     vOjo   = ojo.xyz;
@@ -192,23 +300,56 @@ uniform vec3  uLuzSol;
 // x: el cielo con el que se horneo este chunk, y: el de ahora (ver
 // pasarSolMalla en main.cpp). 0,0 sin fijar: no corrige nada.
 uniform vec2  uSolMalla;
+uniform vec2  uOla;           // VHFE: x > 0 en el pase del agua
 
 in vec2 vUV;
 in vec3 vColor;
 flat in float vCapa;
 in vec3 vOjo;
+in float vEspuma;
+in vec2 vMundo;
 
 out vec4 colorSalida;
 
 void main() {
     // El repetido (GL_REPEAT) actua sobre s y t DENTRO de la capa, que es lo
     // que permite conservar el greedy meshing con UV de 0 a 7.
-    vec4 t = texture(uTexturas, vec3(vUV + uScroll, vCapa));
+    // ⭐ EL AGUA QUE CAE (+32 en la V, el mallador): su textura corre hacia ABAJO,
+    // deprisa, y no con el deslizar lento de la superficie.
+    float caeAgua = 0.0;
+    vec2 desliz = uScroll;
+    if (uOla.x > 0.0) {
+        caeAgua = step(7.5, floor((vUV.y + 0.001) / 4.0));
+        desliz = mix(uScroll, vec2(0.0, uOla.y * 1.8), caeAgua);
+    }
+    vec4 t = texture(uTexturas, vec3(vUV + desliz, vCapa));
+
+    // ⭐ EL TIPO DE AGUA (render/AguaTipo.h): viaja en la parte entera de la V.
+    // Fuera del mar se le quita el azul a la textura (se queda su luminancia)
+    // y se tine con el del rio, lago o charca. El mar conserva su azul.
+    float tipoAgua = 0.0;
+    if (uOla.x > 0.0) {
+        tipoAgua = floor((vUV.y + 0.001) / 4.0) - 8.0 * caeAgua;
+        if (tipoAgua > 1.5) {
+            vec3 tinte = vec3(1.0);
+            if      (tipoAgua < 2.5) tinte = vec3(0.92, 0.97, 1.00);   // suelta: casi sin color
+            else if (tipoAgua < 3.5) tinte = vec3(0.50, 0.78, 0.52);   // verde de plantas
+            else if (tipoAgua < 4.5) tinte = vec3(0.52, 0.74, 0.98);   // azul frio de montana
+            else if (tipoAgua < 5.5) tinte = vec3(0.42, 0.88, 0.86);   // turquesa de desierto
+            else                     tinte = vec3(0.62, 0.60, 0.36);   // estancada: parda verdosa
+            float lumT = dot(t.rgb, vec3(0.299, 0.587, 0.114));
+            t.rgb = clamp(vec3(lumT) * tinte * 1.55, 0.0, 1.0);
+        }
+    }
 
     // Equivale al glAlphaFunc(GL_GREATER, 0.1) de la tuberia fija. Solo se
     // enciende para hierba y hojas: el terreno macizo se dibuja sin el para
     // no estorbar al early-Z.
+    // ⭐ SOLO EN EL PROGRAMA DE RECORTE (ver crearPrograma). Un `discard` en el
+    // shader, aunque no se ejecute, apaga el early-Z en el driver de Intel.
+#ifdef RECORTE
     if (uRecorte > 0.5 && t.a <= 0.1) discard;
+#endif
 
     // La luz horneada, con las opciones: intensidad, un suelo para las
     // sombras y una curva que las hunde. Luego el brillo y la saturacion.
@@ -239,7 +380,10 @@ void main() {
     float vDist = length(vOjo);
     float f = 0.0;
     if (uNieblaModo == 0) {
-        f = (vDist - uNieblaIni) / max(uNieblaFin - uNieblaIni, 0.001);
+        // 2026-12-06, "que la niebla del horizonte no sea tan notoria": curva suave
+        // (smoothstep), igual que el difuminado de los chunks (suavizar): casi no
+        // tine al principio y cierra solo en el borde de lo cargado.
+        f = smoothstep(0.0, 1.0, (vDist - uNieblaIni) / max(uNieblaFin - uNieblaIni, 0.001));
     } else if (uNieblaModo == 1) {
         f = 1.0 - exp(-uNieblaDensidad * vDist);
     } else if (uNieblaModo == 2) {
@@ -256,7 +400,41 @@ void main() {
     float e = max(-haciaSol, 0.0);
     vec3 niebla = min(uNieblaColor + uResplandor * (s * s * s) + uContraluz * (e * e),
                       vec3(1.0));
-    colorSalida = vec4(mix(c, niebla, f), t.a);
+    // VHFE: EL AGUA SE VE MENOS CUANTO MAS HAY. PEDIDO: "semi transparente,
+    // que [con] mas volumenes de agua, menos se ve y asi viceversa".
+    // El vertice no lleva alfa, pero el mallador oscurece el verde del agua
+    // con la hondura (verde/azul va de 0,85 en una lamina a ~0,5 en seis
+    // bloques): de ahi se saca cuanto fondo se deja ver.
+    float alfa = t.a;
+    if (uOla.x > 0.0) {
+        float hondo = clamp((0.85 - vColor.g / max(vColor.b, 0.004)) * 2.8, 0.0, 1.0);
+        // Somera deja ver el fondo; con la hondura se va cerrando (y difuminando).
+        // PEDIDO: "que siempre deje ver la textura [de] bajo". El agua nunca
+        // llega a tapar: de casi cristalina en la orilla a un 80% en lo hondo.
+        alfa = mix(0.36, 0.80, hondo * hondo * (3.0 - 2.0 * hondo)) * min(1.0, t.a * 1.4);
+        // PEDIDO: el agua suelta, "79% transparente y deje ver todo desde su
+        // superficie y dentro". La estancada es mas turbia que la que corre.
+        if (tipoAgua > 1.5 && tipoAgua < 2.5) alfa = 0.21;
+        else if (tipoAgua > 5.5) alfa = min(0.88, alfa + 0.12);
+        // LA ESPUMA DE LA CRESTA. PEDIDO: "[que las olas] saquen espuma". En lo
+        // alto de la ola el agua se vuelve blanca, a granos de un octavo de
+        // bloque que cambian un par de veces por segundo (burbujas, no pintura).
+        // La cascada: rayas de espuma que bajan con ella (agua aireada).
+        if (caeAgua > 0.5) {
+            float raya = fract(vUV.y * 1.5 + uOla.y * 2.4 + floor(fract(vUV.x) * 6.0) * 0.37);
+            float blancoC = 0.30 + 0.45 * step(0.55, raya);
+            c = mix(c, min(luz * uBrillo, vec3(1.0)) * 0.97, blancoC);
+            alfa = max(alfa, 0.72 + 0.2 * blancoC);
+        }
+        if (vEspuma > 0.02) {
+            vec2 grano = floor(fract(vMundo / 64.0) * 512.0);
+            float r = fract(sin(dot(grano, vec2(12.9898, 78.233)) + floor(uOla.y * 2.0) * 3.7) * 43758.5453);
+            float blanco = step(r, vEspuma * 1.25);
+            c = mix(c, min(luz * uBrillo, vec3(1.0)) * 0.97, blanco * 0.92);
+            alfa = mix(alfa, 0.94, blanco);
+        }
+    }
+    colorSalida = vec4(mix(c, niebla, f), alfa);
 }
 )";
 
@@ -265,7 +443,9 @@ void main() {
 // ----------------------------------------------------------------------------
 struct ProgramaTerreno {
     GLuint id = 0;
-    GLint uTexturas = -1, uScroll = -1, uRecorte = -1;
+    GLint uTexturas = -1, uScroll = -1, uRecorte = -1, uOla = -1;
+    GLint uCapaHoja = -1;
+    GLint uCapaMata = -1, uTiempoMata = -1, uNumEmpuje = -1, uEmpuje = -1;
     GLint uNieblaColor = -1, uNieblaIni = -1, uNieblaFin = -1;
     GLint uNieblaModo = -1, uNieblaDensidad = -1;
     GLint uBrillo = -1, uLuzMin = -1, uGamma = -1, uIntensidad = -1, uSaturacion = -1;
@@ -303,6 +483,7 @@ inline bool cargarFunciones() {
     pglUniform1f     = (PFN_glUniform1f)get("glUniform1f");
     pglUniform2f     = (PFN_glUniform2f)get("glUniform2f");
     pglUniform3f     = (PFN_glUniform3f)get("glUniform3f");
+    pglUniform4fv    = (PFN_glUniform4fv)get("glUniform4fv");
     pglBindAttribLocation = (PFN_glBindAttribLocation)get("glBindAttribLocation");
     pglVertexAttribPointer = (PFN_glVertexAttribPointer)get("glVertexAttribPointer");
     pglEnableVertexAttribArray = (PFN_glEnableVertexAttribArray)get("glEnableVertexAttribArray");
@@ -338,11 +519,24 @@ inline GLuint compilar(GLenum tipo, const char* fuente, const char* nombre) {
 
 // Compila y enlaza. Devuelve un programa invalido si algo falla; el llamante
 // se queda entonces con el camino de siempre.
-inline ProgramaTerreno crearPrograma() {
+// ⭐ DOS PROGRAMAS: MACIZO (sin discard) Y DE RECORTE (2026-12-05).
+// PEDIDO: "elimina los bajones que pasan cuando miras abajo". MEDIDO con
+// TiempoGPU (VW_GPU=1): mirando al suelo, el terreno OPACO costaba 10-37 ms de
+// GPU por cuadro. Un shader que CONTIENE `discard` hace que el driver (Intel y
+// muchos otros) apague la prueba de profundidad temprana: la GPU pinta tambien
+// todas las capas tapadas -- cuevas, caras enterradas --, y mirando abajo hay
+// muchas. El macizo se compila SIN la linea del discard.
+inline ProgramaTerreno crearPrograma(bool conRecorte = true) {
     ProgramaTerreno p;
     GLuint vs = compilar(GL_VERTEX_SHADER, VERTEX_SHADER, "vertices");
     if (!vs) return p;
-    GLuint fs = compilar(GL_FRAGMENT_SHADER, FRAGMENT_SHADER, "fragmentos");
+    std::string fuenteF = FRAGMENT_SHADER;
+    if (conRecorte) {
+        const size_t nl = fuenteF.find('\n');
+        fuenteF.insert(nl + 1, "#define RECORTE 1\n");
+    }
+    GLuint fs = compilar(GL_FRAGMENT_SHADER, fuenteF.c_str(),
+                         conRecorte ? "fragmentos (recorte)" : "fragmentos (macizo)");
     if (!fs) { pglDeleteShader(vs); return p; }
 
     GLuint prog = pglCreateProgram();
@@ -373,7 +567,13 @@ inline ProgramaTerreno crearPrograma() {
     p.id           = prog;
     p.uTexturas    = pglGetUniformLocation(prog, "uTexturas");
     p.uScroll      = pglGetUniformLocation(prog, "uScroll");
+    p.uOla         = pglGetUniformLocation(prog, "uOla");
     p.uRecorte     = pglGetUniformLocation(prog, "uRecorte");
+    p.uCapaMata    = pglGetUniformLocation(prog, "uCapaMata");
+    p.uCapaHoja    = pglGetUniformLocation(prog, "uCapaHoja");
+    p.uTiempoMata  = pglGetUniformLocation(prog, "uTiempoMata");
+    p.uNumEmpuje   = pglGetUniformLocation(prog, "uNumEmpuje");
+    p.uEmpuje      = pglGetUniformLocation(prog, "uEmpuje");
     p.uNieblaColor = pglGetUniformLocation(prog, "uNieblaColor");
     p.uNieblaIni   = pglGetUniformLocation(prog, "uNieblaIni");
     p.uNieblaFin   = pglGetUniformLocation(prog, "uNieblaFin");

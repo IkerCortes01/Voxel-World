@@ -217,7 +217,8 @@ public:
     // trabajo es rellenar huecos, no crear poblacion nueva.
     //
     // confianza: DERIVADO (de la densidad que produce PecariSpawn)
-    static constexpr float DENSIDAD_OBJETIVO_IND_POR_BLOQUE2 = 0.000877f;
+    static constexpr float DENSIDAD_OBJETIVO_IND_POR_BLOQUE2_FABRICA = 0.000877f;
+    static inline float DENSIDAD_OBJETIVO_IND_POR_BLOQUE2 = DENSIDAD_OBJETIVO_IND_POR_BLOQUE2_FABRICA;   // OPCIONES lo ajusta
 
     // ------------------------------------------------------------------------
     // RITMO

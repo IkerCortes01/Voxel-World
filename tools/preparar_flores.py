@@ -19,7 +19,8 @@ from PIL import Image
 RAIZ = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'resourcepacks', 'Textures')
 LADO = 256
 FLORES = ['Cempasuchil.png', 'Nochebuena.png', 'Cosmos.png', 'Dalia.png']
-PENCAS = ['maguey sisal.png', 'Agave abisaii penca.png', 'Agave fourcroydes.png', 'Agave Americana.png']
+PENCAS = ['maguey sisal.png', 'Agave abisaii penca.png', 'Agave fourcroydes.png', 'Agave Americana.png',
+          'Agave Tobaziche.png']
 
 
 def original(carpeta, nombre):

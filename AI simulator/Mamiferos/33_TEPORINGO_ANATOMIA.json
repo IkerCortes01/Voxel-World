@@ -1,0 +1,665 @@
+{
+  "_meta": {
+    "titulo": "Teporingo o zacatuche — anatomía estructural para el modelo 3D",
+    "version": "0.1",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-11-26",
+    "rol": "Cuarta capa de datos de la especie. 30_BIOLOGIA da masa y medidas externas; este archivo las convierte en cuatro capas de cajas en metros. Es el 'input data' de TeporingoModelo3D.h.",
+    "regla": "Misma escala de confianza que el resto del sistema. Una medida sin fuente es ESTIMADO y se dice.",
+    "advertencia_de_alcance": "Solo las medidas EXTERNAS están medidas. No se localizó ningún atlas, estudio osteológico ni neuroanatómico de Romerolagus diazi (la tesis de Rojas Mendoza 1952, que describe esternón y costillas, solo se vio citada en Wikipedia y no se usa). Todas las cajas internas son ESTIMADO y los rasgos internos cualitativos son INFERIDO de Leporidae."
+  },
+  "como_se_relaciona_con_los_otros_archivos": {
+    "30_TEPORINGO_BIOLOGIA": "Fuente de las medidas externas MEDIDAS que anclan todo lo demás.",
+    "31_TEPORINGO_IA": "Consume de aquí la hitbox. Las velocidades de 'derivados_para_el_motor' son ESTIMADO y solo viven aquí; 31_ no define otras.",
+    "32_TEPORINGO_TRAZABILIDAD": "Absorbe la tabla 'trazabilidad_anatomica' de este archivo en su bloque ANATOMÍA.",
+    "TeporingoModelo3D_h": "El header C++ (namespace Fauna::Teporingo) que traduce estos números a cajas dibujables. Los números de este JSON y los del header deben coincidir."
+  },
+  "sistema_de_coordenadas": {
+    "ejes": "+X derecha del animal, +Y arriba, +Z hacia el hocico",
+    "origen": "Punto medio entre las cuatro patas, a nivel del suelo",
+    "unidad": "metros",
+    "nota_de_conversion": "El motor mide en bloques de 0.60 m. La conversión ocurre solo en el header."
+  },
+  "escala_del_ejemplar_modelado": {
+    "criterio": "Adulto medio, sin distinguir sexo",
+    "masa_kg": {
+      "valor": 0.4765,
+      "origen": "Media de las medias por sexo: macho 417 g, hembra 536 g",
+      "fuente": "Animal Diversity Web; rango 387-602 g en HMW 2016",
+      "confianza": "DERIVADO"
+    },
+    "longitud_cabeza_cuerpo_m": {
+      "valor": 0.29,
+      "origen": "Centro del rango MEDIDO 230-350 mm",
+      "fuente": "HMW 2016",
+      "confianza": "DERIVADO",
+      "nota": "Cae dentro del intervalo del encargo (0.26-0.35 m)."
+    },
+    "longitud_oreja_m": {
+      "valor": 0.04,
+      "origen": "Extremo inferior del rango MEDIDO 40-45 mm, que es a la vez el máximo de la fuente discrepante ('< 40 mm')",
+      "fuente": "HMW 2016",
+      "confianza": "MEDIDO"
+    },
+    "longitud_pie_trasero_m": {
+      "valor": 0.0475,
+      "origen": "Centro del rango MEDIDO 40-55 mm",
+      "fuente": "HMW 2016",
+      "confianza": "DERIVADO"
+    },
+    "longitud_cola_osea_m": {
+      "valor": 0.0215,
+      "origen": "Centro del rango MEDIDO 12-31 mm",
+      "fuente": "HMW 2016",
+      "confianza": "DERIVADO"
+    },
+    "longitud_cola_visible_m": {
+      "valor": 0.0,
+      "origen": "La cola no es visible externamente; queda oculta bajo la piel como en las pikas",
+      "fuente": "HMW 2016; Animal Diversity Web",
+      "confianza": "MEDIDO"
+    },
+    "alto_del_lomo_m": {
+      "valor": 0.115,
+      "origen": "No hay altura publicada. Reconstrucción de la silueta agazapada.",
+      "confianza": "ESTIMADO"
+    }
+  },
+  "capa_1_forma_externa": {
+    "_nota": "Lo que se ve. Largo, oreja, pie y cola anclados a medidas MEDIDAS; el resto, reconstrucción.",
+    "tronco": {
+      "descripcion": "Compacto y redondeado",
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.07,
+        "cz": -0.0075,
+        "hx": 0.05,
+        "hy": 0.045,
+        "hz": 0.1075
+      },
+      "confianza": "ESTIMADO",
+      "base": "El largo (0.215 m) sale de restar cabeza y hocico al largo cabeza-cuerpo. Ancho y alto son reconstrucción."
+    },
+    "cabeza": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.085,
+        "cz": 0.1275,
+        "hx": 0.029,
+        "hy": 0.031,
+        "hz": 0.0275
+      },
+      "confianza": "ESTIMADO"
+    },
+    "hocico": {
+      "descripcion": "Corto y romo",
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.075,
+        "cz": 0.165,
+        "hx": 0.016,
+        "hy": 0.016,
+        "hz": 0.01
+      },
+      "confianza": "ESTIMADO"
+    },
+    "orejas": {
+      "_IMPORTANCIA": "El rasgo que más separa al teporingo de un conejo común a simple vista.",
+      "descripcion": "Pequeñas y redondeadas (MEDIDO, cualitativo)",
+      "caja_izquierda_m": {
+        "cx": -0.016,
+        "cy": 0.136,
+        "cz": 0.108,
+        "hx": 0.012,
+        "hy": 0.02,
+        "hz": 0.003
+      },
+      "derecha": "espejo de la izquierda",
+      "largo_m": {
+        "valor": 0.04,
+        "confianza": "MEDIDO"
+      },
+      "ancho_m": {
+        "valor": 0.024,
+        "confianza": "ESTIMADO"
+      },
+      "grosor_m": {
+        "valor": 0.006,
+        "confianza": "ESTIMADO"
+      },
+      "redondez_ancho_sobre_largo": {
+        "valor": 0.6,
+        "confianza": "ESTIMADO",
+        "nota": "'Redondeada' está medido; el cociente no."
+      },
+      "oreja_sobre_cuerpo": {
+        "valor": 0.138,
+        "derivacion": "0.040 / 0.290. Con los extremos medidos va de 40/350 = 0.114 a 45/230 = 0.196",
+        "limite_del_header": 0.2,
+        "confianza": "DERIVADO"
+      }
+    },
+    "ojos": {
+      "caja_izquierda_m": {
+        "cx": -0.025,
+        "cy": 0.092,
+        "cz": 0.135,
+        "hx": 0.003,
+        "hy": 0.007,
+        "hz": 0.007
+      },
+      "posicion": "Laterales",
+      "confianza": "ESTIMADO (caja); INFERIDO (posición lateral, Leporidae)"
+    },
+    "patas": {
+      "descripcion": "Patas y pies cortos (MEDIDO, cualitativo)",
+      "delantera_izquierda_m": {
+        "cx": -0.028,
+        "cy": 0.0125,
+        "cz": 0.07,
+        "hx": 0.007,
+        "hy": 0.0125,
+        "hz": 0.008
+      },
+      "muslo_izquierdo_m": {
+        "cx": -0.04,
+        "cy": 0.045,
+        "cz": -0.075,
+        "hx": 0.014,
+        "hy": 0.033,
+        "hz": 0.03
+      },
+      "pie_trasero_izquierdo_m": {
+        "cx": -0.032,
+        "cy": 0.006,
+        "cz": -0.07,
+        "hx": 0.008,
+        "hy": 0.006,
+        "hz": 0.02375
+      },
+      "confianza": "ESTIMADO (cajas); DERIVADO (largo del pie trasero, 0.0475 m)"
+    },
+    "dedos": {
+      "delanteros": 5,
+      "traseros": 4,
+      "plantas_con_almohadillas": false,
+      "confianza": "INFERIDO",
+      "base": "Fórmula digital y plantas peludas de Leporidae; no verificado en la especie"
+    },
+    "cola": {
+      "_IMPORTANCIA": "No se dibuja. Es una ausencia que hay que respetar: nada de borla blanca.",
+      "caja_externa": null,
+      "tiene_borla": false,
+      "confianza": "MEDIDO"
+    },
+    "pelaje": {
+      "descripcion": "Corto y denso; dorso y flancos de pardo oscuro a negro, entrecano por la banda amarilla de cada pelo; pies ante claro por arriba; vientre más claro; anillo ocular y lados de la nariz ante claro",
+      "confianza_descripcion": "MEDIDO",
+      "color_dorso_rgb": {
+        "valor": [
+          74,
+          58,
+          40
+        ],
+        "confianza": "ESTIMADO"
+      },
+      "color_vientre_rgb": {
+        "valor": [
+          122,
+          104,
+          82
+        ],
+        "confianza": "ESTIMADO"
+      },
+      "color_pies_rgb": {
+        "valor": [
+          176,
+          156,
+          120
+        ],
+        "confianza": "ESTIMADO"
+      },
+      "largo_del_pelo_m": {
+        "valor": 0.012,
+        "confianza": "ESTIMADO",
+        "nota": "Largo del pelo: AUSENTE en las fuentes abiertas."
+      },
+      "muda": "Cuatro fases anuales según una fuente no verificada; NO se modela.",
+      "_DECISION_DE_MODELADO": "Sin simulación de pelo, por las mismas razones de escala que en el pecarí: el animal entero mide medio bloque."
+    },
+    "mamas": {
+      "pares": 3,
+      "fuente": "HMW 2016",
+      "confianza": "MEDIDO"
+    },
+    "medidas_del_conjunto": {
+      "largo_total_m": {
+        "valor": 0.29,
+        "derivacion": "hocico.maxZ - tronco.minZ = 0.175 - (-0.115)",
+        "confianza": "DERIVADO"
+      },
+      "alto_total_m": {
+        "valor": 0.156,
+        "derivacion": "Punta de la oreja: 0.116 + 0.040",
+        "confianza": "DERIVADO"
+      },
+      "ancho_total_m": {
+        "valor": 0.108,
+        "derivacion": "De muslo a muslo",
+        "confianza": "DERIVADO"
+      }
+    }
+  },
+  "capa_2_esqueleto": {
+    "_nota": "Ninguna medida ósea de la especie se localizó.",
+    "craneo": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.086,
+        "cz": 0.1275,
+        "hx": 0.024,
+        "hy": 0.024,
+        "hz": 0.0265
+      },
+      "confianza": "ESTIMADO"
+    },
+    "denticion": {
+      "_IMPORTANCIA": "Seña del orden Lagomorpha: DOS pares de incisivos superiores (el segundo, pequeño, detrás del primero). Un roedor tiene uno.",
+      "incisivos_superiores": 4,
+      "incisivos_inferiores": 2,
+      "caninos": 0,
+      "premolares": 10,
+      "molares": 12,
+      "total": 28,
+      "formula": "2/1, 0/0, 3/2, 3/3",
+      "confianza": "INFERIDO",
+      "base": "Fórmula de Leporidae; para la especie solo se vio vía Wikipedia"
+    },
+    "columna": {
+      "vertebras_cervicales": {
+        "valor": 7,
+        "confianza": "INFERIDO",
+        "base": "Constante en casi todos los mamíferos"
+      },
+      "vertebras_toracicas": {
+        "valor": 12,
+        "confianza": "INFERIDO",
+        "base": "Conejo doméstico; no verificado en Romerolagus"
+      },
+      "vertebras_lumbares": {
+        "valor": 7,
+        "confianza": "INFERIDO",
+        "base": "Conejo doméstico; no verificado en Romerolagus"
+      },
+      "pares_de_costillas": {
+        "valor": 12,
+        "confianza": "DERIVADO",
+        "base": "Una por vértebra torácica"
+      },
+      "_advertencia": "La fórmula vertebral de la especie no se localizó. Estos valores salen del conocimiento general del conejo doméstico y NO de una fuente abierta en esta sesión."
+    },
+    "caja_toracica": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.075,
+        "cz": 0.05,
+        "hx": 0.04,
+        "hy": 0.036,
+        "hz": 0.045
+      },
+      "confianza": "ESTIMADO"
+    },
+    "pelvis": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.075,
+        "cz": -0.08,
+        "hx": 0.03,
+        "hy": 0.022,
+        "hz": 0.028
+      },
+      "confianza": "ESTIMADO"
+    },
+    "cola_oculta": {
+      "descripcion": "Las vértebras caudales existen (12-31 mm) pero quedan dentro del contorno del cuerpo",
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.085,
+        "cz": -0.103,
+        "hx": 0.004,
+        "hy": 0.004,
+        "hz": 0.01075
+      },
+      "confianza_largo": "DERIVADO (centro del rango MEDIDO)",
+      "confianza_posicion": "ESTIMADO"
+    },
+    "femur_izquierdo": {
+      "caja_m": {
+        "cx": -0.036,
+        "cy": 0.055,
+        "cz": -0.07,
+        "hx": 0.005,
+        "hy": 0.02,
+        "hz": 0.008
+      },
+      "confianza": "ESTIMADO"
+    },
+    "tibia_izquierda": {
+      "caja_m": {
+        "cx": -0.036,
+        "cy": 0.03,
+        "cz": -0.082,
+        "hx": 0.004,
+        "hy": 0.018,
+        "hz": 0.006
+      },
+      "confianza": "ESTIMADO"
+    },
+    "tibia_y_fibula_fusionadas_distalmente": {
+      "valor": true,
+      "confianza": "INFERIDO",
+      "base": "Rasgo de Leporidae; no verificado en la especie ni en fuente abierta en esta sesión"
+    }
+  },
+  "capa_3_organos": {
+    "_nota": "La lógica digestiva es la inversa de la del pecarí: estómago simple y ciego enorme.",
+    "estrategia_digestiva": {
+      "camaras_estomacales": 1,
+      "fermentacion_cecal": true,
+      "cecotrofia": true,
+      "es_rumiante": false,
+      "confianza": "INFERIDO (estómago simple y fermentación cecal, Leporidae); MEDIDO (coprofagia en la especie, ADW)",
+      "enlace_con_la_dieta": "Zacatón con 70-72% de fibra detergente neutro y ~5% de proteína (MEDIDO, Martínez-García et al. 2012)."
+    },
+    "estomago": {
+      "caja_m": {
+        "cx": -0.012,
+        "cy": 0.058,
+        "cz": -0.015,
+        "hx": 0.022,
+        "hy": 0.018,
+        "hz": 0.016
+      },
+      "confianza": "ESTIMADO"
+    },
+    "ciego": {
+      "_IMPORTANCIA": "Mayor que el estómago. El header lo verifica.",
+      "caja_m": {
+        "cx": 0.008,
+        "cy": 0.052,
+        "cz": -0.058,
+        "hx": 0.032,
+        "hy": 0.022,
+        "hz": 0.026
+      },
+      "confianza": "ESTIMADO (caja); INFERIDO (que sea mayor que el estómago, Leporidae)"
+    },
+    "intestino": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.09,
+        "cz": -0.045,
+        "hx": 0.036,
+        "hy": 0.014,
+        "hz": 0.04
+      },
+      "confianza": "ESTIMADO"
+    },
+    "higado": {
+      "caja_m": {
+        "cx": 0.006,
+        "cy": 0.062,
+        "cz": 0.008,
+        "hx": 0.028,
+        "hy": 0.022,
+        "hz": 0.012
+      },
+      "confianza": "ESTIMADO"
+    },
+    "corazon": {
+      "caja_m": {
+        "cx": -0.004,
+        "cy": 0.068,
+        "cz": 0.062,
+        "hx": 0.011,
+        "hy": 0.012,
+        "hz": 0.011
+      },
+      "confianza": "ESTIMADO"
+    },
+    "pulmon_izquierdo": {
+      "caja_m": {
+        "cx": -0.022,
+        "cy": 0.082,
+        "cz": 0.052,
+        "hx": 0.013,
+        "hy": 0.02,
+        "hz": 0.028
+      },
+      "confianza": "ESTIMADO"
+    },
+    "pulmon_derecho": {
+      "caja_m": "espejo del izquierdo",
+      "confianza": "ESTIMADO"
+    },
+    "aparato_urogenital": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.045,
+        "cz": -0.095,
+        "hx": 0.014,
+        "hy": 0.012,
+        "hz": 0.012
+      },
+      "confianza": "ESTIMADO"
+    }
+  },
+  "capa_4_encefalo": {
+    "_nota": "Sin ningún dato neuroanatómico de la especie.",
+    "encefalo": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.094,
+        "cz": 0.118,
+        "hx": 0.013,
+        "hy": 0.011,
+        "hz": 0.016
+      },
+      "confianza": "ESTIMADO"
+    },
+    "bulbos_olfatorios": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.09,
+        "cz": 0.139,
+        "hx": 0.006,
+        "hy": 0.005,
+        "hz": 0.005
+      },
+      "confianza": "ESTIMADO"
+    },
+    "hipocampo": {
+      "caja_m": {
+        "cx": 0.0,
+        "cy": 0.092,
+        "cz": 0.112,
+        "hx": 0.008,
+        "hy": 0.005,
+        "hz": 0.006
+      },
+      "confianza": "ESTIMADO"
+    },
+    "corteza": {
+      "es_girencefalico": false,
+      "confianza": "INFERIDO",
+      "base": "El conejo doméstico tiene corteza lisa; no verificado en la especie"
+    },
+    "vocalizacion": {
+      "_IMPORTANCIA": "El rasgo de conducta distintivo: vocaliza con frecuencia, con llamadas agudas.",
+      "tipos_descritos": {
+        "valor": 5,
+        "fuente": "HMW 2016 ('hasta cinco')",
+        "confianza": "MEDIDO"
+      },
+      "tipos_implementados": {
+        "valor": 3,
+        "lista": [
+          "ALARMA",
+          "CHILLIDO_SUAVE",
+          "ANGUSTIA_DE_CRIA"
+        ],
+        "confianza": "ESTIMADO"
+      },
+      "alcance_alarma_m": {
+        "valor": 40,
+        "confianza": "ESTIMADO"
+      },
+      "alcance_chillido_m": {
+        "valor": 8,
+        "confianza": "ESTIMADO"
+      },
+      "alcance_angustia_m": {
+        "valor": 15,
+        "confianza": "ESTIMADO"
+      }
+    },
+    "memoria_espacial": {
+      "descripcion": "Veredas, letrinas y refugios (uso MEDIDO)",
+      "puntos_memorizados_max": {
+        "valor": 12,
+        "confianza": "ESTIMADO"
+      }
+    }
+  },
+  "derivados_para_el_motor": {
+    "_nota": "Salen de las cajas; el header los calcula con constexpr.",
+    "hitbox_bloques": {
+      "ancho": {
+        "valor": 0.213,
+        "base": "(0.108 m + 0.02 m de holgura) / 0.60",
+        "confianza": "DERIVADO"
+      },
+      "alto": {
+        "valor": 0.26,
+        "base": "0.156 m / 0.60",
+        "confianza": "DERIVADO"
+      },
+      "largo": {
+        "valor": 0.483,
+        "base": "0.290 m / 0.60",
+        "confianza": "DERIVADO"
+      }
+    },
+    "velocidades_bloques_por_s": {
+      "pastando": {
+        "valor": 0.25,
+        "confianza": "ESTIMADO"
+      },
+      "saltos": {
+        "valor": 3.0,
+        "confianza": "ESTIMADO"
+      },
+      "huida": {
+        "valor": 9.0,
+        "equivalente_m_s": 5.4,
+        "confianza": "ESTIMADO"
+      },
+      "_advertencia": "Ninguna velocidad está medida. La única pista es cualitativa: 'no es rápido; depende de la cobertura' (ADW)."
+    }
+  },
+  "invariantes_que_verifica_el_header": {
+    "_proposito": "Cada una se comprueba con static_assert en TeporingoModelo3D.h. Convierten el deslizamiento hacia un conejo común en un error de compilación.",
+    "contencion": [
+      "Todo órgano cabe dentro del tronco",
+      "Corazón y pulmones caben dentro de la caja torácica",
+      "La caja torácica y la pelvis caben dentro del tronco",
+      "El cráneo cabe dentro de la cabeza; el encéfalo y los bulbos, dentro del cráneo; el hipocampo, dentro del encéfalo",
+      "El ojo cabe dentro de la cabeza"
+    ],
+    "tamano": [
+      "Las cajas externas suman el largo cabeza-cuerpo declarado (0.29 m ± 2 mm)",
+      "Largo total entre 0.26 y 0.35 m (intervalo del encargo)",
+      "Largo dentro del rango medido 0.23-0.35 m",
+      "Masa dentro de 387-602 g",
+      "La hembra pesa más que el macho"
+    ],
+    "anti_Sylvilagus": [
+      "Largo total < 0.395 m, el mínimo de Sylvilagus floridanus (ADW)",
+      "Masa máxima < 0.8 kg, el mínimo de S. floridanus (ADW)",
+      "Oreja <= 45 mm (máximo medido)",
+      "Oreja / cuerpo < 0.20",
+      "Oreja más corta que la cabeza",
+      "Redondez de la oreja >= 0.5",
+      "Cola visible == 0 y sin borla",
+      "La cola ósea queda entera dentro del tronco y mide 12-31 mm",
+      "Pie trasero entre 40 y 55 mm"
+    ],
+    "senas_de_lagomorfo": [
+      "INCISIVOS_SUPERIORES == 4 (dos sería un roedor)",
+      "CANINOS == 0 y TOTAL_DIENTES == 28",
+      "CAMARAS_ESTOMACALES == 1",
+      "El ciego es mayor que el estómago",
+      "PARES_DE_MAMAS == 3"
+    ],
+    "coherencia_visual": [
+      "El hocico es más estrecho que la cabeza",
+      "El dorso es más oscuro que los pies",
+      "Ninguna pata atraviesa el suelo",
+      "La hitbox cabe en un bloque",
+      "La alarma se oye más lejos que el chillido"
+    ],
+    "limite_honesto": "Los contrastes con Sylvilagus usan solo longitud total y masa de S. floridanus, que es lo que se abrió. La longitud de oreja y de cola de Sylvilagus NO se verificó en una fuente abierta, así que no hay un assert 'oreja menor que la de Sylvilagus': se acota contra las medidas del propio teporingo."
+  },
+  "trazabilidad_anatomica": {
+    "_nota": "Resumen para absorber en 32_TEPORINGO_TRAZABILIDAD.json",
+    "recuento": {
+      "MEDIDO": 9,
+      "DERIVADO": 9,
+      "INFERIDO": 7,
+      "ESTIMADO": 9,
+      "AUSENTE": 3
+    },
+    "criterio": "Mismo conteo que el bloque ANATOMÍA de 32_TEPORINGO_TRAZABILIDAD.json (generado por script): cada entrada cuenta una vez por su confianza PRIMARIA; los grupos de cajas cuentan como una entrada. Un hueco AUSENTE y el ESTIMADO que lo sustituye son entradas distintas.",
+    "lectura_honesta": "De 37 entradas, 16 son ESTIMADO o INFERIDO. Lo MEDIDO es poco pero es justo lo que hace reconocible al animal: orejas de 4 cm, cola invisible, medio kilo, menos de 35 cm. Además, cada entrada ESTIMADO de cajas agrupa varias cajas, así que por número de constantes el peso de lo ESTIMADO es aún mayor.",
+    "que_pasa_si_se_ajusta_un_ESTIMADO": "Nada se rompe mientras los static_assert sigan pasando.",
+    "que_pasa_si_se_ajusta_un_MEDIDO": "El animal deja de ser un teporingo; en la mayoría de los casos el header deja de compilar."
+  },
+  "lagunas_declaradas": [
+    {
+      "hueco": "Altura del animal (a la cruz o del lomo)",
+      "que_se_buscaria": "Medida en Mammalian Species 360 o en material de museo",
+      "estado": "AUSENTE",
+      "consecuencia": "ALTO_LOMO_M es ESTIMADO"
+    },
+    {
+      "hueco": "Osteología de Romerolagus diazi (cráneo, fórmula vertebral, costillas)",
+      "que_se_buscaria": "Rojas Mendoza 1952 (tesis UNAM); Mammalian Species 360",
+      "estado": "AUSENTE",
+      "consecuencia": "Esqueleto INFERIDO del conejo doméstico"
+    },
+    {
+      "hueco": "Coordenadas y volúmenes viscerales",
+      "que_se_buscaria": "Atlas anatómico o morfometría de órganos",
+      "estado": "AUSENTE",
+      "consecuencia": "Todas las cajas de órganos son reconstrucción"
+    },
+    {
+      "hueco": "Neuroanatomía",
+      "que_se_buscaria": "Cualquier estudio del encéfalo de la especie",
+      "estado": "AUSENTE",
+      "consecuencia": "Capa 4 enteramente ESTIMADO/INFERIDO"
+    },
+    {
+      "hueco": "Largo del pelo, colorimetría y muda",
+      "que_se_buscaria": "Velázquez, Cervantes y Galindo-Leal 1993 (Lutra 36:62-69)",
+      "estado": "AUSENTE",
+      "consecuencia": "Colores RGB de diseño"
+    },
+    {
+      "hueco": "Velocidad de carrera",
+      "que_se_buscaria": "Cualquier medida de locomoción",
+      "estado": "AUSENTE",
+      "consecuencia": "Velocidades ESTIMADO"
+    }
+  ]
+}

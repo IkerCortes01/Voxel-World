@@ -126,6 +126,10 @@ public:
 
         if (bufferedPress && coyoteOk && !state.jumpConsumed) {
             state.velocity.y = getJumpVelocity();
+            // Con agua hasta la cintura se salta menos: hay que sacar las piernas.
+            if (state.vadeando)
+                state.velocity.y *= 1.0f - cfg->wadeJumpLoss *
+                                    MathUtil::clamp(state.inmersion / cfg->swimEnter, 0.0f, 1.0f);
             state.onGround = false;
             state.jumpConsumed = true;
 

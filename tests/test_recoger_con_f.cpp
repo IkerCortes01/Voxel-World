@@ -43,7 +43,8 @@ TEST_CASE("Recoger con F: el clic no los pica, F los recoge y hay aviso") {
     REQUIRE(mina != std::string::npos);
     CHECK(src.find("if (seRecogeConF(blockType)) {", mina) < src.find("void breakBlock(", mina));
     CHECK(src.find("recogerPedazoMirado(g_gameState);") != std::string::npos);
-    CHECK(src.find("renderAvisoRecoger(g_gameState, width, height);") != std::string::npos);
+    // (Se puede apagar en OPCIONES > HUD; de fabrica esta encendido.)
+    CHECK(src.find("if (opSi(Opciones::HUD_AVISO)) renderAvisoRecoger(g_gameState, hw, hh);") != std::string::npos);
     // Va al inventario; al suelo solo si no cabe.
     CHECK(src.find("if (!state->inventory.addItem(d.itemType, 1))") != std::string::npos);
 }

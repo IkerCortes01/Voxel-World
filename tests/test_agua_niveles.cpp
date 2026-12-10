@@ -72,9 +72,9 @@ TEST_CASE("el agua no pisa el rango de otras familias") {
 TEST_CASE("la altura visual sigue al nivel") {
     // Es lo que hace que "el agua baja de nivel" se VEA en pantalla. Una
     // celda llena ocupa el cubo entero; media celda, la mitad.
-    CHECK(Agua::alturaVisual(Agua::nuevo(Agua::LLENA)) == doctest::Approx(1.0f));
-    CHECK(Agua::alturaVisual(Agua::nuevo(4)) == doctest::Approx(0.5f));
-    CHECK(Agua::alturaVisual(Agua::nuevo(1)) == doctest::Approx(0.125f));
+    CHECK(Agua::alturaVisual(Agua::nuevo(Agua::LLENA)) == doctest::Approx(0.9375f));    // 15/16 (VHFE)
+    CHECK(Agua::alturaVisual(Agua::nuevo(4)) == doctest::Approx(0.46875f));
+    CHECK(Agua::alturaVisual(Agua::nuevo(1)) == doctest::Approx(0.1171875f));
 
     // Y tiene que ser monotona: mas agua nunca se ve mas baja.
     for (uint16_t n = 2; n <= Agua::LLENA; ++n) {

@@ -3,6 +3,7 @@
 
 #include "AudioMixer.h"
 #include "FootstepSynth.h"
+#include "PisadaPasto.h"
 #include <algorithm>
 #include <cmath>
 #include <vector>
@@ -57,6 +58,15 @@ namespace Audio {
 // segun el material) y se normaliza a un volumen fijo y comodo: la suma
 // nunca da un golpe brusco aunque coincidan capas fuertes. Con 100 capas y
 // estas combinaciones no hay dos pisadas iguales en toda una partida.
+// Lo que el jugador ajusta en OPCIONES > PASOS: multiplicadores. A 1, los
+// pasos de siempre.
+struct AjustesPasos {
+    float caminar = 1.0f, correr = 1.0f, agachado = 1.0f, aterrizaje = 1.0f;
+    float zancada = 1.0f, zancadaCorrer = 1.0f, zancadaAgachado = 1.0f;
+    float tono = 1.0f, variacion = 1.0f, caidaQueSuena = 1.0f;
+};
+inline AjustesPasos ajustesPasos;
+
 class FootstepSystem {
 public:
     static constexpr int VARIANTS = 4;
@@ -113,6 +123,21 @@ public:
     // Compone una pisada unica con las capas del material. uerza 0..1:
     // agachado ~0.3, andando ~0.6, corriendo ~0.85, aterrizando hasta 1.
     const SoundBuffer* componer(StepMaterial material, float fuerza, float brilloBloque = 1.0f) {
+        // ⭐ EL PASTO, CON FISICA (PisadaPasto.h): si el juego dijo como es el pasto
+        // que se pisa (alto de su zona, si esta mojado), se simula la pisada.
+        if (material == StepMaterial::Grass && pastoActivo) {
+            PisadaPasto::Entrada en = pasto;
+            en.fuerza = fuerza;
+            const std::vector<float> f = PisadaPasto::generar(en, (uint32_t)(rnd01() * 4294967000.0f) + 1u,
+                                                              AudioMixer::SAMPLE_RATE, 0.42f + 0.30f * fuerza);
+            SoundBuffer& out = anillo[siguiente];
+            siguiente = (siguiente + 1) % ANILLO;
+            out.sampleRate = AudioMixer::SAMPLE_RATE;
+            out.samples.resize(f.size());
+            for (size_t i = 0; i < f.size(); ++i)
+                out.samples[i] = (int16_t)((std::max)(-1.0f, (std::min)(1.0f, f[i])) * 32000.0f);
+            return &out;
+        }
         const std::vector<FootstepSynth::Capa>& banco = capas[(int)material];
         if (banco.empty()) return nullptr;
         const int sr = AudioMixer::SAMPLE_RATE;
@@ -182,6 +207,10 @@ public:
         }
         return &out;
     }
+    // Como es el pasto bajo el pie (lo pone el juego antes de cada pisada).
+    PisadaPasto::Entrada pasto;
+    bool pastoActivo = false;
+
     bool isReady() const { return generated && mixer && mixer->isReady(); }
 
     // ------------------------------------------------------------------------
@@ -213,9 +242,10 @@ public:
 
         // Zancada: mas corta al correr (pasos mas frecuentes), mas larga
         // al agacharse (avance sigiloso).
-        float stride = STRIDE_LENGTH;
-        if (isSprinting) stride *= 0.78f;
-        if (isCrouching) stride *= 1.45f;
+        const AjustesPasos& aj = ajustesPasos;
+        float stride = STRIDE_LENGTH * aj.zancada;
+        if (isSprinting) stride *= 0.78f * aj.zancadaCorrer;
+        if (isCrouching) stride *= 1.45f * aj.zancadaAgachado;
 
         if (distanceAccum < stride) return;
         distanceAccum -= stride;
@@ -223,18 +253,20 @@ public:
         // ---- Emitir la pisada: una nueva, compuesta con las capas ----
 
         // Volumen base por estado
-        float vol = 0.55f;
-        if (isSprinting) vol = 0.75f;
-        if (isCrouching) vol = 0.28f;
+        float vol = 0.55f * aj.caminar;
+        if (isSprinting) vol = 0.75f * aj.correr;
+        if (isCrouching) vol = 0.28f * aj.agachado;
+        if (vol <= 0.0f) return;
 
         // Desequilibrio izquierda/derecha: el pie de apoyo suena algo mas
         // fuerte. Sutil, pero es lo que rompe la sensacion de metronomo.
         vol *= leftFoot ? 1.0f : 0.88f;
         leftFoot = !leftFoot;
 
-        // Variacion final
-        vol   *= rndRange(0.88f, 1.12f);
-        float pitch = rndRange(0.94f, 1.06f);
+        // Variacion final (VARIEDAD la abre o la cierra alrededor de 1).
+        const float vv = 0.12f * aj.variacion, vp = 0.06f * aj.variacion;
+        vol   *= rndRange(1.0f - vv, 1.0f + vv);
+        float pitch = rndRange(1.0f - vp, 1.0f + vp) * aj.tono;
         if (isCrouching) pitch *= 0.94f;  // mas grave al agacharse
 
         const float fuerza = isCrouching ? 0.3f : (isSprinting ? 0.85f : 0.6f);
@@ -245,12 +277,15 @@ public:
     // Sonido de aterrizaje: mas fuerte y grave que una pisada normal.
     void playLanding(StepMaterial material, float fallSpeed, float tonoBloque = 1.0f, float brilloBloque = 1.0f) {
         if (!isReady()) return;
-        if (fallSpeed < 3.0f) return;   // caidas leves no suenan
+        if (fallSpeed < 3.0f * ajustesPasos.caidaQueSuena) return;   // caidas leves no suenan
 
         float vol = 0.5f + fallSpeed * 0.045f;
         if (vol > 1.0f) vol = 1.0f;
+        vol *= ajustesPasos.aterrizaje;
+        if (vol <= 0.0f) return;
 
-        if (const SoundBuffer* b = componer(material, 1.0f, brilloBloque)) mixer->play(b, vol, rndRange(0.80f, 0.88f) * tonoBloque);
+        if (const SoundBuffer* b = componer(material, 1.0f, brilloBloque))
+            mixer->play(b, vol, rndRange(0.80f, 0.88f) * tonoBloque * ajustesPasos.tono);
         distanceAccum = 0.0f;
     }
 

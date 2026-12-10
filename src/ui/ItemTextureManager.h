@@ -142,6 +142,16 @@ public:
     // REGISTRAR UNA TEXTURA DE ITEM
     // ------------------------------------------------------------------------
     // Se llama en la fase de precarga (prewarm), NUNCA durante el render.
+    // ⭐ ICONOS PEREZOSOS. Los 5000 items de la quimica no se cargan en el
+    // arranque (serian 5000 PNG con el menu abierto): `perezosa` dice la ruta
+    // de un item sin registrar y se carga la primera vez que alguien lo pide.
+    bool (*perezosa)(int itemId, std::string& ruta) = nullptr;
+    void asegurar(int itemId) const {
+        if (!perezosa || cache.find(itemId) != cache.end()) return;
+        std::string r;
+        if (!perezosa(itemId, r)) return;
+        const_cast<ItemTextureManager*>(this)->registerItem(itemId, r.c_str());
+    }
     void registerItem(int itemId, const char* path) {
         if (!loadFn || path == nullptr) return;
         rutas[itemId] = path;
@@ -182,12 +192,14 @@ public:
     // [G1] Nunca toca el disco. [G3] Nunca devuelve 0.
     // El PNG del item, o "" si no salio de un archivo.
     const std::string& rutaDe(int itemId) const {
+        asegurar(itemId);
         static const std::string vacia;
         auto it = rutas.find(itemId);
         return it != rutas.end() ? it->second : vacia;
     }
 
     TextureHandle resolve(int itemId) const {
+        asegurar(itemId);
         auto it = cache.find(itemId);
         if (it != cache.end() && it->second.valid) {
             ++statHits;
@@ -200,6 +212,7 @@ public:
 
     // Igual que resolve pero informa si era una textura real.
     TextureHandle resolveChecked(int itemId, bool* outWasValid) const {
+        asegurar(itemId);
         auto it = cache.find(itemId);
         if (it != cache.end() && it->second.valid) {
             if (outWasValid) *outWasValid = true;
@@ -213,6 +226,7 @@ public:
     }
 
     bool hasValidTexture(int itemId) const {
+        asegurar(itemId);
         auto it = cache.find(itemId);
         return it != cache.end() && it->second.valid;
     }

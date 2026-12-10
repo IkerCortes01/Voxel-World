@@ -202,7 +202,7 @@ TEST_CASE("Items tirados: el nopal y el maguey se dejan como item, no como bloqu
 
     const std::string src = motor();
     REQUIRE_FALSE(src.empty());
-    const size_t a = src.find("if (result.hit && seTiraAlColocar(selectedBlock)) {");
+    const size_t a = src.find("if (result.hit && seDejaSuelto) {");
     REQUIRE(a != std::string::npos);
     const size_t fin = src.find("if (result.hit) {", a + 10);
     REQUIRE(fin != std::string::npos);

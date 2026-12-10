@@ -17,10 +17,10 @@
 //
 // Como en Ludora, la cuenta es LOCAL: el juego no tiene red ni servidor, asi
 // que no hay nadie al otro lado que la compruebe. Vive en un archivo de texto
-// (cuenta.dat) junto a las partidas, y lo que guarda es:
+// (cuenta.dat) en %LOCALAPPDATA%\VoxelWorld, y lo que guarda es:
 //
 //   nombre   como te llamas (lo que se ve en el menu).
-//   cuenta   tu identificador: "iker@voxelworld".
+//   cuenta   tu identificador: "iker@gmail.com".
 //   hash     NO la contrasena: PBKDF2-HMAC-SHA256 de ella con una sal al azar
 //            y 120.000 vueltas. Del hash no se vuelve a la contrasena, y las
 //            vueltas encarecen probar contrasenas una a una. (Ludora guarda
@@ -246,14 +246,18 @@ inline bool iguales(const Bytes& a, const Bytes& b) {
 }
 
 // ------------------------------------------------------------------ Reglas
-// PEDIDO: "que puedas crear una cuenta libremente pero use el arroba
-// ludora.engine y contrasena y nombre". La cuenta es la misma de Ludora:
-// nombre@ludora.engine. Las que se crearon antes con @voxelworld se siguen
-// leyendo, y pasan a llamarse con el dominio nuevo.
-constexpr const char* DOMINIO = "@ludora.engine";
-constexpr const char* DOMINIO_VIEJO = "@voxelworld";
+// PEDIDO: "elimina eso del ludora.engine y cambialo al @gmail.com". La cuenta
+// es usuario@gmail.com. Ojo: es solo como se LLAMA la cuenta; el juego no
+// tiene red y no habla con Google, asi que la contrasena es la de Voxel World
+// (la que se pone aqui), no la de Gmail.
+//
+// Las cuentas de antes (@ludora.engine y, mas atras, @voxelworld) se siguen
+// leyendo con la misma contrasena, y pasan a llamarse con el dominio nuevo.
+constexpr const char* DOMINIO = "@gmail.com";
+constexpr const char* DOMINIOS_VIEJOS[] = { "@ludora.engine", "@voxelworld" };
 constexpr int VUELTAS = 120000;
-constexpr size_t NOMBRE_MAX = 24, USUARIO_MIN = 3, USUARIO_MAX = 24, CLAVE_MIN = 6, CLAVE_MAX = 64;
+// USUARIO_MAX = 30: lo mas largo que deja Gmail antes de la arroba.
+constexpr size_t NOMBRE_MAX = 24, USUARIO_MIN = 3, USUARIO_MAX = 30, CLAVE_MIN = 6, CLAVE_MAX = 64;
 
 // El nombre: cualquier cosa que se pueda escribir (minusculas, acentos, enie,
 // signos), en UTF-8, hasta 24 caracteres y sin espacios en las puntas. Nada de
@@ -294,7 +298,7 @@ inline bool claveVale(const std::string& c) {
 // vuelve como opcion; aqui ya no se usan.)
 struct Registro {
     std::string nombre;
-    std::string cuenta;        // "usuario@ludora.engine"
+    std::string cuenta;        // "usuario@gmail.com"
     Bytes sal, hash;           // de la contrasena
     int vueltas = VUELTAS;
     std::string foto;          // archivo de la foto ("" si no hay)
@@ -372,11 +376,13 @@ inline Registro deTexto(const std::string& texto) {
         // (saltotp y totp, de las cuentas con autenticador: ya no se usan.)
         else if (k == "foto") r.foto = v;
     }
-    // Una cuenta de antes, con el dominio viejo: es la misma, con el nuevo.
-    {
-        const size_t dv = std::strlen(DOMINIO_VIEJO);
-        if (r.cuenta.size() > dv && r.cuenta.compare(r.cuenta.size() - dv, std::string::npos, DOMINIO_VIEJO) == 0)
+    // Una cuenta de antes, con un dominio viejo: es la misma, con el nuevo.
+    for (const char* viejo : DOMINIOS_VIEJOS) {
+        const size_t dv = std::strlen(viejo);
+        if (r.cuenta.size() > dv && r.cuenta.compare(r.cuenta.size() - dv, std::string::npos, viejo) == 0) {
             r.cuenta = r.cuenta.substr(0, r.cuenta.size() - dv) + DOMINIO;
+            break;
+        }
     }
     // Un archivo retocado no se da por bueno a medias.
     if (!nombreVale(r.nombre) || r.cuenta.size() <= std::strlen(DOMINIO) ||
@@ -385,6 +391,53 @@ inline Registro deTexto(const std::string& texto) {
         !r.valido())
         return Registro();
     return r;
+}
+
+
+// ============================================================================
+// ⭐ RECORDAR LA SESION (2026-12-05)
+// ============================================================================
+// PEDIDO: "has que la primera vez que guardaste tu cuenta y contrasena y
+// cierres el juego y vuelvas a entrar, ya no te pida contrasena y tenga la
+// cuenta guardada".
+//
+// LA CONTRASENA NO SE GUARDA NUNCA. Al entrar bien (o al crear la cuenta) se
+// apunta una FICHA DE SESION: un numero al azar (nonce) y su "liga" =
+// HMAC-SHA256(hash de la contrasena, "sesion|" + cuenta + nonce). La liga ata
+// la ficha a ESTA cuenta con ESTA contrasena: si la cuenta se cambia, se crea
+// otra o se cambia la contrasena, la ficha deja de valer sola.
+//
+// Ademas, el juego cifra la ficha con la proteccion de datos de Windows
+// (DPAPI, ver main.cpp): solo el MISMO usuario de Windows en el MISMO equipo
+// la puede leer. Copiar sesion.dat a otro equipo no abre nada.
+//
+// "CERRAR SESION" (en la insignia del menu) borra la ficha: se vuelve a pedir.
+inline Bytes ligaDeSesion(const Registro& r, const Bytes& nonce) {
+    std::string m = "sesion|" + r.cuenta + "|";
+    m.append(nonce.begin(), nonce.end());
+    return hmacSha256(r.hash, (const uint8_t*)m.data(), m.size());
+}
+inline std::string fichaDeSesion(const Registro& r, const Bytes& nonce) {
+    return "cuenta=" + r.cuenta + "\nnonce=" + aHex(nonce) + "\nliga=" + aHex(ligaDeSesion(r, nonce)) + "\n";
+}
+inline bool sesionVale(const Registro& r, const std::string& ficha) {
+    if (!r.valido()) return false;
+    std::string cuenta, nonceHex, ligaHex;
+    size_t i = 0;
+    while (i < ficha.size()) {
+        size_t f = ficha.find('\n', i);
+        if (f == std::string::npos) f = ficha.size();
+        std::string l = ficha.substr(i, f - i);
+        i = f + 1;
+        if (!l.empty() && l.back() == '\r') l.pop_back();
+        const size_t ig = l.find('=');
+        if (ig == std::string::npos) continue;
+        const std::string k = l.substr(0, ig), v = l.substr(ig + 1);
+        if (k == "cuenta") cuenta = v; else if (k == "nonce") nonceHex = v; else if (k == "liga") ligaHex = v;
+    }
+    const Bytes nonce = deHex(nonceHex), liga = deHex(ligaHex);
+    if (cuenta != r.cuenta || nonce.size() < 16 || liga.size() != 32) return false;
+    return iguales(liga, ligaDeSesion(r, nonce));
 }
 
 }  // namespace Cuenta

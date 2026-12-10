@@ -56,6 +56,11 @@ struct Cuerpo {
     float vy = 0;
     bool enSuelo = false;
     float vx = 0, vz = 0;
+    // ⭐ DE QUE ESTA HECHO (MateriaItem.h): factores sobre lo de siempre.
+    // `rebote` 0 = cae y se queda (el polvo); `roce` menor = resbala o rueda
+    // mas (una pepita); `empuje` menor = pesa, casi no lo mueve quien lo pisa
+    // (un lingote).
+    float rebote = 1.0f, roce = 1.0f, empuje = 1.0f;
 };
 
 // Quien empuja: el jugador o un animal. Un cilindro de pie.
@@ -135,8 +140,8 @@ inline void paso(std::vector<Cuerpo>& c, float dt, TCelda celda,
             const float d = std::sqrt(d2);
             const float nx = d > 1e-4f ? dx / d : 1.0f, nz = d > 1e-4f ? dz / d : 0.0f;
             const float hondo = (lejos - d) / lejos;            // 0..1: cuanto lo pisa
-            q.vx += nx * EMPUJE * (0.4f + hondo) * dt * 12.0f;
-            q.vz += nz * EMPUJE * (0.4f + hondo) * dt * 12.0f;
+            q.vx += nx * EMPUJE * q.empuje * (0.4f + hondo) * dt * 12.0f;
+            q.vz += nz * EMPUJE * q.empuje * (0.4f + hondo) * dt * 12.0f;
         }
         // --- Los que se pisan al MISMO nivel se apartan ---
         for (size_t j = 0; j < c.size(); ++j) {
@@ -162,12 +167,12 @@ inline void paso(std::vector<Cuerpo>& c, float dt, TCelda celda,
         q.vz = (std::max)(-tope, (std::min)(tope, q.vz));
         if (q.vx != 0.0f) {
             const float nx = q.x + q.vx * dt;
-            if (choca(nx, q.y, q.z)) q.vx = -q.vx * REBOTE_PARED;
+            if (choca(nx, q.y, q.z)) q.vx = -q.vx * (std::min)(0.85f, REBOTE_PARED * q.rebote);
             else q.x = nx;
         }
         if (q.vz != 0.0f) {
             const float nz = q.z + q.vz * dt;
-            if (choca(q.x, q.y, nz)) q.vz = -q.vz * REBOTE_PARED;
+            if (choca(q.x, q.y, nz)) q.vz = -q.vz * (std::min)(0.85f, REBOTE_PARED * q.rebote);
             else q.z = nz;
         }
 
@@ -186,7 +191,7 @@ inline void paso(std::vector<Cuerpo>& c, float dt, TCelda celda,
             if (q.y <= apoyo) {
                 q.y = apoyo;
                 // Cae fuerte: rebota un poco. Flojo: se queda.
-                if (q.vy < -4.0f) q.vy = -q.vy * REBOTE_SUELO;
+                if (q.vy < -4.0f && q.rebote > 0.0f) q.vy = -q.vy * (std::min)(0.80f, REBOTE_SUELO * q.rebote);
                 else { q.vy = 0.0f; q.enSuelo = true; }
             }
         } else {
@@ -196,7 +201,7 @@ inline void paso(std::vector<Cuerpo>& c, float dt, TCelda celda,
         }
 
         // --- El roce ---
-        const float roce = std::exp(-(q.enSuelo ? ROCE_SUELO : ROCE_AIRE) * dt);
+        const float roce = std::exp(-(q.enSuelo ? ROCE_SUELO * q.roce : ROCE_AIRE) * dt);
         q.vx *= roce;
         q.vz *= roce;
         if (q.enSuelo && q.vx * q.vx + q.vz * q.vz < 0.0004f) q.vx = q.vz = 0.0f;

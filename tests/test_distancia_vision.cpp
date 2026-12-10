@@ -47,8 +47,8 @@ TEST_CASE("Radio: el tope de memoria se respeta") {
     // falta de memoria en una maquina normal.
     const int r = radioCargado(DISTANCIA_BARRA_MAX);
     const int columnas = (2 * r + 1) * (2 * r + 1);
-    CHECK(r <= 28);
-    CHECK(columnas <= 3400);
+    CHECK(r <= 32);   // PEDIDO 2026-12-05: radio de 32
+    CHECK(columnas <= 4300);   // 65x65 = 4.225 (cuadrado); el circulo carga ~3.217
 }
 
 TEST_CASE("Radio: nunca decrece al subir la barra") {
@@ -95,7 +95,7 @@ TEST_CASE("Difuminado: a 40 es leve, a 100 es fuerte") {
     // A 70 y 100, el fondo es bruma.
     CHECK(f70 < f40);
     CHECK(f100 < f70);
-    CHECK(f100 <= 0.30f);
+    CHECK(f100 <= 0.60f);   // 2026-12-06: "la niebla [...] muchisimo mas lejos" (antes 0.30)
 }
 
 TEST_CASE("Difuminado: crece de forma continua, sin saltos") {
@@ -223,7 +223,7 @@ TEST_CASE("Difuminado: lo invisible se descarta, lo demas no") {
     // maquina de referencia.
     CHECK(chunkInvisiblePorNiebla(1.0f)  == true);
     CHECK(chunkInvisiblePorNiebla(0.99f) == true);
-    CHECK(chunkInvisiblePorNiebla(0.90f) == true);
+    CHECK(chunkInvisiblePorNiebla(0.93f) == true);   // 2026-12-06: de 0.90 a 0.93 (sin linea visible)
     CHECK(chunkInvisiblePorNiebla(0.5f)  == false);
     CHECK(chunkInvisiblePorNiebla(0.0f)  == false);
 

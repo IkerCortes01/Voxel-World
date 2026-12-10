@@ -117,6 +117,9 @@ public:
         return GetBiomeName(GetBiomeAt(worldX, worldZ));
     }
 
+    // El generador de terreno (lo consulta la hidrografia, PHWE).
+    const TerrainGenerator& Terrain() const { return chunkGen.Terrain(); }
+
     // Datos completos de la columna.
     ColumnData GetColumnData(int worldX, int worldZ) const {
         return chunkGen.Terrain().GetColumnData((float)worldX, (float)worldZ);

@@ -400,3 +400,36 @@ TEST_CASE("Creativo: el pedazo de piedra se dibuja como item, no como cubo") {
     REQUIRE(fin != std::string::npos);
     CHECK(fuente.find("BLOCK_PEDAZO_PIEDRA", ini) < fin + 400);
 }
+
+// ============================================================================
+// AL CREAR UN MUNDO EL TECLADO NO SE QUEDA EN EL CAMPO DEL NOMBRE
+// ============================================================================
+// BUG: "cuando creo un nuevo mundo, en survival, el personaje ni nada me deja
+// interactuar". La pantalla de crear mundo se abre escribiendo el nombre, y
+// esa bandera seguia encendida dentro del juego: la guarda del teclado se
+// tragaba todas las teclas. Se comprueba sobre el codigo (el teclado vive en
+// main.cpp) que los tres cierres siguen puestos.
+TEST_CASE("Mundo nuevo: ninguna bandera de campo de texto sobrevive al entrar al juego") {
+    const std::string raiz = raizProyecto();
+    REQUIRE_FALSE(raiz.empty());
+    const std::string f = leerArchivo(raiz + "src/main.cpp");
+    REQUIRE_FALSE(f.empty());
+    // 1. La guarda mira la pantalla, no solo la bandera.
+    const size_t ini = f.find("static bool campoDeTextoActivo(const GameState* s) {");
+    REQUIRE(ini != std::string::npos);
+    const std::string cuerpo = f.substr(ini, 500);
+    CHECK(cuerpo.find("s->isEditingWorldName && s->screenState == SCREEN_WORLD_SELECT") != std::string::npos);
+    CHECK(cuerpo.find("s->screenState == SCREEN_WORLD_CREATE") != std::string::npos);
+    CHECK(f.find("if (campoDeTextoActivo(g_gameState)) {") != std::string::npos);
+    // 2. CREAR MUNDO apaga las banderas ANTES de crear.
+    const size_t crear = f.find("// Crear el mundo (esta función ya existe)");
+    REQUIRE(crear != std::string::npos);
+    const std::string antes = f.substr(crear - 400, 400);
+    CHECK(antes.find("state->isEditingNewWorldName = false;") != std::string::npos);
+    CHECK(antes.find("state->isEditingNewWorldSeed = false;") != std::string::npos);
+    // 3. Y al entrar a cualquier mundo se sueltan todas.
+    const size_t limpio = f.find("ESTADO LIMPIO AL ENTRAR A UN MUNDO");
+    REQUIRE(limpio != std::string::npos);
+    CHECK(f.find("soltarCamposDeTexto(g_gameState);", limpio) != std::string::npos);
+    CHECK(f.find("soltarCamposDeTexto(g_gameState);", limpio) - limpio < 4000);
+}

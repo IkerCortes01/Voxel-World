@@ -258,7 +258,7 @@ inline float densidadDe(BlockType t) {
             // Se comprueba por rango de ID porque Compuesto::esCompuesto()
             // vive en un header que incluye a este (ver la nota del
             // static_assert en BloqueCompuesto.h).
-            if ((int)t >= BLOQUE_COMPUESTO_BASE_ID) return Densidad::NOPAL;
+            if ((int)t >= BLOQUE_COMPUESTO_BASE_ID && (int)t < 0x40000000) return Densidad::NOPAL;
 
             // Lo que quede: nopal, maguey y demas carne de planta pesan como
             // agua; el resto, como roca.
@@ -696,7 +696,7 @@ inline bool aplastablePorArbol(BlockType t) {
     // tiene que ir ANTES que esto: si no, un tronco "aplastaria" el agua y la
     // borraria del mundo, que es justo lo que el sistema de fluidos no
     // perdona (el agua no se crea ni se destruye, solo se reparte).
-    if ((int)t >= BLOQUE_COMPUESTO_BASE_ID) return true;
+    if ((int)t >= BLOQUE_COMPUESTO_BASE_ID && (int)t < 0x40000000) return true;
 
     // --- LAS CAPAS PARCIALES SUELTAS ---
     //

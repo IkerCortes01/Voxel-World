@@ -418,4 +418,26 @@ struct Inventory {
             slots[selectedSlot].remove(1);
         }
     }
+
+    // ⭐ LO QUE SE LLEVA EN LA MANO SE CONVIERTE EN OTRA COSA, SIN CAERSE.
+    // PEDIDO: "que los tazones al agarrar agua no caigan del inventario, que se
+    // actualice en la hotbar". Antes el tazon se gastaba y el lleno se soltaba
+    // al suelo a los pies del jugador: habia que volver a recogerlo y acababa
+    // en otra casilla. Ahora, si en la mano hay UNO, esa misma casilla pasa a
+    // tener el nuevo; si hay varios, se gasta uno y el nuevo entra al
+    // inventario. En creativo (pila infinita) la pila no se toca.
+    // Devuelve false solo si no hubo donde meterlo (quien llama lo suelta).
+    bool cambiarSeleccionado(BlockType nuevo) {
+        if (selectedSlot < 0 || selectedSlot >= SLOTS) return addItem(nuevo, 1);
+        InventorySlot& s = slots[selectedSlot];
+        if (s.isEmpty() || isInfiniteStack(s.count)) return addItem(nuevo, 1);
+        if (s.count <= 1) {
+            s.blockType = nuevo;
+            s.count = 1;
+            s.vidaMedios = 0;
+            return true;
+        }
+        s.remove(1);
+        return addItem(nuevo, 1);
+    }
 };

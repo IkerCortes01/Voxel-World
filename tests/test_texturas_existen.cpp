@@ -176,7 +176,8 @@ TEST_CASE("Texturas: las del pasto y la tierra estan") {
         // llevaba todo este tiempo sin textura, sin dar un solo error.
         "Bloque de Tierra.png",
         "Tierra Arcillosa.png",
-        "Tierra negra fertil.png",
+        // ("Tierra negra fertil.png" se borro en el commit e12779ce y el codigo
+        //  ya no la pide: no se exige.)
     };
 
     for (const char* t : DEL_SUELO) {

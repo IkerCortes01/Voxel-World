@@ -1,0 +1,301 @@
+{
+  "_meta": {
+    "titulo": "Colibrí — anatomía, forma 3D y mapa de texturas",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-03",
+    "rol": "Las cuatro capas de la criatura (forma externa, esqueleto, órganos, encéfalo) más el modelo 3D dibujable y el mapa de cada parte del cuerpo sobre el atlas de textura. Es el 'input data' del modelo, igual que 13_PECARI_ANATOMIA.json y 33_TEPORINGO_ANATOMIA.json.",
+    "regla": "Cada número lleva confianza: MEDIDO / DERIVADO / INFERIDO / ESTIMADO / AUSENTE. Las cajas internas son ESTIMADO salvo que se diga otra cosa.",
+    "fuente_unica_de_datos": "La sección 'modelo_3d' de este archivo es la que lee la herramienta tools/colibri/ConstruirColibri.ps1 para generar la malla, el atlas del motor y las vistas previas. ColibriModelo3D.h repite los mismos números como constexpr y se comprueba contra este archivo (ver 'verificacion_cruzada')."
+  },
+
+  "como_se_relaciona_con_los_otros_archivos": {
+    "20_COLIBRI_BIOLOGIA.json": "De ahí salen la masa (3.3 g), el largo total (8-10 cm) y la envergadura (13 cm).",
+    "21_COLIBRI_IA.json": "Define los modos PERCHADO, VUELO_ESTACIONARIO, VUELO_DIRECCIONAL, TORPOR y la EXHIBICIÓN PENDULAR. Este archivo da la postura de cuerpo de cada uno.",
+    "22_COLIBRI_TRAZABILIDAD.json": "Los parámetros nuevos de forma se auditan en la sección 'trazabilidad_anatomica' de este mismo archivo, para no reabrir 22_.",
+    "ColibriModelo3D.h": "Traducción a C++ con static_assert. No se pudo compilar en la máquina donde se escribió (no hay compilador de C++ instalado): ver 'lagunas_declaradas'."
+  },
+
+  "ADVERTENCIA_DE_PLUMAJE": {
+    "problema": "La textura entregada (resourcepacks/Modelos/Animales/Colibri.png) NO es el plumaje de la especie modelada.",
+    "lo_que_muestra_la_textura": "Pico NEGRO, GORGUERA ROJO RUBÍ, collar blanco y flancos grisáceos: es el macho de colibrí garganta rubí (Archilochus colubris) o un plumaje muy parecido.",
+    "lo_que_tiene_Cynanthus_latirostris": "Macho: pico ROJO con punta negra, GORGUERA AZUL, cuerpo verde oscuro, cola azul-negruzca. Hembra: vientre gris pálido y lista postocular blanca. Fuente: 20_COLIBRI_BIOLOGIA.json, dimorfismo_sexual (MEDIDO).",
+    "decision": "Se usa la textura tal como se entregó, por petición explícita del usuario. La FORMA y las medidas sí son las de Cynanthus latirostris.",
+    "opciones_para_cerrar_la_discrepancia": [
+      "Mantener la textura y cambiar la especie del modelo a Archilochus colubris (migratoria: pasa el invierno en México, sobre todo en la vertiente del Golfo y la península de Yucatán). Obligaría a revisar 20_ y 21_.",
+      "Mantener Cynanthus latirostris y pedir una textura con pico rojo y gorguera azul (la del macho) y otra pálida (la de la hembra).",
+      "Tratar esta textura como 'variante de juego' sin pretensión de especie, marcándolo en la trazabilidad como ESTIMADO."
+    ],
+    "confianza": "MEDIDO (la discrepancia es visible y diagnóstica)"
+  },
+
+  "sistema_de_coordenadas": {
+    "unidades": "metros; el motor convierte a bloques de 0.60 m",
+    "ejes": "+X derecha del ave, +Y arriba, +Z hacia la punta del pico",
+    "origen": "Centro del tronco (aprox. centro de masas). A diferencia de los cuadrúpedos, el origen NO está en el suelo: un colibrí pasa en el aire o en una percha, nunca apoyado en el piso.",
+    "postura_neutra": "Cuerpo horizontal, alas desplegadas en cruz, cola cerrada. Las posturas reales se obtienen girando grupos (ver 'posturas')."
+  },
+
+  "escala_del_ejemplar_modelado": {
+    "especie_de_la_forma": "Cynanthus latirostris, macho adulto",
+    "masa_g": { "valor": 3.3, "rango": [3.0, 4.0], "confianza": "MEDIDO", "fuente": "20_COLIBRI_BIOLOGIA.json" },
+    "largo_total_m": { "objetivo": [0.08, 0.10], "modelo": 0.097, "confianza": "MEDIDO (rango); DERIVADO (el valor sale de sumar pico + cabeza + tronco + cola)" },
+    "envergadura_m": { "valor": 0.13, "confianza": "MEDIDO", "fuente": "20_COLIBRI_BIOLOGIA.json" },
+    "cuerda_alar_m": {
+      "valor": 0.054,
+      "datos": [
+        { "valor_mm": 52.64, "detalle": "Media de machos de tierra firme, n=38, C. latirostris (tratamiento de C. l. lawrencei en Plazi)", "confianza": "MEDIDO" },
+        { "valor_mm": 54.8, "detalle": "Machos de C. l. latirostris del Valle de México, n=8 (Moore 1939, The Auk 56:313-319)", "confianza": "MEDIDO" }
+      ],
+      "nota": "Es la longitud del ala PLEGADA, de la muñeca a la punta. Fija el largo del ala plegada en la postura de percha."
+    },
+    "pico_culmen_expuesto_m": {
+      "valor": 0.021,
+      "confianza": "MEDIDO con reserva",
+      "fuente": "Moore 1939 (The Auk 56:313-319), ~21.1 mm en machos del Valle de México",
+      "reserva": "La tabla del PDF se extrajo con columnas desalineadas; el valor es plausible para la especie pero debe verificarse en el original."
+    },
+    "cola_m": {
+      "valor": 0.031,
+      "confianza": "INFERIDO",
+      "fuente": "Moore 1939 parece dar ~33 mm de cola expuesta en la misma tabla desalineada; se usa 31 mm para que el largo total quede en 9.7 cm, dentro del rango medido.",
+      "reserva": "Verificar en el original."
+    }
+  },
+
+  "capa_1_forma_externa": {
+    "descripcion_pedida": "Cuerpo compacto y aerodinámico; tronco ovalado y regordete que concentra los pectorales; pico largo y fino; alas largas y estrechas en forma de cuchilla; cola variable (en esta especie, ligeramente ahorquillada); patas muy cortas, solo para posarse.",
+    "partes": {
+      "tronco": {
+        "forma": "Elipsoide de revolución deformado: frente redondeado y lleno (pectorales), popa más afilada hacia la cola.",
+        "centro_m": [0.0, 0.0, 0.0],
+        "semiejes_m": { "x": 0.0085, "y": 0.0095, "z": 0.019 },
+        "abultamiento_pectoral": { "valor": 0.14, "donde": "Mitad delantera y ventral", "confianza": "ESTIMADO", "razon": "Traduce 'tronco regordete que concentra músculos pectorales muy potentes'." },
+        "exponente_popa": { "valor": 1.6, "confianza": "ESTIMADO", "razon": "Una superelipse con exponente <2 en la mitad trasera afila la popa hacia la cola sin un vértice duro." },
+        "confianza": "ESTIMADO (forma); las proporciones se calibraron para que pico+cabeza+tronco+cola sumen el largo total MEDIDO"
+      },
+      "cabeza": {
+        "forma": "Elipsoide pequeño, algo más largo que alto",
+        "centro_m": [0.0, 0.0048, 0.0235],
+        "semiejes_m": { "x": 0.0066, "y": 0.0071, "z": 0.0078 },
+        "confianza": "ESTIMADO"
+      },
+      "pico": {
+        "forma": "Cono recto de sección elíptica, ancho en la base y aplanado dorsoventralmente ('pico ancho', etimología del nombre)",
+        "base_m": [0.0, 0.0035, 0.0305],
+        "largo_m": 0.021,
+        "semiancho_base_m": 0.0017,
+        "semialto_base_m": 0.0012,
+        "radio_punta_m": 0.00015,
+        "curvatura": { "valor": 0.0, "confianza": "MEDIDO (cualitativo)", "nota": "Pico recto en esta especie. El parámetro existe porque otras especies de colibrí lo tienen curvo." },
+        "confianza": "MEDIDO con reserva (largo); ESTIMADO (sección)"
+      },
+      "ojos": {
+        "posicion_relativa_a_la_cabeza": "Se coloca donde la textura de la cabeza tiene pintado el ojo, para que el ojo 3D y el pintado coincidan",
+        "radio_m": 0.0013,
+        "confianza": "ESTIMADO (radio). El ojo de un colibrí de 3 g ronda los 3 mm de diámetro; no se localizó una medida de esta especie."
+      },
+      "alas": {
+        "forma": "Tarjeta plana con recorte alfa siguiendo el contorno real de la pluma; la silueta SALE DE LA TEXTURA, no se dibuja aparte",
+        "hombro_m": [0.0080, 0.0050, 0.0060],
+        "largo_extendida_m": { "valor": 0.057, "confianza": "DERIVADO", "formula": "(envergadura 0.130 - 2 x 0.008 de hombro) / 2" },
+        "largo_plegada_m": { "valor": 0.054, "confianza": "MEDIDO (cuerda alar)" },
+        "relacion_de_aspecto_resultante": { "valor": 8.9, "confianza": "DERIVADO", "formula": "envergadura² / (2 x área de la tarjeta, medida contando píxeles opacos de la textura a la escala del modelo)", "nota": "Los colibríes rondan relaciones de aspecto de 7-9. Que la silueta de la textura dé 8.9 a la envergadura medida confirma que la pieza es un ala de proporciones reales y no hay que deformarla." }
+      },
+      "cola": {
+        "cerrada": { "largo_m": 0.031, "nota": "Tarjeta con la pieza 'cola_plegada'" },
+        "abierta": { "largo_m": 0.031, "ancho_resultante_m": 0.045, "nota": "Tarjeta con la pieza 'cola_abierta' en abanico. Solo en vuelo estacionario y en exhibición." },
+        "base_m": [0.0, 0.0010, -0.0140],
+        "forma_del_borde": "La especie tiene la cola ligeramente ahorquillada; el borde lo da el recorte alfa de la textura",
+        "confianza": "INFERIDO (largo); MEDIDO (cualitativo)"
+      },
+      "patas": {
+        "largo_visible_m": { "valor": 0.008, "confianza": "ESTIMADO", "nota": "Tarso + dedos. Muy cortas: el colibrí NO camina, solo se posa y se desplaza de lado sobre la percha." },
+        "posicion_m": [0.0030, -0.0085, 0.0020],
+        "en_vuelo": "Recogidas contra el vientre (no se dibujan)",
+        "confianza": "INFERIDO (Trochilidae: patas reducidas, el nombre del orden Apodiformes significa 'sin pies')"
+      }
+    },
+    "cubre_costuras": {
+      "proposito": "Tres tarjetas pequeñas tapan las uniones donde la textura del tronco se encuentra con la cola. Cuestan 6 triángulos y evitan que se vea el corte de la malla.",
+      "tarjetas": ["supracaudales (encima de la base de la cola)", "infracaudales (debajo)"],
+      "confianza": "Decisión de modelado"
+    }
+  },
+
+  "capa_2_esqueleto": {
+    "nota": "Ninguna coordenada ósea de la especie se localizó. Cajas ESTIMADO; rasgos cualitativos INFERIDO de Trochilidae.",
+    "rasgos": [
+      { "rasgo": "Esternón con QUILLA muy profunda", "por_que": "Es donde se anclan los pectorales. Es el hueso que hace 'regordete' al tronco.", "confianza": "INFERIDO" },
+      { "rasgo": "Húmero muy corto y robusto; la mano (carpometacarpo + falanges) forma la mayor parte del ala", "por_que": "Permite rotar el ala en el hombro y producir sustentación en el golpe hacia arriba; es la base anatómica del aleteo en '8'.", "confianza": "INFERIDO" },
+      { "rasgo": "Tarso muy corto", "confianza": "INFERIDO" }
+    ],
+    "cajas_m": {
+      "craneo": { "centro": [0.0, 0.0048, 0.0235], "semiejes": [0.0055, 0.0058, 0.0066] },
+      "quilla_esternal": { "centro": [0.0, -0.0040, 0.0040], "semiejes": [0.0010, 0.0045, 0.0110] },
+      "pelvis": { "centro": [0.0, 0.0020, -0.0120], "semiejes": [0.0045, 0.0025, 0.0045] }
+    }
+  },
+
+  "capa_3_organos": {
+    "musculos_de_vuelo": {
+      "fraccion_de_la_masa": { "valor": 0.25, "confianza": "Dato aportado por el usuario; INFERIDO para Trochilidae. No se verificó una cita primaria en esta sesión.", "nota": "En colibríes el supracoracoideo (el que levanta el ala) es proporcionalmente mayor que en otras aves, porque el golpe hacia arriba también sustenta (Stolpe y Zimmer 1939; Greenewalt 1962, citados por Tobalske et al. 2010, J. Exp. Biol. 213:2515)." },
+      "caja_m": { "centro": [0.0, -0.0025, 0.0050], "semiejes": [0.0070, 0.0055, 0.0100] },
+      "comprobacion": "El volumen de la caja dividido por el volumen del tronco debe quedar cerca de 0.25 (densidades parecidas). ColibriModelo3D.h lo verifica con static_assert."
+    },
+    "corazon": { "caja_m": { "centro": [0.0, -0.0010, 0.0105], "semiejes": [0.0022, 0.0024, 0.0024] }, "confianza": "ESTIMADO (tamaño); INFERIDO (los colibríes tienen el corazón relativamente más grande de las aves)" },
+    "buche_y_tubo_digestivo": { "caja_m": { "centro": [0.0, -0.0030, -0.0060], "semiejes": [0.0040, 0.0035, 0.0070] }, "confianza": "ESTIMADO" }
+  },
+
+  "capa_4_encefalo": {
+    "encefalo": { "caja_m": { "centro": [0.0, 0.0058, 0.0225], "semiejes": [0.0040, 0.0035, 0.0045] }, "confianza": "ESTIMADO" },
+    "hipocampo": { "nota": "Relativamente grande en colibríes; sostiene la memoria espacial del trapline que modela 21_COLIBRI_IA.json.", "confianza": "INFERIDO" }
+  },
+
+  "modelo_3d": {
+    "_nota": "Sección que lee la herramienta de construcción. Cambiar aquí, volver a ejecutar tools/colibri/ConstruirColibri.ps1.",
+    "atlas_fuente": "resourcepacks/Modelos/Animales/Colibri.png",
+    "atlas_fuente_px": [1536, 1024],
+    "atlas_fuente_tiene_alfa": "SÍ. El fondo difuminado es transparente (A≈0); cada pieza es una isla opaca. Las piezas se detectan por componentes conexas del alfa, no a ojo.",
+    "atlas_motor": "resourcepacks/Modelos/Animales/Colibri/colibri_atlas.png",
+    "atlas_motor_px": [1024, 1024],
+    "atlas_motor_escala": 0.5,
+    "atlas_motor_margen_px": 4,
+
+    "piezas": [
+      { "id": "cuerpo",                "isla": 6,  "rect_px": [9, 42, 947, 1016],    "parte": "Cabeza (las dos caras laterales, arriba) y tronco desenrollado (abajo). La costura central x≈596 es la línea DORSAL; los bordes blancos exteriores son el vientre.", "usada": true },
+      { "id": "pico",                  "isla": 1,  "rect_px": [6, 7, 493, 101],      "parte": "Pico en vista lateral: base emplumada a la izquierda, punta a la derecha", "usada": true },
+      { "id": "corona",                "isla": 2,  "rect_px": [526, 7, 653, 239],    "parte": "Píleo (parte superior de la cabeza): ancho arriba (nuca), estrecho abajo (frente)", "usada": true },
+      { "id": "ojo_izquierdo",         "isla": 11, "rect_px": [23, 197, 135, 307],   "parte": "Globo ocular (se usa en los dos ojos)", "usada": true },
+      { "id": "ojo_derecho",           "isla": 10, "rect_px": [146, 196, 257, 306],  "parte": "Globo ocular de repuesto (variación del brillo)", "usada": false },
+      { "id": "ala_izquierda",         "isla": 4,  "rect_px": [917, 8, 1530, 348],   "parte": "Ala desplegada, cara superior, FASE A del aleteo (arqueada)", "usada": true },
+      { "id": "ala_derecha",           "isla": 14, "rect_px": [932, 320, 1530, 652], "parte": "Ala desplegada, cara superior, FASE B del aleteo (extendida, secundarias caídas)", "usada": true },
+      { "id": "ala_plegada_izquierda", "isla": 9,  "rect_px": [1168, 167, 1439, 318],"parte": "Ala plegada sobre el dorso (percha). Base verde a la derecha, primarias a la izquierda", "usada": true },
+      { "id": "ala_plegada_derecha",   "isla": 20, "rect_px": [1142, 495, 1434, 666],"parte": "Ala plegada del otro lado", "usada": true },
+      { "id": "cola_abierta",          "isla": 26, "rect_px": [994, 660, 1529, 1016],"parte": "Cola en abanico (vuelo estacionario, exhibición): base verde arriba, puntas azul-violeta abajo", "usada": true },
+      { "id": "cola_plegada",          "isla": 7,  "rect_px": [1438, 136, 1529, 303],"parte": "Cola cerrada vista desde arriba: base recta arriba, punta redondeada abajo", "usada": true },
+      { "id": "cola_plegada_b",        "isla": 16, "rect_px": [1439, 428, 1529, 642],"parte": "Rectriz central suelta (repuesto / partícula)", "usada": false },
+      { "id": "pata_izquierda",        "isla": 31, "rect_px": [165, 810, 289, 970],  "parte": "Pata: tarso arriba, dedos y uñas abajo", "usada": true },
+      { "id": "pata_derecha",          "isla": 32, "rect_px": [301, 811, 424, 970],  "parte": "Pata del otro lado (repuesto: la malla usa pata_izquierda en espejo para que las dos sean simétricas)", "usada": false },
+      { "id": "supracaudales_a",       "isla": 23, "rect_px": [195, 607, 390, 813],  "parte": "Cobertoras supracaudales: tapan la unión tronco-cola por arriba", "usada": true },
+      { "id": "infracaudales_a",       "isla": 35, "rect_px": [714, 890, 892, 1014], "parte": "Cobertoras infracaudales grises: tapan la unión por debajo", "usada": true },
+      { "id": "pluma_suelta_1",        "isla": 19, "rect_px": [174, 489, 239, 620],  "parte": "Pluma suelta: partícula al recibir un golpe", "usada": true },
+      { "id": "pluma_suelta_2",        "isla": 18, "rect_px": [242, 479, 323, 596],  "parte": "Pluma suelta: partícula", "usada": true },
+      { "id": "cobertoras_hombro",     "isla": 13, "rect_px": [5, 313, 324, 514],    "parte": "Cobertoras del hombro (repuesto; la tarjeta del ala ya las trae)", "usada": false },
+      { "id": "supracaudales_b",       "isla": 28, "rect_px": [748, 663, 982, 903],  "parte": "Variante de supracaudales", "usada": false },
+      { "id": "infracaudales_b",       "isla": 33, "rect_px": [894, 887, 1079, 1015],"parte": "Variante de infracaudales", "usada": false },
+      { "id": "vientre_a",             "isla": 21, "rect_px": [9, 511, 192, 801],    "parte": "Parche de vientre blanco grisáceo (repuesto; base posible para la hembra de vientre pálido)", "usada": false },
+      { "id": "vientre_b",             "isla": 17, "rect_px": [866, 437, 982, 667],  "parte": "Parche de vientre (repuesto)", "usada": false },
+      { "id": "cobertoras_pequenas",   "isla": 3,  "rect_px": [913, 7, 1056, 89],    "parte": "Cobertoras pequeñas del ala (repuesto)", "usada": false },
+      { "id": "tira_superior",         "isla": 5,  "rect_px": [646, 11, 898, 49],    "parte": "Tira estrecha (posible lengua o culmen; sin uso asignado)", "usada": false },
+      { "id": "tira_loreal",           "isla": 8,  "rect_px": [6, 138, 247, 195],    "parte": "Tira verde-parda (posible región loreal; sin uso asignado)", "usada": false },
+      { "id": "abanico_gris_1",        "isla": 27, "rect_px": [950, 662, 1130, 804], "parte": "Abanico de plumas grises (repuesto)", "usada": false },
+      { "id": "abanico_gris_2",        "isla": 24, "rect_px": [1422, 643, 1529, 786],"parte": "Abanico de plumas grises (repuesto)", "usada": false },
+      { "id": "abanico_pardo_1",       "isla": 30, "rect_px": [6, 777, 152, 879],    "parte": "Abanico pardo (repuesto)", "usada": false },
+      { "id": "abanico_pardo_2",       "isla": 34, "rect_px": [7, 888, 160, 1016],   "parte": "Abanico pardo (repuesto)", "usada": false },
+      { "id": "escapular_1",           "isla": 36, "rect_px": [125, 945, 267, 1016], "parte": "Escapulares (repuesto)", "usada": false },
+      { "id": "escapular_2",           "isla": 37, "rect_px": [276, 956, 494, 1016], "parte": "Escapulares (repuesto)", "usada": false },
+      { "id": "plumita_1",             "isla": 39, "rect_px": [1088, 967, 1145, 1012],"parte": "Plumita (partícula)", "usada": false },
+      { "id": "plumita_2",             "isla": 38, "rect_px": [1422, 960, 1527, 1016],"parte": "Plumita (partícula)", "usada": false },
+      { "id": "plumita_3",             "isla": 12, "rect_px": [1416, 286, 1479, 319],"parte": "Plumita (partícula)", "usada": false },
+      { "id": "plumita_4",             "isla": 15, "rect_px": [877, 347, 932, 433],  "parte": "Plumita (partícula)", "usada": false },
+      { "id": "plumita_5",             "isla": 22, "rect_px": [1425, 573, 1480, 634],"parte": "Plumita (partícula)", "usada": false }
+    ],
+
+    "proyecciones": {
+      "_nota": "Coordenadas en píxeles del atlas FUENTE. La herramienta las traslada al atlas del motor.",
+      "tronco_desenrollado": {
+        "pieza": "cuerpo",
+        "costura_dorsal_u": 596,
+        "v_cuello": 330,
+        "v_popa": 1008,
+        "semiancho_por_fila": "Se mide del alfa en cada fila: (borde derecho - borde izquierdo)/2. El ángulo alrededor del eje (0 = dorso, π = vientre) se reparte linealmente en ese semiancho.",
+        "lado_izquierdo": "u = costura - semiancho·(φ/π)",
+        "lado_derecho": "u = costura + semiancho·(φ/π)"
+      },
+      "cabeza_lateral_izquierda": {
+        "pieza": "cuerpo",
+        "caja_px": [262, 62, 520, 300],
+        "medicion": "Filas 70-310 del alfa: la cara empieza en u≈265 (frente, junto al pico pintado) y la nuca acaba en u≈514-578. Más allá de u≈520 en las filas altas está el hueco transparente donde va la corona.",
+        "orientacion": "El ave mira a la IZQUIERDA (u decreciente = +Z). Arriba de la imagen = +Y.",
+        "ojo_pintado_px": [403, 122]
+      },
+      "cabeza_lateral_derecha": {
+        "pieza": "cuerpo",
+        "caja_px": [668, 62, 940, 300],
+        "orientacion": "El ave mira a la DERECHA (u creciente = +Z).",
+        "ojo_pintado_px": [785, 122]
+      },
+      "corona": { "pieza": "corona", "frente_v": 236, "nuca_v": 10, "centro_u": 589.5, "umbral_ny": 0.72, "uso": "Triángulos de la cabeza con normal hacia arriba (ny > umbral_ny)" },
+      "pico": { "pieza": "pico", "u_base": 104, "u_punta": 490, "linea_central_base_v": 46, "linea_central_punta_v": 16, "semialto_base_px": 25, "semialto_punta_px": 2 },
+      "ojo": { "pieza": "ojo_izquierdo", "centro_px": [79, 252], "radio_px": 54 },
+      "tarjetas": {
+        "_nota": "raiz_px y punta_px marcan el eje de la pieza; la herramienta gira la tarjeta para que ese eje quede en la dirección del miembro.",
+        "ala_fase_a":    { "pieza": "ala_izquierda",         "raiz_px": [936, 300], "punta_px": [1528, 46],  "lado_del_borde_de_ataque": "arriba" },
+        "ala_fase_b":    { "pieza": "ala_derecha",           "raiz_px": [945, 410], "punta_px": [1528, 352], "lado_del_borde_de_ataque": "arriba" },
+        "ala_plegada_i": { "pieza": "ala_plegada_izquierda", "raiz_px": [1434, 205], "punta_px": [1170, 299], "lado_del_borde_de_ataque": "arriba" },
+        "ala_plegada_d": { "pieza": "ala_plegada_derecha",   "raiz_px": [1430, 530], "punta_px": [1144, 641], "lado_del_borde_de_ataque": "arriba" },
+        "cola_plegada":  { "pieza": "cola_plegada",          "raiz_px": [1484, 140], "punta_px": [1497, 300] },
+        "cola_abierta":  { "pieza": "cola_abierta",          "raiz_px": [1391, 664], "punta_px": [1288, 1012] },
+        "pata":          { "pieza": "pata_izquierda",        "raiz_px": [240, 812],  "punta_px": [230, 968] },
+        "supracaudales": { "pieza": "supracaudales_a",       "raiz_px": [292, 612],  "punta_px": [292, 810] },
+        "infracaudales": { "pieza": "infracaudales_a",       "raiz_px": [803, 893],  "punta_px": [803, 1012] }
+      }
+    },
+
+    "teselado": {
+      "LOD0": { "tronco_anillos": 14, "tronco_segmentos": 16, "cabeza_anillos": 9, "cabeza_segmentos": 14, "pico_lados": 8, "ojo_lados": 10 },
+      "LOD1": { "tronco_anillos": 7, "tronco_segmentos": 8, "cabeza_anillos": 5, "cabeza_segmentos": 8, "pico_lados": 4, "ojo_lados": 0 },
+      "LOD2": "Billboard: una tarjeta con la silueta lateral. A más de ~20 bloques un ave de 0.16 bloques ocupa pocos píxeles.",
+      "presupuesto": "LOD0 ≈ 900 triángulos, LOD1 ≈ 220. Una textura de 1024² compartida por todos los colibríes; con prueba de alfa (GL_ALPHA_TEST) basta OpenGL 2.1 fixed-function, sin shaders."
+    },
+
+    "posturas": {
+      "_nota": "Grados. inclinacion_cuerpo > 0 = morro arriba. La cabeza compensa para mantener el pico donde lo pondría el ave real.",
+      "PERCHADO":           { "inclinacion_cuerpo": 25, "cabeza": -20, "alas": "plegadas", "cola": "plegada", "cola_inclinacion": -15, "patas": true,  "plumaje_ahuecado": 1.0,  "confianza": "ESTIMADO (ángulos); MEDIDO (es el estado más frecuente, 21_)" },
+      "VUELO_ESTACIONARIO": { "inclinacion_cuerpo": 45, "cabeza": -40, "alas": "fase_a", "cola": "abierta", "cola_inclinacion": -25, "patas": false, "plumaje_ahuecado": 1.0, "confianza": "ESTIMADO (ángulos); INFERIDO (cuerpo muy inclinado en el estacionario es lo típico de Trochilidae)" },
+      "VUELO_DIRECCIONAL":  { "inclinacion_cuerpo": 5,  "cabeza": 0,   "alas": "fase_b", "cola": "plegada", "cola_inclinacion": 0,   "patas": false, "plumaje_ahuecado": 1.0,  "confianza": "ESTIMADO" },
+      "TORPOR":             { "inclinacion_cuerpo": 30, "cabeza": 40,  "alas": "plegadas", "cola": "plegada", "cola_inclinacion": -10, "patas": true,  "plumaje_ahuecado": 1.12, "confianza": "INFERIDO: los colibríes en torpor se posan inmóviles, con el plumaje ahuecado y a menudo con el pico apuntando hacia arriba. El ángulo es ESTIMADO." }
+    },
+
+    "aleteo": {
+      "problema": "Un colibrí de 3 g bate las alas a varias decenas de hercios. A 60 FPS no se puede mostrar cada golpe: se vería un parpadeo arbitrario (aliasing temporal).",
+      "solucion": "Alternar las dos tarjetas de ala (fase A arqueada, fase B extendida) a una frecuencia VISUAL de ~12 Hz y dibujar además una copia translúcida (alfa 0.35) de la posición opuesta, que se lee como el borrón de las alas. El zumbido de audio sí puede ir a la frecuencia real.",
+      "trayectoria": "En estacionario la punta del ala recorre un '8' casi horizontal; el ala se barre de adelante atrás girando ~180° el borde de ataque. Se aproxima con un barrido de ±70° en el plano del cuerpo inclinado.",
+      "frecuencia_real_hz": { "estado": "AUSENTE para esta especie", "nota": "No se localizó una medida para C. latirostris. Para la animación basta la frecuencia visual." }
+    }
+  },
+
+  "derivados_para_el_motor": {
+    "metros_por_bloque": 0.60,
+    "largo_en_bloques": 0.162,
+    "envergadura_en_bloques": 0.217,
+    "hitbox_bloques": { "ancho": 0.22, "alto": 0.12, "largo": 0.17, "nota": "Con las alas abiertas. Perchado, el ancho baja a ~0.05 bloques." },
+    "consecuencia_de_escala": "Es un animal de una sexta parte de bloque. Realista, pero a más de 8-10 bloques el jugador apenas lo verá. Si el juego necesita que se lea de lejos, la vía honesta es la del sonido (zumbido y 'chip') y el LOD2 con silueta, no agrandarlo."
+  },
+
+  "verificacion_cruzada": {
+    "regla": "Las constantes de ColibriModelo3D.h deben coincidir con 'modelo_3d' y 'capa_1_forma_externa'. La herramienta de construcción las compara y falla si difieren."
+  },
+
+  "trazabilidad_anatomica": [
+    { "parametro": "largo total 0.097 m", "origen": "suma de partes; rango MEDIDO 8-10 cm", "confianza": "DERIVADO" },
+    { "parametro": "envergadura 0.130 m", "origen": "20_COLIBRI_BIOLOGIA", "confianza": "MEDIDO" },
+    { "parametro": "ala plegada 0.054 m", "origen": "Plazi (52.64 mm, n=38) y Moore 1939 (54.8 mm, n=8)", "confianza": "MEDIDO" },
+    { "parametro": "pico 0.021 m", "origen": "Moore 1939 (tabla desalineada)", "confianza": "MEDIDO con reserva" },
+    { "parametro": "cola 0.031 m", "origen": "Moore 1939 (tabla desalineada) ajustado al largo total", "confianza": "INFERIDO" },
+    { "parametro": "pectorales 25% de la masa", "origen": "dato del usuario; Trochilidae", "confianza": "INFERIDO" },
+    { "parametro": "semiejes de tronco y cabeza", "origen": "reconstrucción a partir del largo total y de la silueta pedida", "confianza": "ESTIMADO" },
+    { "parametro": "ángulos de postura", "origen": "reconstrucción", "confianza": "ESTIMADO" },
+    { "parametro": "silueta de alas, cola y patas", "origen": "recorte alfa de la textura entregada", "confianza": "Dato de arte, no biológico; la relación de aspecto resultante (8.9) es coherente con la familia" }
+  ],
+
+  "lagunas_declaradas": [
+    "La textura no corresponde a Cynanthus latirostris (ver ADVERTENCIA_DE_PLUMAJE).",
+    "No hay textura de hembra ni de juvenil, aunque la especie tiene dimorfismo fuerte.",
+    "Pico y cola salen de una tabla de Moore (1939) extraída con columnas desalineadas: verificar en el PDF original.",
+    "La fracción de músculo de vuelo (25%) no se verificó en una fuente primaria en esta sesión.",
+    "Frecuencia de aleteo de la especie: AUSENTE.",
+    "ColibriModelo3D.h no se compiló: la máquina no tiene compilador de C++. Los static_assert están escritos pero sin ejecutar; la herramienta en C# sí verificó los mismos números."
+  ]
+}

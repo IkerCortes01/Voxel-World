@@ -930,8 +930,208 @@ enum BlockType {
     BLOCK_TAZON_PATULA_AGUAMIEL,               // 264 con aguamiel
     BLOCK_TAZON_PINONERO_AGUAMIEL,             // 265 con aguamiel
     BLOCK_TAZON_ALTURAS_AGUAMIEL,              // 266 con aguamiel
-    BLOCK_TAZON_PSEUDOSTROBUS_AGUAMIEL         // 267 con aguamiel
+    BLOCK_TAZON_PSEUDOSTROBUS_AGUAMIEL,        // 267 con aguamiel
+
+    // ⭐ LO QUE SALE DEL HORNO. PEDIDO: "cobre crudo con cobre crudo, y carbon
+    // de combustible, te dara lingote de cobre, y tu crearas 50 tipos de
+    // combinaciones de metales, piedra, polvos, bloques". Son items: los
+    // productos de las combinaciones de Horno.h que no existian.
+    BLOCK_LINGOTE_COBRE,             // 268
+    BLOCK_LINGOTE_ZINC,              // 269
+    BLOCK_LINGOTE_LATON,             // 270 cobre + zinc
+    BLOCK_LINGOTE_HIERRO,            // 271 de hematite, goethita o limonita
+    BLOCK_LINGOTE_ACERO,             // 272 hierro + carbon
+    BLOCK_CAL,                       // 273 caliza quemada
+    BLOCK_CENIZA,                    // 274 lo que queda de hojas, ramas y palos
+    BLOCK_MORTERO,                   // 275 cal + arena (o ceniza, o barro)
+    BLOCK_LADRILLO_BARRO,            // 276 barro cocido
+
+    // ⭐ EL MAGUEY TOBAZICHE. PEDIDO: "anade este maguey Tobaziche". La hoja
+    // (la planta es FAM_MAGUEY_TOBAZICHE), que es tambien su penca suelta.
+    BLOCK_MAGUEY_TOBAZICHE_PENCA,    // 277
+
+    // ⭐ LO QUE DAN LOS DOS MINERALES QUE NO TENIAN ITEM (ver Minerales.h): la
+    // pirita y la magnetita. El carbon y los otros tres hierros ya tenian.
+    BLOCK_PIRITA,                    // 278
+    BLOCK_PEDAZO_MAGNETITA,          // 279
+
+    // ⭐ EL MEZQUITE (Prosopis). PEDIDO: "anade este arbol: Mezquite". El arbol
+    // de la tierra seca: tronco corto y torcido, copa ancha y abierta.
+    BLOCK_WOOD_MEZQUITE,             // 280 Tronco: corteza parda en tiras
+    BLOCK_WOOD_MEZQUITE_DENTRO,      // 281 El corte, rojizo, con sus anillos
+    BLOCK_LEAVES_MEZQUITE,           // 282 Hojas compuestas, menudas
+
+    // ⭐ EL PEDAZO DE ARCILLA. PEDIDO: "haz que sea colocable el barro y
+    // arcilla y tenga fisicas el item colocado". Sale del bloque de arcilla y
+    // se deja en el suelo como el barro (ver BarroAlSol.h).
+    BLOCK_PEDAZO_ARCILLA,            // 283
+
+    // ⭐ LO QUE EL JUGADOR ANADIO AL PAQUETE (PEDIDO: "actualice y anadi mas
+    // cosas, agregalas"): los tablones del mezquite, dos arboles enteros
+    // --DALBERGIA (granadillo) y CAMPECHE (palo de tinte)--, las herramientas
+    // de cobre y los cinco aceros que salen de fundir dos minerales.
+    BLOCK_PLANKS_MEZQUITE,           // 284
+    BLOCK_WOOD_DALBERGIA,            // 285 Tronco
+    BLOCK_WOOD_DALBERGIA_DENTRO,     // 286 El corte: rojo y rosa, en anillos
+    BLOCK_LEAVES_DALBERGIA,          // 287
+    BLOCK_PLANKS_DALBERGIA,          // 288 Tablones rojizos
+    BLOCK_WOOD_CAMPECHE,             // 289 Tronco
+    BLOCK_WOOD_CAMPECHE_DENTRO,      // 290 El corte: azul violaceo (da tinte)
+    BLOCK_LEAVES_CAMPECHE,           // 291
+    BLOCK_PLANKS_CAMPECHE,           // 292 Tablones morados
+    BLOCK_HACHA_COBRE,               // 293
+    BLOCK_PICO_COBRE,                // 294
+    BLOCK_MARTILLO_COBRE,            // 295
+    BLOCK_ACERO_HEMATITA_MAGNETITA,  // 296
+    BLOCK_ACERO_LIMONITA_HEMATITA,   // 297
+    BLOCK_ACERO_LIMONITA_MAGNETITA,  // 298
+    BLOCK_ACERO_MAGNETITA_PIRITA,    // 299
+    BLOCK_ACERO_PIRITA_LIMONITA,     // 300
+
+    // ⭐ MAS ARBOLES Y SUS BLOQUES. PEDIDO: "anadi nuevos arboles y sus
+    // bloques": la PARKINSONIA (Parkinsonia aculeata, el palo verde: arbolillo
+    // espinoso de tierra seca), el GUAYACAN (madera durisima de la selva
+    // seca) y, de roca, el BASALTO.
+    BLOCK_WOOD_PARKINSONIA,          // 301
+    BLOCK_WOOD_PARKINSONIA_DENTRO,   // 302
+    BLOCK_LEAVES_PARKINSONIA,        // 303
+    BLOCK_PLANKS_PARKINSONIA,        // 304
+    BLOCK_WOOD_GUAYACAN,             // 305
+    BLOCK_WOOD_GUAYACAN_DENTRO,      // 306
+    BLOCK_LEAVES_GUAYACAN,           // 307
+    BLOCK_PLANKS_GUAYACAN,           // 308
+    BLOCK_BASALTO,                   // 309 Roca volcanica, oscura: el fondo del mundo
+
+    // ⭐ EL HORNO, MIRANDO A LOS OTROS TRES LADOS. PEDIDO: "arregla que se vea
+    // la textura de [la boca del horno] en la cara que siempre mira al jugador
+    // al colocar, como en minecraft". BLOCK_HORNO y BLOCK_HORNO_ENCENDIDO
+    // (los de siempre) miran al NORTE; estos seis son el mismo horno con la
+    // boca al este, al sur y al oeste, apagado y encendido. Todo el motor
+    // pregunta por esHorno / esHornoEncendido / giroDeHorno, no por los IDs.
+    BLOCK_HORNO_ESTE,                // 310
+    BLOCK_HORNO_SUR,                 // 311
+    BLOCK_HORNO_OESTE,               // 312
+    BLOCK_HORNO_ENCENDIDO_ESTE,      // 313
+    BLOCK_HORNO_ENCENDIDO_SUR,       // 314
+    BLOCK_HORNO_ENCENDIDO_OESTE,     // 315
+
+    // ⭐ EL PICO DE HIERRO. PEDIDO: "haz que se puedan obtener los minerales con
+    // un pico de piedra, pedernal y hierro". Los de piedra, pedernal y cobre
+    // ya estaban; este es el cuarto, del lingote de hierro del horno.
+    BLOCK_PICO_HIERRO,               // 316
+
+    // ⭐ LOS MINERALES NUEVOS, COMO ITEM. PEDIDO: "anade estos items de
+    // minerales [...] y nuevos minerales". Lo que dan sus cristales (ver
+    // Minerales.h); el carbon, el cobre crudo y el zinc crudo ya existian.
+    BLOCK_SMITHSONITA,               // 317 carbonato de zinc
+    BLOCK_MINERAL_HIERRO,            // 318 mena de hierro
+    BLOCK_MINERAL_ESCANDIO,          // 319
+    BLOCK_MINERAL_TITANIO,           // 320
+    BLOCK_MINERAL_VANADIO,           // 321
+    BLOCK_MINERAL_CROMO,             // 322
+    BLOCK_MINERAL_MANGANESO,         // 323
+    BLOCK_MINERAL_COBALTO,           // 324
+    BLOCK_MINERAL_NIQUEL,            // 325
+
+    // ⭐ PALOS CAIDOS EN EL SUELO (SueltoEnSuelo.h). PEDIDO: "añade los palos
+    // como modelo 3D tirado por el mundo, cerca de arboles sera comun verlos".
+    // Es un guijarro de madera: de 1 a 4 palos 3D tumbados, y al recogerlo da
+    // tantos BLOCK_STICK como palos se ven. No sale en el creativo.
+    BLOCK_PALOS_SUELO                // 326
 };
+
+// ============================================================================
+// ⭐ RHCE: LA MEMORIA DE LOS PREDICADOS DE BLOQUE
+// ============================================================================
+// PEDIDO (RHCE, §7 y §24): "Las propiedades [...] deberan consultarse
+// mediante registros centrales compartidos" y "la prioridad es eliminar
+// trabajo innecesario".
+//
+// MEDIDO con el perfilador (src/Muestreo.h, banco de vuelo de 60 s): en los
+// hilos de mallado, isCrossSprite, esNivelParcial, esHojaDeArbol e
+// isBlockOpaque salian entre las funciones mas vistas. Son funciones PURAS
+// del tipo de bloque, pero cada llamada recorre su cadena: esNivelParcial
+// barre la tabla de familias de niveles entera, isCrossSprite pregunta a
+// media docena de familias... y el mallador las llama por celda y por vecino,
+// cientos de miles de veces por chunk, para unas pocas decenas de tipos
+// distintos.
+//
+// Asi que cada predicado guarda su respuesta: la primera vez que se le
+// pregunta por un tipo la calcula y la apunta (1 = no, 2 = si); las demas es
+// una lectura. La respuesta es la misma -- la funcion es pura -- asi que no
+// cambia ningun comportamiento, solo deja de repetirse el trabajo.
+//
+//   * 1 MB por predicado (un byte por id hasta 2^20; los compuestos llegan a
+//     ~755.000). Los ids de mas alla se calculan sin memoria.
+//   * Atomicos relajados: dos hilos que calculen el mismo tipo a la vez
+//     escriben el MISMO valor, asi que la carrera es inofensiva.
+// ============================================================================
+#include <atomic>
+namespace MemoBloque {
+constexpr unsigned LIMITE = 1u << 20;
+struct Tabla {
+    std::atomic<uint8_t>* t = new std::atomic<uint8_t>[LIMITE]();   // vive lo que el proceso
+    template <class F>
+    bool operator()(int id, F&& calcular) {
+        if ((unsigned)id >= LIMITE) return calcular();
+        const uint8_t v = t[(unsigned)id].load(std::memory_order_relaxed);
+        if (v != 0) return v == 2;
+        const bool r = calcular();
+        t[(unsigned)id].store(r ? 2 : 1, std::memory_order_relaxed);
+        return r;
+    }
+};
+} // namespace MemoBloque
+
+// ============================================================================
+// ⭐ EL HORNO Y HACIA DONDE MIRA SU BOCA
+// ============================================================================
+// giro: 0 norte (-Z), 1 este (+X), 2 sur (+Z), 3 oeste (-X).
+inline bool esHornoEncendido(BlockType t) {
+    return t == BLOCK_HORNO_ENCENDIDO || t == BLOCK_HORNO_ENCENDIDO_ESTE ||
+           t == BLOCK_HORNO_ENCENDIDO_SUR || t == BLOCK_HORNO_ENCENDIDO_OESTE;
+}
+inline bool esHorno(BlockType t) {
+    return t == BLOCK_HORNO || t == BLOCK_HORNO_ESTE || t == BLOCK_HORNO_SUR || t == BLOCK_HORNO_OESTE ||
+           esHornoEncendido(t);
+}
+inline int giroDeHorno(BlockType t) {
+    switch ((int)t) {
+        case BLOCK_HORNO_ESTE:  case BLOCK_HORNO_ENCENDIDO_ESTE:  return 1;
+        case BLOCK_HORNO_SUR:   case BLOCK_HORNO_ENCENDIDO_SUR:   return 2;
+        case BLOCK_HORNO_OESTE: case BLOCK_HORNO_ENCENDIDO_OESTE: return 3;
+        default:                                                  return 0;
+    }
+}
+inline BlockType hornoCon(int giro, bool encendido) {
+    static const BlockType APAGADO[4] = { BLOCK_HORNO, BLOCK_HORNO_ESTE, BLOCK_HORNO_SUR, BLOCK_HORNO_OESTE };
+    static const BlockType ARDIENDO[4] = { BLOCK_HORNO_ENCENDIDO, BLOCK_HORNO_ENCENDIDO_ESTE,
+                                           BLOCK_HORNO_ENCENDIDO_SUR, BLOCK_HORNO_ENCENDIDO_OESTE };
+    return (encendido ? ARDIENDO : APAGADO)[giro & 3];
+}
+// La cara de textura donde va la boca. ⭐ ARREGLO (2026-12-05). PEDIDO: "arregla
+// el horno para que la cara vea siempre en la direccion que el jugador ve de
+// frente, como en minecraft". EL FALLO: aqui se suponia que la cara 2 era -Z,
+// pero el mallador (DIR_VEC en buildChunkMesh) numera las caras asi:
+//   0 +Y arriba, 1 -Y abajo, 2 +Z, 3 -Z, 4 +X, 5 -X.
+// Con el giro 0 (boca a -Z) la boca salia en +Z: DETRAS del horno, justo en
+// la cara que el jugador no ve. Este y oeste ya cuadraban; norte y sur no.
+// giro: 0 -> -Z (cara 3), 1 -> +X (cara 4), 2 -> +Z (cara 2), 3 -> -X (cara 5).
+inline int caraDeLaBoca(BlockType horno) {
+    static const int CARA[4] = { 3, 4, 2, 5 };
+    return CARA[giroDeHorno(horno) & 3];
+}
+// Hacia donde tiene que mirar la boca para dar la cara a quien lo coloca
+// mirando en la direccion (dx, dz): al lado contrario de su mirada.
+inline int giroDeHornoAlColocar(float dx, float dz) {
+    // PEDIDO: "que la cara del horno mire al lado que el jugador lo puso
+    // enfrente, y por defecto al este". La boca queda hacia quien lo coloca; si
+    // no hay hacia donde mirar (mirada vertical, o lo pone el juego), al este.
+    const float ax = dx < 0.0f ? -dx : dx, az = dz < 0.0f ? -dz : dz;
+    if (ax < 0.001f && az < 0.001f) return 1;   // por defecto: boca al este
+    if (ax >= az) return dx > 0.0f ? 3 : 1;     // mira al este -> boca al oeste; y al reves
+    return dz > 0.0f ? 0 : 2;                   // mira al sur  -> boca al norte; y al reves
+}
 
 // Último bloque COLOCABLE de la lista contigua del terreno.
 // Lo que va después son items y bloques retirados.
@@ -1278,7 +1478,8 @@ inline bool esPencaDeEspecie(BlockType t) {
     return t == BLOCK_AGAVE_ABISAII_PENCA || t == BLOCK_MAGUEY_ESPADIN_PENCA ||
            t == BLOCK_AGAVE_ALBOMARGINATA_PENCA || t == BLOCK_MAGUEY_SALMIANA_PENCA ||
            (t >= BLOCK_AGAVE_POTATORUM_PENCA && t <= BLOCK_MAGUEY_SISAL_PENCA) ||
-           t == BLOCK_AGAVE_FOURCROYDES_PENCA || t == BLOCK_AGAVE_AMERICANA_PENCA;
+           t == BLOCK_AGAVE_FOURCROYDES_PENCA || t == BLOCK_AGAVE_AMERICANA_PENCA ||
+           t == BLOCK_MAGUEY_TOBAZICHE_PENCA;
 }
 // ¿Es una de las cuatro flores, como item? Y cual (el orden de Flor::Especie).
 // ¿Estas hojas dan pinas? Solo las de los PINOS (genero Pinus): el pino, los
@@ -1310,7 +1511,11 @@ inline BlockType itemDeFlor(int especie) { return (BlockType)((int)BLOCK_FLOR_CE
 inline bool seTiraAlColocar(BlockType item) {
     return item == BLOCK_NOPAL_FRUTO || item == BLOCK_NOPAL_CLADODIO ||
            item == BLOCK_IXTLE_HOJA || item == BLOCK_PENCA_AGAVE_AZUL || esPencaDeEspecie(item) ||
-           item == BLOCK_PINA_PINO;        // la pina se deja en el suelo, como cayo
+           item == BLOCK_PINA_PINO ||      // la pina se deja en el suelo, como cayo
+           // El barro se deja a secar al sol, y el ladrillo que sale de el
+           // tambien se deja (ver BarroAlSol.h).
+           item == BLOCK_PEDAZO_BARRO || item == BLOCK_LADRILLO_BARRO ||
+           item == BLOCK_PEDAZO_ARCILLA;
 }
 
 // Lo que mide la penca de cada maguey, suelta o dejada en el suelo, respecto a
@@ -1322,6 +1527,7 @@ inline float tamanoDePenca(BlockType t) {
         case BLOCK_MAGUEY_SALMIANA_PENCA:     return 2.20f;
         case BLOCK_MAGUEY_SISAL_PENCA:        return 1.90f;   // hojas de 1,5 a 2 m
         case BLOCK_AGAVE_AMERICANA_PENCA:     return 2.00f;   // hojas de 1 a 2 m
+        case BLOCK_MAGUEY_TOBAZICHE_PENCA:    return 1.00f;   // hojas cortas y angostas
         case BLOCK_AGAVE_FOURCROYDES_PENCA:   return 1.85f;   // hojas de 1,2 a 1,8 m
         case BLOCK_IXTLE_HOJA:                return 1.80f;   // el pulquero
         case BLOCK_PENCA_AGAVE_AZUL:          return 1.70f;   // el tequilana
@@ -1341,6 +1547,8 @@ inline float tamanoDePenca(BlockType t) {
 // ya lleva cada item dejado, y que se guarda con el), asi que el tamano de
 // cada una no cambia al salir y volver a entrar.
 inline float tamanoDeItemDejado(BlockType t, float giro) {
+    // El barro y el ladrillo dejados: "un poco grande" (BarroAlSol::TAMANO).
+    if (t == BLOCK_PEDAZO_BARRO || t == BLOCK_LADRILLO_BARRO || t == BLOCK_PEDAZO_ARCILLA) return 1.35f;
     const float base = tamanoDePenca(t);
     if (base == 1.0f && t != BLOCK_AGAVE_ALBOMARGINATA_PENCA) return 1.0f;      // no es penca de maguey
     float f = giro * 0.61803399f;
@@ -1612,13 +1820,17 @@ inline BlockType primerNivelDe(BlockType completo) {
 }
 
 // ¿Este bloque es un nivel parcial (1..7)?
-inline bool esNivelParcial(BlockType t) {
+inline bool esNivelParcialCalculo(BlockType t) {
     int n = 0; const FamiliaNivel* T = tablaNiveles(n);
     for (int i = 0; i < n; ++i) {
         const int p = (int)T[i].primero;
         if ((int)t >= p && (int)t < p + 7) return true;
     }
     return false;
+}
+inline bool esNivelParcial(BlockType t) {          // con memoria (ver MemoBloque)
+    static MemoBloque::Tabla m;
+    return m((int)t, [t] { return esNivelParcialCalculo(t); });
 }
 
 // Que nivel es (1..8). Un bloque entero es 8; lo que no tiene niveles, 8.
@@ -1713,6 +1925,8 @@ inline bool esTablon(BlockType t) {
         case BLOCK_PLANKS_OYAMEL: case BLOCK_PLANKS_OCOTE:
         case BLOCK_PLANKS_PATULA: case BLOCK_PLANKS_PINONERO:
         case BLOCK_PLANKS_ALTURAS: case BLOCK_PLANKS_PSEUDOSTROBUS:
+        case BLOCK_PLANKS_MEZQUITE: case BLOCK_PLANKS_DALBERGIA: case BLOCK_PLANKS_CAMPECHE:
+        case BLOCK_PLANKS_PARKINSONIA: case BLOCK_PLANKS_GUAYACAN:
             return true;
         default:
             return false;
@@ -1859,6 +2073,8 @@ inline bool esBloqueRetirado(BlockType t) {
 // cortarlas: la del pulquero (HOJA DE IXTLE) y la del tequilana.
 inline bool fueraDelCreativo(BlockType t) {
     switch ((int)t) {
+        // Los palos caidos: en el inventario son BLOCK_STICK.
+        case BLOCK_PALOS_SUELO:
         // Los pinos por dentro.
         case BLOCK_WOOD_OCOTE_DENTRO:
         case BLOCK_WOOD_OCOTE_CHINO_DENTRO:
@@ -1866,6 +2082,14 @@ inline bool fueraDelCreativo(BlockType t) {
         case BLOCK_WOOD_PINONERO_DENTRO:
         case BLOCK_WOOD_ALTURAS_DENTRO:
         case BLOCK_WOOD_PSEUDOSTROBUS_DENTRO:
+        case BLOCK_WOOD_MEZQUITE_DENTRO:
+        case BLOCK_WOOD_DALBERGIA_DENTRO:
+        case BLOCK_WOOD_CAMPECHE_DENTRO:
+        case BLOCK_WOOD_PARKINSONIA_DENTRO:
+        case BLOCK_WOOD_GUAYACAN_DENTRO:
+        // El horno girado y encendido: en el inventario solo hay UN horno.
+        case BLOCK_HORNO_ESTE: case BLOCK_HORNO_SUR: case BLOCK_HORNO_OESTE:
+        case BLOCK_HORNO_ENCENDIDO_ESTE: case BLOCK_HORNO_ENCENDIDO_SUR: case BLOCK_HORNO_ENCENDIDO_OESTE:
         // El ixtle y el maguey como piezas de planta.
         case BLOCK_IXTLE_TALLO:
         case BLOCK_IXTLE_TALLO_ARENA:
@@ -1897,6 +2121,7 @@ inline bool fueraDelCreativo(BlockType t) {
         case BLOCK_MAGUEY_SISAL_PENCA:
         case BLOCK_AGAVE_FOURCROYDES_PENCA:
         case BLOCK_AGAVE_AMERICANA_PENCA:
+        case BLOCK_MAGUEY_TOBAZICHE_PENCA:
             return true;
         default:
             return false;
@@ -1912,6 +2137,11 @@ inline BlockType troncoDeSuDentro(BlockType t) {
         case BLOCK_WOOD_PINONERO_DENTRO:      return BLOCK_WOOD_PINONERO;
         case BLOCK_WOOD_ALTURAS_DENTRO:       return BLOCK_WOOD_ALTURAS;
         case BLOCK_WOOD_PSEUDOSTROBUS_DENTRO: return BLOCK_WOOD_PSEUDOSTROBUS;
+        case BLOCK_WOOD_MEZQUITE_DENTRO:      return BLOCK_WOOD_MEZQUITE;
+        case BLOCK_WOOD_DALBERGIA_DENTRO:     return BLOCK_WOOD_DALBERGIA;
+        case BLOCK_WOOD_CAMPECHE_DENTRO:      return BLOCK_WOOD_CAMPECHE;
+        case BLOCK_WOOD_PARKINSONIA_DENTRO:   return BLOCK_WOOD_PARKINSONIA;
+        case BLOCK_WOOD_GUAYACAN_DENTRO:      return BLOCK_WOOD_GUAYACAN;
         default:                              return t;
     }
 }
@@ -2834,7 +3064,10 @@ inline bool esGuijarro(BlockType t) {
            // que no ahoguen al pasto, que se recojan sin picar -- sin tener
            // que tocar ni una linea del mesher ni del raycast.
            t == BLOCK_PEDAZO_GOETHITA || t == BLOCK_PEDAZO_HEMATITE ||
-           t == BLOCK_PEDAZO_LIMONITA || t == BLOCK_PEDAZO_NIEVE;
+           t == BLOCK_PEDAZO_LIMONITA || t == BLOCK_PEDAZO_NIEVE ||
+           // Los palos caidos (2026-12-06): un guijarro de madera. Heredan la
+           // caja baja, que se recojan con la mano y el mallado propio.
+           t == BLOCK_PALOS_SUELO;
 }
 
 // ¿Se recoge con la tecla F en vez de picarse? Los pedacitos del suelo:
@@ -3126,6 +3359,8 @@ inline bool esHerramientaGastable(BlockType t) {
            t == BLOCK_HACHA_PEDERNAL ||
            t == BLOCK_PICO_PEDERNAL ||
            t == BLOCK_MARTILLO_PEDERNAL ||
+           t == BLOCK_HACHA_COBRE || t == BLOCK_PICO_COBRE || t == BLOCK_MARTILLO_COBRE ||
+           t == BLOCK_PICO_HIERRO ||
            t == BLOCK_PALA_PIEDRA || t == BLOCK_PALA_PEDERNAL ||
            t == BLOCK_LANZA_PIEDRA || t == BLOCK_LANZA_PEDERNAL ||
            t == BLOCK_DAGA_OBSIDIANA;
@@ -3221,13 +3456,33 @@ inline bool sePuedeInundar(BlockType t) {
 // ¿Es un hacha, de la clase que sea? Las dos cortan lo mismo; la de pedernal
 // aguanta más y además puede con la punta del maguey.
 inline bool esHacha(BlockType t) {
-    return t == BLOCK_HACHA_PIEDRA || t == BLOCK_HACHA_PEDERNAL;
+    return t == BLOCK_HACHA_PIEDRA || t == BLOCK_HACHA_PEDERNAL || t == BLOCK_HACHA_COBRE;
 }
+// ⭐ LAS DE COBRE: la tercera clase. Hacen lo mismo que las de pedernal, mas
+// deprisa (RITMO_DE_COBRE) y durante mucho mas tiempo.
+inline bool esDeCobre(BlockType t) {
+    return t == BLOCK_HACHA_COBRE || t == BLOCK_PICO_COBRE || t == BLOCK_MARTILLO_COBRE;
+}
+constexpr float RITMO_DE_COBRE = 0.70f;       // tarda el 70 % de lo que la de pedernal
+constexpr int HACHA_COBRE_BLOQUES = 650;
+constexpr int PICO_COBRE_BLOQUES = 900;
+constexpr int MARTILLO_COBRE_USOS = 420;
+// El hacha que puede con la punta del maguey maduro: la de pedernal y la de cobre.
+inline bool esHachaFina(BlockType t) { return t == BLOCK_HACHA_PEDERNAL || t == BLOCK_HACHA_COBRE; }
 
 // ¿Es un pico? Los dos rompen la misma roca al mismo ritmo; el de pedernal
 // solo aguanta más.
 inline bool esPico(BlockType t) {
-    return t == BLOCK_PICO_PIEDRA || t == BLOCK_PICO_PEDERNAL;
+    return t == BLOCK_PICO_PIEDRA || t == BLOCK_PICO_PEDERNAL || t == BLOCK_PICO_COBRE ||
+           t == BLOCK_PICO_HIERRO;
+}
+// El pico de hierro: el mejor. Pica a poco mas de la mitad del tiempo y aguanta 1400 bloques.
+constexpr float RITMO_DE_HIERRO = 0.55f;
+constexpr int PICO_HIERRO_BLOQUES = 1400;
+// Lo que tarda una herramienta de metal respecto a la de pedernal (1 = igual).
+inline float ritmoDeHerramienta(BlockType t) {
+    if (t == BLOCK_PICO_HIERRO) return RITMO_DE_HIERRO;
+    return esDeCobre(t) ? RITMO_DE_COBRE : 1.0f;
 }
 
 // ¿Es una pala? Las dos cavan igual de rapido; la de pedernal aguanta mas.
@@ -3263,7 +3518,7 @@ inline int danoDeArma(BlockType t) {
 // ¿Es un martillo? Ninguno de los dos pica: son herramientas de TALLER, y se
 // gastan al craftear (afilar un pedernal, p. ej.), no al romper bloques.
 inline bool esMartillo(BlockType t) {
-    return t == BLOCK_MARTILLO_PIEDRA || t == BLOCK_MARTILLO_PEDERNAL;
+    return t == BLOCK_MARTILLO_PIEDRA || t == BLOCK_MARTILLO_PEDERNAL || t == BLOCK_MARTILLO_COBRE;
 }
 
 // ============================================================================
@@ -3411,6 +3666,10 @@ inline int vidaMaximaHerramienta(BlockType t) {
         case BLOCK_HACHA_PEDERNAL:  return HACHA_PEDERNAL_MEDIOS;
         case BLOCK_PICO_PEDERNAL:   return PICO_PEDERNAL_MEDIOS;
         case BLOCK_MARTILLO_PEDERNAL: return MARTILLO_PEDERNAL_MEDIOS;
+        case BLOCK_HACHA_COBRE:     return HACHA_COBRE_BLOQUES * 2;
+        case BLOCK_PICO_COBRE:      return PICO_COBRE_BLOQUES * 2;
+        case BLOCK_PICO_HIERRO:     return PICO_HIERRO_BLOQUES * 2;
+        case BLOCK_MARTILLO_COBRE:  return MARTILLO_COBRE_USOS * 2;
         // Las palas, por bloques cavados; las armas, por golpes. La obsidiana
         // corta como nada pero es vidrio: se mella antes.
         case BLOCK_PALA_PIEDRA:     return 300 * 2;
@@ -3450,7 +3709,10 @@ inline bool esHojaDeArbol(BlockType t) {
            // el comentario de arriba: soporte, hacha, densidad y mesher
            // preguntan todos por aqui.
            t == BLOCK_LEAVES_PATULA || t == BLOCK_LEAVES_PINONERO ||
-           t == BLOCK_LEAVES_ALTURAS || t == BLOCK_LEAVES_PSEUDOSTROBUS;
+           t == BLOCK_LEAVES_ALTURAS || t == BLOCK_LEAVES_PSEUDOSTROBUS ||
+           t == BLOCK_LEAVES_MEZQUITE ||    // el mezquite: hoja es hoja
+           t == BLOCK_LEAVES_DALBERGIA || t == BLOCK_LEAVES_CAMPECHE ||
+           t == BLOCK_LEAVES_PARKINSONIA || t == BLOCK_LEAVES_GUAYACAN;
 }
 
 // El tronco, incluido el corazon del ocote (que es el mismo tronco visto por
@@ -3469,7 +3731,12 @@ inline bool esTroncoDeArbol(BlockType t) {
            t == BLOCK_WOOD_PINONERO || t == BLOCK_WOOD_PINONERO_DENTRO ||
            t == BLOCK_WOOD_ALTURAS  || t == BLOCK_WOOD_ALTURAS_DENTRO ||
            t == BLOCK_WOOD_PSEUDOSTROBUS ||
-           t == BLOCK_WOOD_PSEUDOSTROBUS_DENTRO;
+           t == BLOCK_WOOD_PSEUDOSTROBUS_DENTRO ||
+           t == BLOCK_WOOD_MEZQUITE || t == BLOCK_WOOD_MEZQUITE_DENTRO ||
+           t == BLOCK_WOOD_DALBERGIA || t == BLOCK_WOOD_DALBERGIA_DENTRO ||
+           t == BLOCK_WOOD_CAMPECHE || t == BLOCK_WOOD_CAMPECHE_DENTRO ||
+           t == BLOCK_WOOD_PARKINSONIA || t == BLOCK_WOOD_PARKINSONIA_DENTRO ||
+           t == BLOCK_WOOD_GUAYACAN || t == BLOCK_WOOD_GUAYACAN_DENTRO;
 }
 
 // Esta es la lista que manda en las DOS cosas del hacha: cuánta vida gasta el
@@ -3521,7 +3788,7 @@ inline bool esOrganicoParaHacha(BlockType t) {
     // antes, porque cortar agua con el hacha no gasta el hacha ni tiene
     // sentido. El resto de familias (maguey, biznaga) si son vegetacion.
     if (esAguaVolumen(t)) return false;
-    if ((int)t >= BLOQUE_COMPUESTO_BASE_ID) return true;
+    if ((int)t >= BLOQUE_COMPUESTO_BASE_ID && (int)t < 0x40000000) return true;      // (mas arriba, las sustancias calculadas)
 
     return false;
 }
@@ -3581,7 +3848,8 @@ inline bool esRocaParaPico(BlockType t) {
         t == BLOCK_MAGUEY_ESPADIN_PENCA || t == BLOCK_MAGUEY_ESPADIN_PUNTA ||
         t == BLOCK_AGAVE_ALBOMARGINATA_PENCA || t == BLOCK_MAGUEY_SALMIANA_PENCA ||
         (t >= BLOCK_AGAVE_POTATORUM_PENCA && t <= BLOCK_MAGUEY_SISAL_PENCA) ||
-        t == BLOCK_AGAVE_FOURCROYDES_PENCA || t == BLOCK_AGAVE_AMERICANA_PENCA)
+        t == BLOCK_AGAVE_FOURCROYDES_PENCA || t == BLOCK_AGAVE_AMERICANA_PENCA ||
+        t == BLOCK_MAGUEY_TOBAZICHE_PENCA)
         return false;
 
     // Las herramientas, los tazones y los items sueltos no son bloques del
@@ -3611,11 +3879,14 @@ inline int desgasteHerramienta(BlockType herramienta, BlockType bloque) {
         case BLOCK_HACHA_PIEDRA: return desgasteHacha(bloque);
         // La de pedernal corta lo mismo, y ademas la punta del maguey, que
         // es el unico bloque que solo ella puede arrancar.
+        case BLOCK_HACHA_COBRE:
         case BLOCK_HACHA_PEDERNAL:
             return (desgasteHacha(bloque) > 0 ||
                     bloque == BLOCK_MAGUEY_PUNTA) ? 2 : 0;
         // Los dos picos gastan igual: lo que cambia es cuanto aguantan.
         case BLOCK_PICO_PIEDRA:
+        case BLOCK_PICO_COBRE:
+        case BLOCK_PICO_HIERRO:
         case BLOCK_PICO_PEDERNAL: return desgastePico(bloque);
         case BLOCK_PALA_PIEDRA:
         case BLOCK_PALA_PEDERNAL: return esTierraParaPala(bloque) ? 2 : 0;
@@ -3644,7 +3915,7 @@ inline int desgasteHerramienta(BlockType herramienta, BlockType bloque) {
 // ve hasta que alguien recarga un mundo. Por eso hay un test que ata este
 // valor al ultimo del enum (test_agave_azul.cpp), para que la proxima vez que
 // se olvide falle el build de tests en vez de salir a produccion.
-constexpr int BLOCK_TYPE_MAX = BLOCK_TAZON_PSEUDOSTROBUS_AGUAMIEL;
+constexpr int BLOCK_TYPE_MAX = BLOCK_PALOS_SUELO;
 
 // ============================================================================
 //  CARAS OCULTAS Y VISION DEL INTERIOR

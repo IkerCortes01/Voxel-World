@@ -113,6 +113,48 @@ private:
         }
     }
 
+    // ⭐ LA PALETA SE LIMPIA SOLA.
+    //
+    // PEDIDO: "arregla que el agua consume muchos fps [...] y no gaste nada".
+    // MEDIDO: mover una celda de agua costaba 7 microsegundos en el juego y
+    // 0,65 en las pruebas. La diferencia estaba aqui. El agua del motor
+    // hidraulico tiene 256 volumenes, y cada volumen distinto es un bloque
+    // distinto: cada uno que pasaba por un subchunk se apuntaba en su paleta
+    // y NO SE BORRABA NUNCA. Tras una inundacion la paleta tenia cientos de
+    // entradas que ya no usaba ninguna celda, y cada escritura la recorria
+    // entera; al pasar de 256 los indices saltaban a 16 bits (el doble de
+    // memoria) y se quedaban asi para siempre.
+    //
+    // Ahora, cuando la paleta va a crecer y ya es grande, se cuentan las
+    // entradas que de verdad usa alguna celda y se tiran las demas. Es una
+    // pasada de 4096 celdas cada muchas escrituras, no en cada una.
+    static constexpr uint16_t LIMPIAR_DESDE = 24;
+    uint16_t limpiarEn = LIMPIAR_DESDE;
+    void compactar() {
+        if (bitsPerIndex == 0 || palette.size() <= 1) return;
+        std::vector<uint16_t> viejos((size_t)TOTAL_BLOCKS);
+        std::vector<uint8_t> usada(palette.size(), 0);
+        for (int i = 0; i < TOTAL_BLOCKS; i++) {
+            uint16_t v = getPackedIndex(i);
+            if (v >= palette.size()) v = 0;                 // indice corrupto: como en getBlock
+            viejos[(size_t)i] = v;
+            usada[v] = 1;
+        }
+        std::vector<uint16_t> nuevoDe(palette.size(), 0);
+        std::vector<BlockType> nueva;
+        nueva.reserve(palette.size());
+        for (size_t p = 0; p < palette.size(); p++) {
+            if (!usada[p]) continue;
+            nuevoDe[p] = (uint16_t)nueva.size();
+            nueva.push_back(palette[p]);
+        }
+        if (nueva.size() == palette.size()) return;         // todas en uso: no hay nada que tirar
+        palette.swap(nueva);
+        bitsPerIndex = calculateBitsPerIndex(palette.size());
+        indices.assign(calculateIndicesSize(bitsPerIndex), 0);
+        for (int i = 0; i < TOTAL_BLOCKS; i++) setPackedIndex(i, nuevoDe[viejos[(size_t)i]]);
+    }
+
     // ⭐ Reorganizar paleta y recomprimir índices (cuando la paleta crece)
     void repack() {
         uint8_t newBitsPerIndex = calculateBitsPerIndex(palette.size());
@@ -179,6 +221,14 @@ public:
 
         int blockIndex = y * 256 + z * 16 + x;
 
+        // Lo mas corriente al simular agua: escribir lo que ya habia.
+        if (bitsPerIndex == 0) {
+            if (palette[0] == blockType) return;
+        } else {
+            const uint16_t ya = getPackedIndex(blockIndex);
+            if (ya < palette.size() && palette[ya] == blockType) return;
+        }
+
         // Buscar el bloque en la paleta
         auto it = std::find(palette.begin(), palette.end(), blockType);
         uint16_t paletteIdx;
@@ -187,6 +237,12 @@ public:
             // El bloque ya está en la paleta
             paletteIdx = (uint16_t)(it - palette.begin());
         } else {
+            // Antes de crecer, fuera lo que ya no usa nadie (ver compactar).
+            if (palette.size() >= limpiarEn) {
+                compactar();
+                const size_t doble = palette.size() * 2;
+                limpiarEn = (uint16_t)(doble < LIMPIAR_DESDE ? LIMPIAR_DESDE : (doble > 60000 ? 60000 : doble));
+            }
             // Agregar nuevo bloque a la paleta
             paletteIdx = (uint16_t)palette.size();
             palette.push_back(blockType);

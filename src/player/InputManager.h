@@ -78,9 +78,10 @@ private:
     // sandbox voxel: lo bastante amplio para que salga sin precision de
     // milisegundos, y lo bastante corto para no dispararse al caminar
     // soltando y volviendo a pulsar W de forma natural.
-    static constexpr double DOUBLE_TAP_WINDOW = 0.35;
-
 public:
+    // OPCIONES > ATAJOS > DOBLE TOQUE CORRE la cambia (0 = sin doble toque).
+    static inline double DOUBLE_TAP_WINDOW = 0.35;
+
     explicit InputManager(const MovementConfig* c) : cfg(c) {}
 
     // ---- Entrada de teclado (llamar desde el callback) ----
@@ -89,7 +90,7 @@ public:
     void setForward(bool v) {
         // Flanco de subida: la tecla pasa de suelta a pulsada.
         if (v && !prevForward) {
-            if (currentTime - lastTapTime <= DOUBLE_TAP_WINDOW) {
+            if (DOUBLE_TAP_WINDOW > 0.0 && currentTime - lastTapTime <= DOUBLE_TAP_WINDOW) {
                 doubleTapSprint = true;   // segundo toque dentro de la ventana
                 lastTapTime = -1000.0;    // consumir, para que un tercer toque
                                           // no encadene otro par

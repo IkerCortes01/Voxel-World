@@ -84,7 +84,7 @@ TEST_CASE("Agua: la fuente es un bloque completo y no se gasta") {
     m.cola.push_back({ 0, 1, 0 });
     m.asentar();
     CHECK(AguaFlujo::esFuente(m.get(0, 1, 0)));
-    CHECK(Agua::alturaVisual(m.get(0, 1, 0)) == doctest::Approx(1.0f));
+    CHECK(Agua::alturaVisual(m.get(0, 1, 0)) == doctest::Approx(0.9375f));     // llena = 15/16: la superficie no va al ras (VHFE)
 }
 
 TEST_CASE("Agua: se expande 7 bloques con un desnivel por bloque") {

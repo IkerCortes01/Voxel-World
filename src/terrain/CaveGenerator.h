@@ -2,6 +2,7 @@
 #define CAVE_GENERATOR_H
 
 #include "NoiseSystem.h"
+#include "CuevasClasicas.h"   // ⭐ gusanos tipo MC Beta + barrancos erosionados
 #include <cmath>   // cosf, para la onda que separa los niveles de cueva
 
 // ============================================================================
@@ -55,6 +56,12 @@ private:
     int seedBoca()    const { return seed + 2417683; }
     // Cota del agua subterranea por zona (ver NivelLagoEn).
     int seedLago()    const { return seed + 2531439; }
+    // Erosion de las paredes de las grietas (ver IsCave, GRIETAS EROSIONADAS).
+    int seedErosion() const { return seed + 2872709; }
+    int seedEstrato() const { return seed + 2986463; }
+
+    // ⭐ Tuneles gusano y barrancos (ver CuevasClasicas.h).
+    CuevasClasicas clasicas;
 
 public:
     // Altura maxima a la que pueden aparecer cuevas (bajo la superficie).
@@ -160,7 +167,11 @@ public:
         return y <= NivelLagoEn(x, z);
     }
 
-    explicit CaveGenerator(int s) : seed(s) {}
+    explicit CaveGenerator(int s) : seed(s), clasicas(s) {}
+
+    // Tuneles gusano tipo MC Beta y barrancos erosionados. ChunkGenerator los
+    // talla columna a columna con Clasicas().TallarColumna.
+    const CuevasClasicas& Clasicas() const { return clasicas; }
 
     // ¿Esta este voxel dentro de la losa protegida bajo el lecho de un rio?
     //
@@ -232,6 +243,11 @@ public:
         // La banda NO es plana: se ondula con un ruido de muy baja frecuencia
         // (`ondulacion`), asi que un piso sube y baja decenas de bloques a lo
         // largo del mundo en vez de ser una loncha de laboratorio.
+        //
+        // `ondulacion` y `fasePiso` se sacan del bloque: las usa tambien la
+        // erosion de las grietas (mas abajo) para inclinar los estratos y dar
+        // a cada galeria su perfil de cerradura.
+        float ondulacion = 0.0f, fasePiso = 0.0f;
         {
             // Separacion entre pisos, en bloques. 26 deja bancos de roca
             // gruesos entre niveles sin que descender de uno a otro sea una
@@ -241,10 +257,11 @@ public:
             // La ondulacion desplaza la altura de la banda por zona. +-9
             // bloques es suficiente para que el piso se sienta natural y no
             // tanto como para que dos pisos se fundan.
-            const float ondulacion = Noise::simplex3D(seedNivel(),
-                                                      x * 0.0035f, 0.0f, z * 0.0035f) * 9.0f;
+            ondulacion = Noise::simplex3D(seedNivel(),
+                                          x * 0.0035f, 0.0f, z * 0.0035f) * 9.0f;
 
             const float fase = ((fy + ondulacion) / SEPARACION_PISOS) * 6.2831853f;
+            fasePiso = fase;
             // cos -> [-1,1]; se lleva a [0,1].
             const float banda = 0.5f + 0.5f * cosf(fase);
 
@@ -329,7 +346,67 @@ public:
         // (INEGI/WOKAM). Esto lo exagera a proposito -- es un juego, y se
         // pidieron cuevas SUPER comunes -- pero el sistema es el mismo, solo
         // se abre mas la llave.
-        const float tunnelThreshold = (0.092f + widthNoise * 0.044f) * depthFactor;
+        float tunnelThreshold = (0.092f + widthNoise * 0.044f) * depthFactor;
+
+        // ====================================================================
+        // ⭐ GRIETAS EROSIONADAS
+        // ====================================================================
+        // PEDIDO: "que las grietas gigantes sean mas realistas y con erocion".
+        //
+        // QUE ERAN LAS "GRIETAS GIGANTES". F2-F1 se anula sobre las CARAS del
+        // diagrama de Voronoi, y en 3D una cara es un PLANO. Con la celda de
+        // ~48 bloques (1/0.021) y el umbral de hasta 0.136, cada cara salia
+        // como una losa hueca de ~6 bloques de grueso, ~48 de largo y ~27 de
+        // alto, con paredes lisas y planas: una raja de laboratorio. Donde
+        // cortaba una ladera se veia como un tajo recto en la montaña.
+        //
+        // TRES CAMBIOS, los tres solo cerca de la pared (donde se ven):
+        //
+        //   1. RUGOSIDAD: simplex 3D de ~11 bloques muerde la pared +-40% del
+        //      umbral. La grieta ensancha y estrecha a lo largo y a lo alto,
+        //      con entrantes y salientes, en vez de dos planos paralelos.
+        //
+        //   2. ESTRATOS: un valor por cada 3 bloques de altura (inclinado con
+        //      `ondulacion`, como bancos de roca buzando) ensancha o estrecha
+        //      a saltos -> REPISAS horizontales en las paredes. Es lo que se
+        //      ve en una grieta real: la caliza se erosiona por capas.
+        //
+        //   3. PERFIL DE CERRADURA: el agua excava donde corre, que es el
+        //      piso de cada galeria. Por debajo del centro del piso la grieta
+        //      es mas ancha (+30%) y por encima se estrecha (-30%): sale el
+        //      perfil de "ojo de cerradura" de los cañones vadosos en vez de
+        //      una raja de ancho constante.
+        //
+        // COSTE: estrato y cerradura son casi gratis (un hash y un seno). El
+        // simplex de la rugosidad NO: es el caro, y solo se evalua en la
+        // franja donde puede cambiar el resultado. Como rug esta en [-1,1]:
+        //     tunnel <  umbral*(B - 0.40)  -> hueco seguro, sin evaluarlo
+        //     tunnel >= umbral*(B + 0.40)  -> roca segura, sin evaluarlo
+        // El resultado es EXACTAMENTE el mismo que evaluandolo siempre.
+        //
+        // MEDIDO (IsCave sobre 36 chunks x 70 cotas, minimo de 7 vueltas):
+        //     sin erosion                                 11.3 ms/chunk
+        //     evaluando el simplex en tunnel < 1.9 umbral 14.1 ms/chunk
+        //     solo en la franja (esto)                    12.2 ms/chunk (+7%)
+        {
+            const int capa = (int)floorf((fy + ondulacion * 0.6f) * (1.0f / 3.0f));
+            const float estrato = Noise::valueAt2D(seedEstrato(), capa, 0) - 0.5f;
+            const float cerradura = -0.30f * sinf(fasePiso);
+            const float base = 1.0f + 0.36f * estrato + cerradura;
+            const float tLo = tunnelThreshold * (base - 0.40f);
+            const float tHi = tunnelThreshold * (base + 0.40f);
+            if (tunnel < tLo) {
+                tunnelThreshold = tHi;          // hueco seguro (tunnel < tLo < tHi)
+            } else if (tunnel >= tHi) {
+                tunnelThreshold = tLo;          // roca segura (tunnel >= tHi > tLo)
+            } else {
+                // Acotado a [-1,1]: simplex3D (x32) puede rozar el 1 por
+                // fuera, y la franja de arriba solo es exacta si no lo pasa.
+                const float rug = Noise::clamp(Noise::simplex3D(seedErosion(),
+                                               x * 0.09f, fy * 0.13f, z * 0.09f), -1.0f, 1.0f);
+                tunnelThreshold *= base + 0.40f * rug;
+            }
+        }
 
         if (tunnel < tunnelThreshold) {
             // Termino de COLUMNA: preserva pilares de roca dentro de los

@@ -1,0 +1,99 @@
+{
+  "documento": "30_RUNTIME_WEB_MOVIL",
+  "version": "1.0.0",
+  "fecha": "2026-12-12",
+  "proposito": "Describe cómo las IA de este simulador corren en la versión para teléfono y navegador (carpeta jugar/ del repositorio, servida en /jugar/ de la página). Las especies del simulador se traducen a un archivo de runtime por especie (jugar/ia/<id>.json) que el motor web lee sin código específico de especie: una especie nueva es un JSON nuevo.",
+
+  "relacion_con_el_simulador": {
+    "fuente_de_verdad": "Los JSON de este directorio (Mamiferos/, 20-22 colibrí) siguen siendo la referencia científica. jugar/ia/*.json es una TRADUCCIÓN para tiempo real: cada valor declara su origen y su confianza (MEDIDO, DERIVADO, INFERIDO, ESTIMADO, AUSENTE), igual que aquí.",
+    "etiqueta_nueva": "ESTIMADO-MOVIL: valor ajustado solo por jugabilidad o presupuesto del teléfono (p. ej. velocidad de huida tope 9 bloques/s, escala visual del colibrí 1.6). Nunca se usa para afirmar biología.",
+    "archivos": {
+      "jugar/ia/pecari.json": "Dicotyles tajacu, desde Mamiferos/ (arquitectura 01 + ficha del pecarí)",
+      "jugar/ia/colibri.json": "Cynanthus latirostris, desde 20_COLIBRI_BIOLOGIA, 21_COLIBRI_IA y 22_COLIBRI_TRAZABILIDAD"
+    }
+  },
+
+  "esquema_especie_runtime": {
+    "id": "texto corto, nombre del archivo",
+    "nombre / cientifico": "para HUD y panel de observación",
+    "locomocion": "terrestre | vuelo (elige el catálogo de acciones genéricas)",
+    "individuo": "variación entre individuos: masa (media, sd, min, max), audacia o agresividad, eficiencia digestiva/metabólica, proporción de sexos",
+    "cuerpo": "partes como cajas en metros [cx, cy, cz, hx, hy, hz] con pivote, canal de animación (paso, cabeza, alas, cola, cresta) y color; escala_visual. 1 bloque = 0.60 m (LADO_BLOQUE_M del motor nativo)",
+    "velocidades_bloques_s": "caminar, trote, huida...",
+    "sentidos": "detección en bloques y factores (agachado, corriendo, quieto) o radio de flores",
+    "necesidades | energia": "terrestre: hambre, sed, fatiga, contacto social, estrés con tasas por hora; vuelo: depósitos de azúcar, grasa y proteína y regímenes metabólicos",
+    "dieta": "por bloque: efecto en hambre/sed, si consume, prob_consumir, rebrote_h, preferencia, transformación del terreno (hozar)",
+    "comportamientos": "lista con rank (prioridad) y consideraciones {entrada, curva}; curvas: lineal, cuadratica, logistica, gaussiana, umbral, constante, inversa; puntuación IAUS con compensación",
+    "seleccion": "umbral_rank, inercia, intervalo de decisión; un comportamiento con puntuación >= 0.6 en rank urgente interrumpe",
+    "memoria": "capacidad, olvido_h, tipos (agua, comida, sombra, flores)",
+    "aparicion": "biomas con peso, tamaño de región, probabilidad, tope global en teléfono",
+    "interaccion_jugador": "amenaza percibida, confianza por alimentación, avisos"
+  },
+
+  "entradas_del_entorno": {
+    "nota": "Lo que cada agente siente del mundo y del jugador en cada decisión (fauna.js: sentir). Es lo que permite montar simulaciones: cambiar el mundo cambia la conducta.",
+    "amenaza": "distancia al jugador, ajustada por agachado/corriendo/quieto, audacia y confianza ganada",
+    "temperatura": "por bioma, altitud y hora (mundo.temperatura)",
+    "ritmo": "hora del día (crepuscular, diurno, nocturno)",
+    "dist_manada / dist_casa": "cohesión de la manada y ámbito hogareño",
+    "recursos_recordados": "agua (orilla desde la que se puede beber), comida (con valor), sombra (bajo copa de árbol)",
+    "colibri": "adipostato (déficit de grasa para la noche), mejor_flor (U = recarga estimada × calidad / (1 + coste × distancia)), intruso en territorio, hembra cerca",
+    "efectos_en_el_mundo": "el pecarí convierte pasto en tierra al hozar, crea tierra arcillosa al revolcarse, se come nopal y biznaga (rebrotan); el colibrí vacía el néctar de las flores (se recarga en 6 h). Todo queda en el guardado del mundo."
+  },
+
+  "presupuesto_movil": {
+    "agentes": "tope global 40 pecaríes y 16 colibríes; desaparecen a más de 150 bloques",
+    "lod": "a más de 56 bloques del jugador la IA corre a 2 Hz; cerca, cada cuadro",
+    "percepcion": "18 columnas aleatorias por percepción, cada 1.2-2 s, no un barrido completo",
+    "navegacion": "camino recto por defecto; A* sobre columnas (máx. 2500 nodos) solo cuando el recto falla por progreso (8 s sin acercarse medio bloque)",
+    "dibujo": "toda la fauna en una sola llamada de dibujo por cuadro (cajas transformadas en CPU)"
+  },
+
+  "calibraciones_hechas_en_runtime": [
+    {
+      "tema": "Torpor del colibrí: umbral del adipostato",
+      "antes": "umbral_profundo 0.35 (ESTIMADO en 21_COLIBRI_IA)",
+      "problema": "simulación de 24 h: ~97 % de la noche en torpor superficial y ~0 % profundo",
+      "cambio": "umbral 0.05 escalado por masa + histéresis (del torpor profundo no se sube al superficial: se sale a normotermia cuando el déficit llega a 0) + el recalentamiento de madrugada es un compromiso (el ave despierta no vuelve a entrar salvo déficit > 3 × umbral)",
+      "resultado": "48 h, 3 semillas, 9 aves: profundo 42-63 % de la noche (medido ~49 %), normotermia 37-58 %, superficial ~0 % (medido ~5 %)",
+      "recomendacion": "actualizar 21_COLIBRI_IA con esta regla si se confirma en el simulador nativo"
+    },
+    {
+      "tema": "Cambio de combustible del colibrí",
+      "cambio": "comiendo (menos de 0.4 h desde el último néctar) quema azúcar; en ayuno quema grasa primero (MEDIDO: paso de azúcar recién ingerido a lípidos endógenos en 20-30 min)"
+    },
+    {
+      "tema": "Agua del pecarí",
+      "problema": "manadas en mesetas sin agua morían de sed: la percepción local nunca encontraba agua",
+      "cambio": "hábitat: una manada solo aparece si en ±64 bloques hay agua o suculentas; el ámbito queda anclado a ese aguaje o nopalera y la manada vuelve a él con sed; se recuerda la ORILLA y no el agua; sin agua conocida se buscan alimentos jugosos (nopal 87 % agua)",
+      "resultado": "48 h, 4 semillas: de decenas de muertes por sed a 0-1 por semilla"
+    },
+    {
+      "tema": "Nopal bajo forrajeo",
+      "cambio": "prob_consumir 0.25: el pecarí come pencas y solo 1 de cada 4 mordidas acaba con el bloque (INFERIDO: la nopalera persiste bajo forrajeo)"
+    },
+    {
+      "tema": "Memoria con valor",
+      "cambio": "ningún tipo ocupa más de la mitad de la memoria; dentro del tipo se olvida lo que menos vale (preferencia + agua del alimento) y luego lo más viejo; un lugar inalcanzable queda vetado 6 h"
+    }
+  ],
+
+  "verificacion": {
+    "como": "jugar/index.html?prueba=1&sim=2880&semilla=<texto> simula 48 h de juego sin dibujar y deja en #prueba un JSON con conductas, reparto de torpor, trazas y registro de muertes. ?ver=1 pone un pecarí y un colibrí frente a la cámara para revisar los modelos.",
+    "panel_en_juego": "botón del ojo: necesidades, pesos de cada comportamiento y reparto de torpor acumulado contra la meta medida"
+  },
+
+  "como_agregar_una_especie": [
+    "1. Documentarla aquí primero (biología + IA + trazabilidad), como el pecarí y el colibrí.",
+    "2. Copiar jugar/ia/pecari.json (terrestre) o colibri.json (vuelo) a jugar/ia/<id>.json y traducir valores, cada uno con origen y confianza.",
+    "3. Usar solo acciones del catálogo existente (fauna.js: ACCIONES_TIERRA / ACCIONES_VUELO); si hace falta una nueva, que sea genérica.",
+    "4. Agregar <id> a la lista de especies que carga main.js y el archivo a ARCHIVOS en jugar/sw.js (y subir VERSION).",
+    "5. Correr ?prueba=1&sim=2880 con varias semillas y anotar el resultado en este documento."
+  ],
+
+  "pendientes": [
+    "Colibrí: nido y reproducción; depredador aéreo",
+    "Pecarí: crías que nacen (hoy solo estructura de edades), depredadores (puma, jaguar, coyote)",
+    "Llevar las calibraciones de arriba al motor nativo (src/fauna) y al simulador"
+  ]
+}

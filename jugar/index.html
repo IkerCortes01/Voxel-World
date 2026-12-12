@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+    <meta name="color-scheme" content="dark">
+    <meta name="theme-color" content="#05060c">
+    <meta name="mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+    <meta name="description" content="Voxel World en el teléfono: mundo de bloques ambientado en México, con fauna con inteligencia artificial basada en investigación real.">
+    <title>Voxel World — Jugar</title>
+    <link rel="manifest" href="manifest.webmanifest">
+    <link rel="icon" href="texturas/icono-192.png">
+    <link rel="apple-touch-icon" href="texturas/icono-192.png">
+    <link rel="stylesheet" href="juego.css?v=1">
+</head>
+<body>
+    <canvas id="lienzo"></canvas>
+
+    <!-- ============================================================ HUD -->
+    <div id="hud" hidden>
+        <div id="capa-tactil"></div>
+        <div id="mira" aria-hidden="true"><div id="progreso-romper"></div></div>
+        <pre id="info"></pre>
+        <div id="etiqueta" hidden></div>
+        <div id="avisos" aria-live="polite"></div>
+        <div id="en-mano"></div>
+        <div id="hotbar"></div>
+
+        <!-- Joystick: aparece donde se apoya el pulgar -->
+        <div id="joy-base" hidden></div>
+        <div id="joy-pomo" hidden></div>
+
+        <!-- Botones tactiles -->
+        <div id="botones-arriba">
+            <button type="button" class="bt" data-boton="observar" id="b-observar" title="Observar al animal (R)" aria-label="Observar animal">👁</button>
+            <button type="button" class="bt" data-boton="inventario" title="Inventario (E)" aria-label="Inventario">🎒</button>
+            <button type="button" class="bt" data-boton="pausa" title="Pausa (Esc)" aria-label="Pausa">❚❚</button>
+        </div>
+        <div id="botones-accion">
+            <button type="button" class="bt grande" data-boton="romper" title="Romper (mantener)" aria-label="Romper">⛏</button>
+            <button type="button" class="bt grande" data-boton="colocar" title="Colocar / dar de comer" aria-label="Colocar">▣</button>
+            <button type="button" class="bt grande" data-boton="salto" title="Saltar (Espacio)" aria-label="Saltar">⤒</button>
+            <button type="button" class="bt" data-boton="bajar" title="Agacharse: los animales te notan menos (Shift)" aria-label="Agacharse">⇩</button>
+            <button type="button" class="bt solo-creativo" data-boton="volar" id="b-volar" title="Volar (F)" aria-label="Volar">✈</button>
+        </div>
+    </div>
+
+    <!-- ===================================================== OBSERVACION -->
+    <aside id="panel-animal" hidden>
+        <button type="button" class="cerrar" id="panel-animal-cerrar" aria-label="Cerrar">×</button>
+        <div id="panel-animal-cuerpo"></div>
+    </aside>
+
+    <!-- ====================================================== INVENTARIO -->
+    <div id="inventario" class="velo" hidden>
+        <div class="caja ancha">
+            <h2 id="inv-titulo">Inventario</h2>
+            <p class="tenue">Toca un bloque para ponerlo en la casilla elegida de la barra.</p>
+            <div id="inv-rejilla"></div>
+            <button type="button" class="boton chico" id="inv-cerrar"><span>Cerrar</span></button>
+        </div>
+    </div>
+
+    <!-- =========================================================== PAUSA -->
+    <div id="pausa" class="velo" hidden>
+        <div class="caja">
+            <h2>Pausa</h2>
+            <button type="button" class="boton" id="pausa-seguir"><span>Seguir jugando</span></button>
+            <button type="button" class="boton" id="pausa-guardar"><span>Guardar</span></button>
+            <button type="button" class="boton" id="pausa-opciones"><span>Opciones</span></button>
+            <button type="button" class="boton" id="pausa-salir"><span>Guardar y salir</span></button>
+        </div>
+    </div>
+
+    <!-- ============================================================ MENU -->
+    <main id="menu" hidden>
+        <header>
+            <img src="texturas/icono-192.png" alt="" width="72" height="72">
+            <div>
+                <h1>VOXEL WORLD</h1>
+                <p>Para teléfono y navegador · <span id="version"></span></p>
+            </div>
+        </header>
+        <section class="caja">
+            <h2>Tus mundos</h2>
+            <div id="lista-mundos"></div>
+        </section>
+        <section class="caja">
+            <h2>Nuevo mundo</h2>
+            <form id="nuevo-mundo" autocomplete="off">
+                <label>Nombre <input name="nombre" maxlength="32" placeholder="Mi mundo"></label>
+                <label>Semilla <small>(opcional: letras o números)</small> <input name="semilla" maxlength="40" placeholder="al azar"></label>
+                <label>Modo
+                    <select name="modo">
+                        <option value="supervivencia">Supervivencia</option>
+                        <option value="creativo">Creativo (vuelo y bloques infinitos)</option>
+                    </select>
+                </label>
+                <button type="submit" class="boton"><span>Crear y jugar</span></button>
+            </form>
+        </section>
+        <nav class="fila-botones">
+            <button type="button" class="boton chico" id="abrir-opciones"><span>Opciones</span></button>
+            <button type="button" class="boton chico" id="ayuda-abrir"><span>Cómo se juega</span></button>
+            <button type="button" class="boton chico" id="instalar" hidden><span>Instalar en el teléfono</span></button>
+            <a class="boton chico" href="../index.html"><span>Volver a la página</span></a>
+        </nav>
+        <p id="nota-ios" class="tenue" hidden>En iPhone: toca Compartir y «Añadir a pantalla de inicio» para jugar sin barra del navegador.</p>
+        <p class="tenue pie">© 2026 Iker Cortés. Todos los derechos reservados. Los mundos se guardan en este navegador.</p>
+    </main>
+
+    <!-- ========================================================= OPCIONES -->
+    <div id="opciones" class="velo" hidden>
+        <form id="form-opciones" class="caja">
+            <h2>Opciones</h2>
+            <label>Distancia de visión <output id="val-distancia"></output><input type="range" name="distancia" min="2" max="10" step="1"></label>
+            <label>Resolución <output id="val-calidad"></output><input type="range" name="calidad" min="0.4" max="1" step="0.05"></label>
+            <label>Sensibilidad <output id="val-sensibilidad"></output><input type="range" name="sensibilidad" min="0.3" max="3" step="0.1"></label>
+            <label>Campo de visión <output id="val-fov"></output><input type="range" name="fov" min="55" max="100" step="1"></label>
+            <label>Volumen <output id="val-volumen"></output><input type="range" name="volumen" min="0" max="1" step="0.05"></label>
+            <label class="casilla"><input type="checkbox" name="autoSalto"> Salto automático al caminar contra un escalón</label>
+            <label class="casilla"><input type="checkbox" name="invertirY"> Invertir la mirada vertical</label>
+            <label class="casilla"><input type="checkbox" name="vibrar"> Vibrar al tocar botones</label>
+            <label class="casilla"><input type="checkbox" name="fps"> Mostrar FPS y datos técnicos</label>
+            <div class="fila-botones">
+                <button type="submit" class="boton chico"><span>Guardar</span></button>
+                <button type="button" class="plano" id="cerrar-opciones">Cancelar</button>
+            </div>
+        </form>
+    </div>
+
+    <!-- ============================================================ AYUDA -->
+    <div id="ayuda" class="velo" hidden>
+        <div class="caja ancha">
+            <h2>Cómo se juega</h2>
+            <h3>En el teléfono (de lado)</h3>
+            <ul>
+                <li><b>Moverte:</b> apoya el pulgar en la mitad izquierda y arrástralo. Llévalo hasta el borde hacia delante para correr.</li>
+                <li><b>Mirar:</b> arrastra el dedo en la mitad derecha.</li>
+                <li><b>Romper:</b> mantén el dedo quieto sobre el bloque, o el botón ⛏.</li>
+                <li><b>Colocar:</b> toque corto, o el botón ▣. Con nopal, biznaga o maguey en la mano, apunta a un pecarí y tócalo para darle de comer.</li>
+                <li><b>⤒</b> saltar · <b>⇩</b> agacharse (los animales te detectan menos) · <b>✈</b> volar en creativo.</li>
+                <li><b>👁 Observar:</b> apunta a un animal para ver qué siente y por qué hace lo que hace.</li>
+            </ul>
+            <h3>En la computadora</h3>
+            <p>WASD moverse · ratón mirar (clic para capturarlo) · clic izquierdo romper · clic derecho colocar · Espacio saltar · Shift agacharse · Ctrl correr · F volar · E inventario · R observar · 1-9 o rueda objeto · Esc pausa.</p>
+            <h3>La fauna</h3>
+            <p>Los pecaríes de collar viven en manadas, comen nopal (que también les quita la sed), hozan el pasto, se echan a la sombra con el calor y huyen juntos si te acercas corriendo. Los colibríes de pico ancho aprenden cuándo se recarga cada flor, defienden sus flores y entran en torpor por la noche si no tienen grasa suficiente. Todo sale de la investigación de la carpeta <i>AI simulator</i>.</p>
+            <button type="button" class="boton chico" id="ayuda-cerrar"><span>Entendido</span></button>
+        </div>
+    </div>
+
+    <!-- ========================================================= CARGANDO -->
+    <div id="cargando" class="velo" hidden>
+        <div class="caja">
+            <h2>Voxel World</h2>
+            <p id="carga-texto">Cargando…</p>
+            <progress id="carga-barra" max="100" value="0"></progress>
+        </div>
+    </div>
+
+    <div id="girar">Gira el teléfono para jugar de lado ⟳</div>
+    <pre id="error" hidden></pre>
+    <pre id="prueba" hidden></pre>
+    <noscript><p style="padding:2em">Hace falta JavaScript para jugar.</p></noscript>
+    <script type="module" src="js/main.js?v=1"></script>
+</body>
+</html>

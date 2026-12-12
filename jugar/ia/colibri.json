@@ -1,0 +1,144 @@
+{
+  "_meta": {
+    "titulo": "Colibrí de pico ancho — definición de runtime para la versión web / móvil",
+    "version": "1.0-movil",
+    "fecha": "2026-12-12",
+    "esquema": "AI simulator/30_RUNTIME_WEB_MOVIL.json",
+    "origen": [
+      "AI simulator/21_COLIBRI_IA.json (depósitos de energía, torpor, memoria de flores, territorio)",
+      "AI simulator/20_COLIBRI_BIOLOGIA.json (morfología, dieta, actividad)"
+    ],
+    "regla": "Traduce, no inventa. Lo que es ajuste para el teléfono dice ESTIMADO-MOVIL."
+  },
+
+  "id": "colibri",
+  "nombre": "Colibrí de pico ancho",
+  "cientifico": "Cynanthus latirostris",
+  "locomocion": "vuelo",
+  "extensiones": ["vuelo", "torpor_adipostato", "memoria_temporal_trapline", "territorio_por_flores"],
+
+  "individuo": {
+    "masa_g": { "media": 3.3, "sd": 0.25, "min": 3.0, "max": 4.0, "bonus_macho": 0.03, "confianza": "MEDIDO (media y rango); ESTIMADO (sd)" },
+    "agresividad": { "media": 0.5, "sd": 0.18, "confianza": "ESTIMADO — invención de diseño, sin la base empírica que tiene la audacia del pecarí" },
+    "eficiencia_metabolica": { "min": 0.9, "max": 1.1, "confianza": "ESTIMADO" },
+    "sexo": { "prob_macho": 0.5, "confianza": "ESTIMADO" }
+  },
+
+  "cuerpo": {
+    "metros_por_bloque": 0.6,
+    "escala_visual": 1.6,
+    "escala_visual_nota": "A escala real (9.5 cm = 0.16 bloques) el ave mide 3 píxeles a ocho bloques en la pantalla de un teléfono y no se ve. Se dibuja 1.6 veces más grande. Es la regla de LEGIBILIDAD del framework (lección de Rain World) y es ESTIMADO-MOVIL, no biología.",
+    "hitbox_bloques": { "ancho": 0.25, "alto": 0.2, "largo": 0.3 },
+    "presupuesto": "9 cajas = 108 triángulos por individuo.",
+    "partes": [
+      { "nombre": "cuerpo",   "caja_m": [0, 0, 0, 0.012, 0.012, 0.028], "color": "dorso" },
+      { "nombre": "vientre",  "caja_m": [0, -0.006, 0.002, 0.0115, 0.007, 0.024], "color": "vientre" },
+      { "nombre": "garganta", "caja_m": [0, -0.002, 0.024, 0.0105, 0.008, 0.01], "color": "garganta" },
+      { "nombre": "cabeza",   "caja_m": [0, 0.006, 0.036, 0.0095, 0.0095, 0.0095], "color": "dorso" },
+      { "nombre": "pico",     "caja_m": [0, 0.004, 0.06, 0.0025, 0.0022, 0.015], "color": [0.86, 0.22, 0.10], "nota": "Pico ancho ROJO con punta negra: el rasgo de campo de la especie" },
+      { "nombre": "punta",    "caja_m": [0, 0.004, 0.077, 0.0018, 0.0018, 0.003], "color": [0.06, 0.05, 0.05] },
+      { "nombre": "cola",     "caja_m": [0, 0.0, -0.04, 0.01, 0.002, 0.016], "color": [0.07, 0.09, 0.17], "anim": "cola", "pivote_m": [0, 0, -0.026] },
+      { "nombre": "ala_d",    "caja_m": [0.03, 0.008, 0.0, 0.026, 0.0015, 0.011], "color": [0.22, 0.24, 0.24], "anim": "ala_d", "pivote_m": [0.008, 0.008, 0.0] },
+      { "nombre": "ala_i",    "caja_m": [-0.03, 0.008, 0.0, 0.026, 0.0015, 0.011], "color": [0.22, 0.24, 0.24], "anim": "ala_i", "pivote_m": [-0.008, 0.008, 0.0] }
+    ],
+    "plumaje": {
+      "macho":  { "dorso": [0.13, 0.46, 0.24], "vientre": [0.10, 0.38, 0.22], "garganta": [0.10, 0.22, 0.72] },
+      "hembra": { "dorso": [0.20, 0.45, 0.26], "vientre": [0.62, 0.62, 0.60], "garganta": [0.66, 0.66, 0.64] },
+      "nota": "Dimorfismo de plumaje ENORME (garganta azul y verde iridiscente en el macho; vientre gris en la hembra) frente a un dimorfismo de masa pequeño",
+      "confianza": "MEDIDO"
+    }
+  },
+
+  "velocidades_bloques_s": { "vuelo": 7.5, "persecucion": 10, "huida": 13, "aproximacion_flor": 2.5, "confianza": "ESTIMADO" },
+
+  "sentidos": { "deteccion_bloques": 5, "factor_agachado": 0.6, "factor_corriendo": 1.8, "factor_quieto": 0.4, "radio_flores_bloques": 18, "radio_territorio_bloques": 9, "confianza": "ESTIMADO" },
+
+  "temperatura_confort_C": { "min": 18, "max": 34, "nota": "zona termoneutral AUSENTE; el frío NO se resuelve con refugio sino con TORPOR", "confianza": "ESTIMADO" },
+
+  "regimenes_metabolicos": {
+    "TORPOR_PROFUNDO": 0.013, "TORPOR_SUPERFICIAL": 0.4, "REPOSO_PERCHADO": 1.0,
+    "VUELO_DIRECCIONAL": 7.0, "VUELO_ESTACIONARIO": 10.0, "PERSECUCION": 12.0,
+    "origen": "21_COLIBRI_IA REGIMENES_METABOLICOS (0.013 y 10 MEDIDOS; 7, 12 y 0.4 ESTIMADOS)",
+    "latencia_salida_h": { "TORPOR_PROFUNDO": 0.42, "TORPOR_SUPERFICIAL": 0.08, "nota": "20-30 min y 5 min reales de biología = horas de juego (eje energético sin comprimir)" }
+  },
+
+  "energia": {
+    "tasa_reposo_h": 0.08,
+    "eficiencia_grasa": 0.85,
+    "ganancia_por_nectar": 0.55,
+    "proteina_tasa_h": 0.02,
+    "proteina_por_insectos": 0.25,
+    "azucar_inicial": [0.4, 0.8], "grasa_inicial": [0.3, 0.7], "proteina_inicial": [0.5, 0.9],
+    "nota": "Tres depósitos: azúcar circulante (minutos), grasa (horas, decide el torpor), proteína (días, solo insectos). El coste de cada modo de vuelo es tasa_reposo * multiplicador.",
+    "confianza": "MEDIDO (mecanismo); ESTIMADO (capacidades)"
+  },
+
+  "torpor": {
+    "umbral_profundo": 0.05,
+    "umbral_profundo_fuente": 0.35,
+    "calibracion": "21_COLIBRI_IA da 0.35 como ESTIMADO (el paper del adipostato no fue accesible) y pide calibrarlo contra el patrón medido. Con 0.35, la simulación de 24 h dio ~97 % de la noche en torpor SUPERFICIAL y ~0 % profundo: el déficit típico al anochecer (0.2-0.35) cae entero en la banda superficial. Con 0.05 (y con histéresis: del torpor profundo no se pasa al superficial, se sale a normotermia cuando el déficit llega a 0) el ave entra en torpor profundo al anochecer y despierta a normotermia de madrugada; el superficial queda como estado breve de déficit pequeño: el reparto se acerca al medido (49 % / 5 % / 34 %). Se recomienda actualizar 21_COLIBRI_IA si la calibración se confirma.",
+    "factor_frio": { "t_ref_C": 22, "por_grado": 0.03, "max": 1.6 },
+    "pulso_recalentamiento": 0.04,
+    "validacion": "Un ave de ~3 g debería pasar ~49% de la noche en torpor profundo, 5% superficial, 34% normotérmica (Archilochus alexandri). El panel de observación muestra el reparto acumulado para poder comprobarlo.",
+    "origen": "21_COLIBRI_IA MODELO_DE_TORPOR: regla de ADIPOSTATO",
+    "confianza": "INFERIDO (forma); ESTIMADO (umbral)"
+  },
+
+  "memoria_flores": {
+    "capacidad": 12,
+    "periodo_inicial_h": 4,
+    "aprendizaje": 0.35,
+    "utilidad": "U = recarga_estimada(t - t_ultima) * calidad / (1 + coste_vuelo * distancia)",
+    "coste_vuelo_por_bloque": 0.07,
+    "origen": "21_COLIBRI_IA MEMORIA_DE_FLORES_Y_TRAPLINING: posición + última visita + rendimiento + periodo de recarga APRENDIDO + índice en ruta",
+    "confianza": "MEDIDO (capacidad de aprendizaje); ESTIMADO (algoritmo)"
+  },
+
+  "territorio": {
+    "ventaja_residente": 1.3,
+    "nota": "Se defienden FLORES, no superficie. El RHP incluye la energía disponible: con el azúcar bajo no compensa pelear, así que la dominancia fluctúa con el día.",
+    "confianza": "MEDIDO (patrón en U invertida); DERIVADO (formulación)"
+  },
+
+  "comportamientos": [
+    { "id": "HUIR", "rank": 10, "accion": "huir", "interrumpe": true,
+      "consideraciones": [ { "entrada": "amenaza", "curva": { "tipo": "logistica", "centro": 0.5, "pendiente": 14 } }, { "entrada": "puede_volar", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "ENTRAR_EN_TORPOR", "rank": 9, "accion": "torpor",
+      "consideraciones": [ { "entrada": "torpor_indicado", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "noche", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "ALIMENTARSE_URGENTE", "rank": 9, "accion": "nectar",
+      "consideraciones": [ { "entrada": "hambre_azucar", "curva": { "tipo": "logistica", "centro": 0.78, "pendiente": 14 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "PERCHAR_NOCHE", "rank": 8, "accion": "perchar",
+      "consideraciones": [ { "entrada": "noche", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "FORRAJEAR_NECTAR", "rank": 5, "accion": "nectar",
+      "consideraciones": [ { "entrada": "hambre_azucar", "curva": { "tipo": "lineal", "m": 1.1, "b": 0 } }, { "entrada": "mejor_flor", "curva": { "tipo": "lineal", "m": 0.7, "b": 0.3 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "LLENAR_RESERVAS_ATARDECER", "rank": 5, "accion": "nectar",
+      "consideraciones": [ { "entrada": "atardecer", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "falta_grasa", "curva": { "tipo": "logistica", "centro": 0.3, "pendiente": 8 } } ],
+      "nota": "Segundo pico de actividad: el bimodal EMERGE del balance energético, no de un horario" },
+    { "id": "CAZAR_INSECTOS", "rank": 5, "accion": "insectos",
+      "consideraciones": [ { "entrada": "hambre_proteina", "curva": { "tipo": "logistica", "centro": 0.55, "pendiente": 8 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "PERCHAR", "rank": 5, "accion": "perchar",
+      "consideraciones": [ { "entrada": "saciedad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.2 } } ] },
+    { "id": "DEFENDER_TERRITORIO", "rank": 4, "accion": "defender",
+      "consideraciones": [ { "entrada": "intruso", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "energia_para_pelear", "curva": { "tipo": "logistica", "centro": 0.4, "pendiente": 10 } }, { "entrada": "agresividad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.4 } } ] },
+    { "id": "EXHIBIRSE", "rank": 3, "accion": "exhibirse",
+      "consideraciones": [ { "entrada": "macho", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "hembra_cerca", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "saciedad", "curva": { "tipo": "logistica", "centro": 0.6, "pendiente": 10 } } ],
+      "nota": "Exhibición pendular del macho" },
+    { "id": "EXPLORAR", "rank": 1, "accion": "explorar",
+      "consideraciones": [ { "entrada": "dia", "curva": { "tipo": "lineal", "m": 0.3, "b": 0 } } ] }
+  ],
+  "seleccion": { "umbral_rank": 0.2, "inercia": 0.15, "intervalo_s": 0.5 },
+
+  "aparicion": {
+    "biomas": { "PLANICIE": 1.0, "BOSQUE": 0.8, "DESIERTO": 0.6, "MONTANA": 0.3, "PLAYA": 0.1, "OCEANO": 0 },
+    "requiere_flores": true,
+    "region_bloques": 64, "prob_por_region": 0.6, "individuos": [1, 2],
+    "max_global_movil": 16,
+    "nota": "Especie solitaria y territorial: aparece de uno en uno o dos, y solo donde hay néctar",
+    "confianza": "ESTIMADO"
+  },
+
+  "pendiente_documentado": [
+    "Nido, incubación y pollos (la hembra con el 60% de cada hora en el nido) — 21_COLIBRI_IA lo especifica; en móvil no se simula todavía la reproducción.",
+    "Depredador aéreo distinto del jugador."
+  ]
+}

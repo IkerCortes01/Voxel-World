@@ -1,6 +1,6 @@
 {
   "documento": "30_RUNTIME_WEB_MOVIL",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "fecha": "2026-12-12",
   "proposito": "Describe cómo las IA de este simulador corren en la versión para teléfono y navegador (carpeta jugar/ del repositorio, servida en /jugar/ de la página). Las especies del simulador se traducen a un archivo de runtime por especie (jugar/ia/<id>.json) que el motor web lee sin código específico de especie: una especie nueva es un JSON nuevo.",
 
@@ -38,6 +38,7 @@
     "dist_manada / dist_casa": "cohesión de la manada y ámbito hogareño",
     "recursos_recordados": "agua (orilla desde la que se puede beber), comida (con valor), sombra (bajo copa de árbol)",
     "colibri": "adipostato (déficit de grasa para la noche), mejor_flor (U = recarga estimada × calidad / (1 + coste × distancia)), intruso en territorio, hembra cerca",
+    "golpe_del_jugador": "golpear a un animal no lo caza: lo asusta o, si se cumplen las condiciones de DEFENDER, lo hace encarar y embestir (ver calibraciones)",
     "efectos_en_el_mundo": "el pecarí convierte pasto en tierra al hozar, crea tierra arcillosa al revolcarse, se come nopal y biznaga (rebrotan); el colibrí vacía el néctar de las flores (se recarga en 6 h). Todo queda en el guardado del mundo."
   },
 
@@ -73,6 +74,13 @@
       "cambio": "prob_consumir 0.25: el pecarí come pencas y solo 1 de cada 4 mordidas acaba con el bloque (INFERIDO: la nopalera persiste bajo forrajeo)"
     },
     {
+      "tema": "DEFENDER del pecarí (v1.1)",
+      "regla": "Al ser golpeado, un adulto defiende si hay una cría de su manada a 8 bloques, si está acorralado (salida libre en una o ninguna de 4 direcciones a 2.5 bloques) o si su audacia es >= 0.78; si no, huye. Los compañeros a 12 bloques lo ven: los adultos acuden si él defiende, las crías siempre huyen. Defender dura 10 s: encara al agresor y se planta a 1.6 bloques; si lo alcanza (1.9 bloques) embiste: 6 + 6 × escala de vida, cada 1.2 s.",
+      "origen": "Mismas reglas y cifras que el juego de PC (src/fauna/PecariMundo.h recibirDano, estaAcorralado, alarmarManada; PecariEntidad.h PecariAmenaza; daño en main.cpp). Condición de 11_PECARI_IA: 'solo si hay crías cerca Y la huida está bloqueada'; el juego usa O y añade la audacia: es una elección de diseño, no un dato.",
+      "confianza": "INFERIDO (defensa cooperativa en torno a las crías: documentada en 14_PECARI_INVESTIGACION_2026); EXTRAPOLADO (que los adultos acudan: el mobbing coordinado no está documentado en Dicotyles tajacu); ESTIMADO-MOVIL (duración 10 s, daño)",
+      "verificacion": "?prueba=1&superv=1&modo=supervivencia: adulto tímido solo en campo abierto huye; con cría cerca defiende; la cría huye; 4 s de embestidas quitan 48 de vida (4 × 12)"
+    },
+    {
       "tema": "Memoria con valor",
       "cambio": "ningún tipo ocupa más de la mitad de la memoria; dentro del tipo se olvida lo que menos vale (preferencia + agua del alimento) y luego lo más viejo; un lugar inalcanzable queda vetado 6 h"
     }
@@ -93,7 +101,7 @@
 
   "pendientes": [
     "Colibrí: nido y reproducción; depredador aéreo",
-    "Pecarí: crías que nacen (hoy solo estructura de edades), depredadores (puma, jaguar, coyote)",
+    "Pecarí: crías que nacen (hoy solo estructura de edades), depredadores (puma, jaguar, coyote), caza y cadáver (el juego de PC ya los tiene)",
     "Llevar las calibraciones de arriba al motor nativo (src/fauna) y al simulador"
   ]
 }

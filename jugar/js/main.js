@@ -13,11 +13,13 @@ import { Jugador, lanzarRayo, FISICA } from './jugador.js';
 import { Controles } from './controles.js';
 import { B, BLOQUES, PALETA, SOLIDO, FORMA } from './bloques.js';
 import { semillaANumero } from './ruido.js';
-import { Fauna } from './fauna/fauna.js';
+import { Fauna, DEF } from './fauna/fauna.js';
 import { contornoBloque } from './fauna/cuerpo.js';
 import { Audio } from './audio.js';
+import { Barras, CAUSAS, BARRAS } from './barras.js';
+import { RECETAS, puedeFabricar, fabricar } from './recetas.js';
 
-const VERSION = '1.0.0-movil';
+const VERSION = '1.1.0-movil';
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const PRUEBA = params.has('prueba');
@@ -101,6 +103,8 @@ async function empezar(meta) {
     inv: guardado?.inv || {},
     hotbar: guardado?.hotbar || (meta.modo === 'creativo' ? [B.PASTO, B.PIEDRA_LABRADA, B.TABLONES_PINO, B.PINO, B.HOJAS_ENCINO, B.NOPAL, B.MAGUEY, B.NOCHEBUENA, B.CEMPASUCHIL] : [0, 0, 0, 0, 0, 0, 0, 0, 0]),
     sel: guardado?.sel || 0,
+    barras: new Barras(guardado?.barras),     // vida, resistencia y energia (Barras.h)
+    spawn: guardado?.spawn || null,           // donde se despierta al desmayarse
     rompiendo: null, pausado: false, observado: null,
     tGuardado: 0, tHud: 0, tRebrote: 0, tDescarga: 0, t: 0, fps: 60, pasoAnt: 0,
     offsets: desplazamientos(op.distancia), offsetsGen: desplazamientos(op.distancia + 1),
@@ -128,6 +132,7 @@ async function empezar(meta) {
     while (y > 0 && !SOLIDO[mundo.get(bx, y - 1, bz)]) y--;
     jugador.pos[1] = y + 0.01;
   }
+  if (!J.spawn) J.spawn = [...jugador.pos];
   $('cargando').hidden = true;
   $('hud').hidden = false;
   document.body.classList.add('jugando');
@@ -147,7 +152,7 @@ function guardar(silencioso) {
     v: 1, version: VERSION,
     mods: J.mundo.mods, rebrotes: J.mundo.rebrotes, nectar: [...J.mundo.nectar.entries()].slice(-400),
     jugador: { pos: p.pos, yaw: p.yaw, pitch: p.pitch, volando: p.volando },
-    horaAbs: J.horaAbs, inv: J.inv, hotbar: J.hotbar, sel: J.sel,
+    horaAbs: J.horaAbs, inv: J.inv, hotbar: J.hotbar, sel: J.sel, barras: J.barras.guardar(), spawn: J.spawn,
   });
   if (!silencioso) aviso(ok ? 'Mundo guardado' : 'No hay espacio para guardar en este navegador');
 }
@@ -179,9 +184,11 @@ function cuadro(t) {
   const [dy, dp] = ctrl.tomarMirada();
   jug.yaw += dy; jug.pitch = Math.max(-1.55, Math.min(1.55, jug.pitch + dp));
   const ent = ctrl.leer();
+  ent.agotado = J.barras.agotado;
   for (const ev of ctrl.tomarEventos()) manejarEvento(ev);
   if (!mundo.cargado(Math.floor(jug.pos[0]), Math.floor(jug.pos[2]))) { /* esperar al chunk */ }
   else jug.actualizar(dt, mundo, ent, J.creativo);
+  actualizarBarras(dt);
 
   // Pasos
   if (Math.floor(jug.pasoFase / 1.7) !== J.pasoAnt) {
@@ -215,6 +222,7 @@ function cuadro(t) {
 
   J.tGuardado += dt; if (J.tGuardado > 30) { J.tGuardado = 0; guardar(true); }
   J.tHud -= dt; if (J.tHud <= 0) { J.tHud = 0.25; hud(escena); }
+  pintarBarras();
 }
 requestAnimationFrame(cuadro);
 
@@ -255,9 +263,10 @@ function interaccion(dt, ent) {
   let seleccion = null;
   if (animal) {
     if (ent.romper && !J.golpeAnimal) {
-      // Golpear espanta (no hay caza en esta version): la manada entera huye
+      // Golpear no caza (no hay caza en esta version): asusta, o el pecari se
+      // defiende si tiene crias cerca, esta acorralado o es muy audaz.
       const a = animal.agente;
-      a.alarma = 1; if (a.manada) a.manada.alarma = 1; a.confianza = 0;
+      if (J.fauna.golpear(a, J.jugador.pos[0], J.jugador.pos[2])) { aviso(`¡El ${a.esp.nombre.toLowerCase()} se defiende!`); audio.ladrido(); }
       J.golpeAnimal = true;
     }
   } else if (rayo) {
@@ -275,6 +284,56 @@ function interaccion(dt, ent) {
   } else J.rompiendo = null;
   if (!ent.romper) J.golpeAnimal = false;
   return { seleccion };
+}
+
+// ================================================================ BARRAS
+function actualizarBarras(dt) {
+  const jug = J.jugador, b = J.barras;
+  const caidas = jug.aterrizajes.splice(0), saltos = jug.saltos; jug.saltos = 0;
+  if (!J.creativo) {
+    for (const d of caidas) b.aterrizar(d);
+    for (let i = 0; i < saltos; i++) b.saltar();
+    // Un pecari que se defiende y te alcanza embiste: 6 + 6 x escala, cada
+    // 1.2 s (las mismas cifras que el juego de PC)
+    J.entreGolpes = (J.entreGolpes || 0) - dt;
+    if (J.entreGolpes <= 0) {
+      const a = J.fauna.embestida(jug.pos);
+      if (a) { b.danar(6 + 6 * a.escala, 'ANIMAL'); J.entreGolpes = DEF.ENTRE_GOLPES; audio.golpe('madera', 0.9); }
+    }
+  }
+  b.avanzar(dt, {
+    rapidez: Math.hypot(jug.vel[0], jug.vel[2]), corriendo: jug.corriendo, sigilo: jug.agachado,
+    enSuelo: jug.enSuelo, nadando: jug.enAgua, bajoAgua: jug.ojoEnAgua,
+    golpeando: !!J.rompiendo, volando: jug.volando, creativo: J.creativo,
+  });
+  if (b.golpe === 1 && op.vibrar && navigator.vibrate) navigator.vibrate(60);
+  if (b.sinVida) desmayo();
+}
+
+// A cero de vida se desmaya y despierta en su punto de partida, con lo que
+// llevaba (como el juego de PC: el motor lo devuelve a donde empezo).
+function desmayo() {
+  const jug = J.jugador, b = J.barras;
+  const causa = CAUSAS[b.ultimaCausa] || 'el cansancio';
+  const [x, y, z] = J.spawn;
+  jug.pos[0] = x; jug.pos[1] = y; jug.pos[2] = z;
+  jug.vel = [0, 0, 0]; jug.distCaida = 0; jug.aterrizajes.length = 0;
+  b.reponer();
+  aviso(`Te desmayaste (${causa}). Despiertas donde empezaste.`);
+}
+
+function pintarBarras() {
+  const b = J.barras, ocultas = J.creativo;
+  $('barras').hidden = ocultas;
+  if (ocultas) return;
+  $('barra-vida').style.setProperty('--v', b.vida / BARRAS.MAXIMO);
+  $('barra-resistencia').style.setProperty('--v', b.resistencia / BARRAS.MAXIMO);
+  $('barra-energia').style.setProperty('--v', b.energia / BARRAS.MAXIMO);
+  $('barra-energia').classList.toggle('agotado', b.agotado);
+  const conAire = b.aire < BARRAS.AIRE_SEG - 0.01;
+  $('barra-aire').hidden = !conAire;
+  if (conAire) $('barra-aire').style.setProperty('--v', b.aire / BARRAS.AIRE_SEG);
+  $('golpe').style.opacity = (b.golpe * 0.6 + (b.vida < 25 ? 0.25 : 0)).toFixed(2);
 }
 
 function romper(x, y, z) {
@@ -313,6 +372,7 @@ function colocar() {
   const r = J.rayo;
   if (!r || !id) return;
   if (!J.creativo && !(J.inv[id] > 0)) return;
+  if (FORMA[id] === 'objeto') { aviso(`${BLOQUES[id].nombre}: no se coloca, sirve para fabricar (🎒 → Fabricar)`); return; }
   let x = r.x, y = r.y, z = r.z;
   const reemplazable = r.id === B.PASTO_CORTO;
   if (!reemplazable) { x += r.n[0]; y += r.n[1]; z += r.n[2]; }
@@ -422,6 +482,7 @@ function aviso(texto) {
 // Icono de un bloque: su celda del atlas como fondo CSS
 function icono(id) {
   const d = BLOQUES[id];
+  if (d.icono) return `background-image:url('${d.icono}');background-size:contain;background-position:center;background-repeat:no-repeat`;
   const capa = d.forma === 'cubo' ? d.tex[2] : d.tex[0];
   const col = capa % 8, fila = Math.floor(capa / 8);
   return `background-position:${col * 100 / 7}% ${fila * 100 / 7}%`;
@@ -450,6 +511,50 @@ function abrirInventario() {
   if (!J) return;
   ctrl.soltarTodo();
   if (document.pointerLockElement) document.exitPointerLock();
+  pintarRejilla();
+  pintarRecetas();
+  // En creativo todo es infinito: no hay nada que fabricar
+  $('pestana-fabricar').hidden = J.creativo;
+  if (J.creativo) elegirPestana('bloques');
+  $('inv-titulo').textContent = J.creativo ? 'Bloques (creativo)' : 'Inventario';
+  $('inventario').hidden = false;
+  J.pausado = true; ctrl.activo = false;
+}
+
+function elegirPestana(p) {
+  for (const b of document.querySelectorAll('.pestana')) b.classList.toggle('activa', b.dataset.pestana === p);
+  $('inv-bloques').hidden = p !== 'bloques';
+  $('inv-fabricar').hidden = p !== 'fabricar';
+}
+for (const b of document.querySelectorAll('.pestana')) b.addEventListener('click', () => elegirPestana(b.dataset.pestana));
+
+function pintarRecetas() {
+  const cont = $('recetas');
+  cont.innerHTML = '';
+  // primero las que se pueden hacer
+  const lista = RECETAS.map(r => ({ r, veces: puedeFabricar(J.inv, r) })).sort((a, b) => (b.veces > 0) - (a.veces > 0));
+  for (const { r, veces } of lista) {
+    const d = document.createElement('div');
+    d.className = 'receta' + (veces ? '' : ' no');
+    const pide = r.pide.map(ing => {
+      const hay = ing.ids.reduce((s, id) => s + (J.inv[id] || 0), 0);
+      const nombre = ing.grupo || BLOQUES[ing.ids[0]].nombre;
+      return `<span class="${hay < ing.n ? 'falta' : ''}"><i class="ico" style="${icono(ing.ids[0])}"></i>${ing.n} ${nombre} (${hay})</span>`;
+    }).join('');
+    d.innerHTML = `<span class="ico" style="${icono(r.da)}"></span>
+      <div><strong>${r.n} × ${BLOQUES[r.da].nombre}</strong><div class="pide">${pide}</div><small>${r.nota}</small></div>
+      <button type="button" ${veces ? '' : 'disabled'}>Hacer${veces > 1 ? ` <small>×${veces}</small>` : ''}</button>`;
+    d.querySelector('button').addEventListener('click', () => {
+      if (!fabricar(J.inv, r)) return;
+      audio.golpe(BLOQUES[r.da].sonido, 0.8);
+      if (!J.hotbar.includes(r.da)) { const libre = J.hotbar.findIndex(h => !h || !J.inv[h]); if (libre >= 0) J.hotbar[libre] = r.da; }
+      pintarHotbar(); pintarRejilla(); pintarRecetas();
+    });
+    cont.appendChild(d);
+  }
+}
+
+function pintarRejilla() {
   const g = $('inv-rejilla');
   g.innerHTML = '';
   const ids = J.creativo ? PALETA : Object.keys(J.inv).map(Number).filter(i => J.inv[i] > 0);
@@ -461,9 +566,6 @@ function abrirInventario() {
     b.addEventListener('click', () => { J.hotbar[J.sel] = id; pintarHotbar(); cerrarInventario(); });
     g.appendChild(b);
   }
-  $('inv-titulo').textContent = J.creativo ? 'Bloques (creativo)' : 'Inventario';
-  $('inventario').hidden = false;
-  J.pausado = true; ctrl.activo = false;
 }
 function cerrarInventario() { $('inventario').hidden = true; if (J) { J.pausado = false; ctrl.activo = true; } }
 
@@ -622,6 +724,55 @@ if (PRUEBA) {
     if (params.get('pitch')) J.jugador.pitch = +params.get('pitch');
     if (params.get('yaw')) J.jugador.yaw = +params.get('yaw');
     op.fps = true;
+    // ?superv=1 (con &modo=supervivencia) prueba barras y recetas con la fisica real
+    if (params.has('superv')) {
+      const r = {}, j = J.jugador, quieto = { mx: 0, mz: 0 };
+      const caer = alto => {
+        J.barras.reponer();
+        j.pos[1] += alto; j.vel = [0, 0, 0]; j.enSuelo = false; j.distCaida = 0;
+        for (let i = 0; i < 360; i++) { j.actualizar(1 / 60, J.mundo, quieto, J.creativo); actualizarBarras(1 / 60); if (J.barras.vida <= 0) break; }
+        return +J.barras.vida.toFixed(1);
+      };
+      r.caida3 = caer(3);        // no duele (<= 3.5)
+      r.caida10 = caer(10);      // ~100 - 6.5*9 = 41.5
+      r.vidaTrasDesmayo = caer(20); // la quita entera: desmayo y vuelve repuesto
+      const inv = { [B.PINO]: 1, [B.HOJAS_ENCINO]: 1, [B.HOJAS_PINO]: 1 };
+      const hacer = id => fabricar(inv, RECETAS.find(x => x.id === id));
+      r.recetas = [hacer('tablones_pino'), hacer('palos_pino'), hacer('techo_hojas'), hacer('palos_pino'), hacer('pasto')];
+      // Defensa: adulto timido solo en campo abierto huye; con una cria cerca encara y embiste
+      {
+        const f = J.fauna, fx = -Math.sin(j.yaw), fz = -Math.cos(j.yaw);
+        J.barras.reponer();
+        const sx = Math.floor(j.pos[0] + fx * 3), sz = Math.floor(j.pos[2] + fz * 3);
+        const sy = f.suelo(sx, sz, j.pos[1] + 2) ?? j.pos[1];
+        const solo = f.nuevoAgente(f.esp.pecari, sx + 0.5, sy, sz + 0.5, J.horaAbs); solo.audacia = 0.3;
+        r.soloHuye = !f.golpear(solo, j.pos[0], j.pos[2]) && solo.alarma === 1;
+        const man = { id: 999, miembros: [], casa: { x: sx, z: sz }, cx: sx, cz: sz, alarma: 0 };
+        const madre = f.nuevoAgente(f.esp.pecari, sx + 0.5, sy, sz + 0.5, J.horaAbs); madre.audacia = 0.3;
+        const cria = f.nuevoAgente(f.esp.pecari, sx + 1.5, sy, sz + 0.5, J.horaAbs); cria.etapa = 'cria'; cria.escala = 0.55;
+        for (const a of [madre, cria]) { a.manada = man; man.miembros.push(a); }
+        f.manadas.push(man);
+        r.madreDefiende = f.golpear(madre, j.pos[0], j.pos[2]);
+        r.criaHuye = !cria.defensa && cria.alarma === 1;
+        for (let i = 0; i < 240; i++) {
+          f.actualizar(1 / 60, { horaAbs: J.horaAbs, t: i / 60, jugador: { pos: j.pos, agachado: false, corriendo: false, quieto: true } });
+          actualizarBarras(1 / 60);
+        }
+        r.vidaTrasEmbestidas = +J.barras.vida.toFixed(1);
+        r.ultimaCausa = J.barras.ultimaCausa;
+      }
+      r.inv = Object.fromEntries(Object.entries(inv).filter(([, v]) => v).map(([k, v]) => [BLOQUES[k].nombre, v]));
+      $('prueba').textContent = JSON.stringify(r);
+      document.title = 'LISTO';
+      return;
+    }
+    // ?abrir=fabricar abre el recetario con algo de material (revision visual)
+    if (params.has('abrir')) {
+      Object.assign(J.inv, { [B.PINO]: 3, [B.TABLONES_ENCINO]: 2, [B.HOJAS_OYAMEL]: 5, [B.TIERRA]: 2 });
+      J.barras.vida = 63; J.barras.energia = 35; J.barras.aire = 12;
+      pintarBarras();
+      if (params.get('abrir') === 'fabricar') { abrirInventario(); elegirPestana('fabricar'); }
+    }
     // ?ver=1 pone un pecari y un colibri frente a la camara (revision visual)
     if (params.has('ver')) {
       const j = J.jugador, f = J.fauna;

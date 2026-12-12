@@ -24,6 +24,9 @@ import { GeometriaFauna } from './cuerpo.js';
 
 const NOMBRE_BIOMA_ID = ['OCEANO', 'PLAYA', 'PLANICIE', 'BOSQUE', 'DESIERTO', 'MONTANA'];
 const SEG_POR_HORA = 60;            // 1 hora de juego = 60 s reales
+// Defensa del pecari: mismas constantes que src/fauna/PecariEntidad.h
+// (PecariAmenaza). DURACION comprimida a escala jugable, como alli.
+export const DEF = { DURACION: 10, RADIO_ALARMA: 12, RADIO_CRIA: 8, ALCANCE_EMBESTIDA: 1.6, AUDACIA_ENCARA: 0.78, ALCANCE_GOLPE: 1.9, ENTRE_GOLPES: 1.2 };
 const DIST_LOD = 56, DIST_RETIRO = 150;
 
 let siguienteId = 1;
@@ -233,6 +236,23 @@ export class Fauna {
 
     a.tPercep -= dt;
     if (a.tPercep <= 0) { a.tPercep = 1.2 + this.rng() * 0.8; this.percibir(a, ctx.horaAbs); }
+
+    // DEFENDER (rank 10, 11_PECARI_IA): encara al agresor durante unos
+    // segundos; manda sobre todo lo demas. Lo decide golpear().
+    if (a.defensa) {
+      a.defensa.t -= dt;
+      if (a.defensa.t <= 0) { a.defensa = null; a.alarma = 0.6; }
+      else {
+        const j = ctx.jugador.pos, d = Math.hypot(j[0] - a.x, j[2] - a.z);
+        a.comp = { id: 'DEFENDER', accion: 'defender' }; a.tabla = [];
+        a.yaw = Math.atan2(-(j[0] - a.x), -(j[2] - a.z));
+        if (d > DEF.ALCANCE_EMBESTIDA) { a.actividad = 'correr'; caminarA.call(this, a, j[0], j[2], a.esp.velocidades_bloques_s.trote, dt, true); }
+        else { a.vel = 0; a.actividad = 'descansar'; }   // ya lo tiene encima: se planta
+        a.anim.cresta = 1;
+        this.animar(a, dt, ctx);
+        return;
+      }
+    }
 
     // Decision: cada intervalo, o ya si un interruptor (HUIR) se dispara.
     a.tDecision -= dt;
@@ -494,7 +514,7 @@ export class Fauna {
       an.ampPaso += ((v > 0.05 ? Math.min(0.75, 0.25 + v * 0.09) : 0) - an.ampPaso) * k;
       const comiendo = a.accion.comiendo ? 0.75 + Math.sin(ctx.t * 9 + a.id) * 0.12 : 0;
       an.cabeza += (comiendo - an.cabeza) * k;
-      an.cresta += ((a.comp && a.comp.accion === 'huir' ? 1 : a.nec.estres * 0.6) - an.cresta) * k;
+      an.cresta += ((a.comp && (a.comp.accion === 'huir' || a.comp.accion === 'defender') ? 1 : a.nec.estres * 0.6) - an.cresta) * k;
       an.echado += ((a.accion.echado ? 1 : 0) - an.echado) * Math.min(1, dt * 2);
     } else {
       const volando = !a.posada;
@@ -540,6 +560,49 @@ export class Fauna {
   }
 
   // El jugador le da de comer (con un bloque de su dieta en la mano).
+  // El jugador golpea a un animal. Pecari (como recibirDano en
+  // src/fauna/PecariMundo.h): un adulto DEFIENDE si hay una cria de su manada
+  // a 8 bloques, si esta acorralado (una salida o ninguna) o si es muy audaz
+  // (>= 0.78); si no, huye. Los companeros a 12 bloques lo ven: los adultos
+  // acuden si el defiende (EXTRAPOLADO: el mobbing coordinado no esta
+  // documentado en esta especie; si la defensa en torno a las crias), las
+  // crias siempre huyen. El colibri solo huye.
+  golpear(a, desdeX, desdeZ) {
+    const esCria = a.etapa === 'cria' || a.etapa === 'juvenil';
+    a.confianza = 0;
+    if (a.esp.locomocion !== 'terrestre') { a.alarma = 1; return false; }
+    const cria = !!a.manada && a.manada.miembros.some(o => o !== a && (o.etapa === 'cria' || o.etapa === 'juvenil') && Math.hypot(o.x - a.x, o.z - a.z) <= DEF.RADIO_CRIA);
+    const defiende = !esCria && (cria || this.acorralado(a) || a.audacia >= DEF.AUDACIA_ENCARA);
+    if (defiende) a.defensa = { t: DEF.DURACION }; else a.alarma = 1;
+    if (a.manada) {
+      a.manada.alarma = 1;
+      for (const o of a.manada.miembros) {
+        if (o === a || o.defensa || Math.hypot(o.x - a.x, o.z - a.z) > DEF.RADIO_ALARMA) continue;
+        const oCria = o.etapa === 'cria' || o.etapa === 'juvenil';
+        if (defiende && !oCria) o.defensa = { t: DEF.DURACION };
+        else o.alarma = 1;
+      }
+    }
+    return defiende;
+  }
+
+  // Acorralado: salida libre en una o ninguna de las cuatro direcciones a
+  // 2.5 bloques (estaAcorralado del juego de PC).
+  acorralado(a) {
+    const y = Math.floor(a.y + 0.3);
+    let salidas = 0;
+    for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]])
+      if (!this.mundo.solido(Math.floor(a.x + dx * 2.5), y, Math.floor(a.z + dz * 2.5))) salidas++;
+    return salidas <= 1;
+  }
+
+  // Quien embiste al jugador ahora: un pecari defendiendo a su alcance.
+  embestida(pos) {
+    for (const a of this.agentes)
+      if (a.defensa && Math.hypot(a.x - pos[0], a.z - pos[2]) <= DEF.ALCANCE_GOLPE && Math.abs(a.y - pos[1]) <= 2) return a;
+    return null;
+  }
+
   alimentar(a, idBloque) {
     const d = a.esp.dietaPorBloque?.[idBloque];
     const ok = a.esp.interaccion_jugador?.alimentar_con?.some(n => B[n] === idBloque);

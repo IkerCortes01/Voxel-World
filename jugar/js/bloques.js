@@ -24,7 +24,7 @@ export const B = {
   GRAVA: 20, NIEVE: 21, PASTO_CORTO: 22, NOPAL: 23, MAGUEY: 24,
   CEMPASUCHIL: 25, DALIA: 26, NOCHEBUENA: 27, COSMOS: 28,
   TECHO_HOJAS: 29, BIZNAGA: 30, CARBON: 31, AGAVE_AZUL: 32, OCOTE: 33, HOJAS_OCOTE: 34,
-  LECHO: 35,
+  LECHO: 35, PALO: 36,
 };
 
 const def = [];
@@ -71,6 +71,10 @@ fila(B.AGAVE_AZUL, { nombre: 'Agave tequilana azul', tex: [35, 35, 35], forma: '
 fila(B.OCOTE,      { nombre: 'Tronco de ocote', tex: [38, 38, 37], dureza: 1.7, sonido: 'madera' });
 fila(B.HOJAS_OCOTE,{ nombre: 'Acículas de ocote', tex: [36, 36, 36], dureza: 0.25, sonido: 'hojas' });
 fila(B.LECHO,      { nombre: 'Lecho de roca', tex: [3, 3, 3], dureza: Infinity, suelta: null });
+// Objetos que no se colocan (forma 'objeto'): se fabrican y sirven en recetas.
+// Su icono es un dibujo propio (el atlas solo tiene caras de bloque).
+fila(B.PALO, { nombre: 'Palo', forma: 'objeto', solido: false, opaco: false, dureza: 0, nativo: 129, sonido: 'madera',
+  icono: 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" shape-rendering="crispEdges"><path fill="#3b2a17" d="M12 2h2v2h-2zM10 4h2v2h-2zM8 6h2v2H8zM6 8h2v2H6zM4 10h2v2H4zM2 12h2v2H2z"/><path fill="#8a6234" d="M13 2h1v1h-1zM11 4h1v1h-1zM9 6h1v1H9zM7 8h1v1H7zM5 10h1v1H5zM3 12h1v1H3z"/></svg>') });
 
 export const BLOQUES = def;
 export const N_BLOQUES = def.length;

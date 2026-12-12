@@ -27,6 +27,7 @@ export class Jugador {
     this.volando = false; this.agachado = false; this.corriendo = false;
     this.acum = 0; this.ojoSuave = FISICA.ojo;
     this.distCaida = 0; this.pasoFase = 0;
+    this.saltos = 0; this.aterrizajes = [];   // los lee y vacia main.js (barras)
   }
 
   get ojo() { return [this.pos[0], this.pos[1] + this.ojoSuave, this.pos[2]]; }
@@ -55,7 +56,7 @@ export class Jugador {
     let dz = -ent.mx * s - ent.mz * c;
     const mag = Math.hypot(dx, dz);
     if (mag > 1) { dx /= mag; dz /= mag; }
-    this.corriendo = !!ent.correr && ent.mz > 0.3 && !this.agachado;
+    this.corriendo = !!ent.correr && ent.mz > 0.3 && !this.agachado && !ent.agotado;
     let vmax = this.volando ? (this.corriendo ? FISICA.volarRapido : FISICA.volar)
       : this.enAgua ? FISICA.nadar
       : this.agachado ? FISICA.agachado
@@ -77,6 +78,7 @@ export class Jugador {
       v[1] = Math.max(v[1] - g * dt, -FISICA.velMaxCaida);
       if (ent.salto && this.enSuelo) {
         v[1] = Math.sqrt(2 * FISICA.gravedad * FISICA.alturaSalto);
+        this.saltos++;
         if (this.corriendo) { v[0] += dx * 0.6; v[2] += dz * 0.6; }
         this.enSuelo = false;
       }
@@ -104,7 +106,11 @@ export class Jugador {
     } else this.enSuelo = false;
 
     if (!this.enSuelo && v[1] < 0 && !this.enAgua && !this.volando) this.distCaida += -v[1] * dt;
-    else if (this.enSuelo || this.enAgua) this.distCaida = 0;
+    else if (this.enSuelo || this.enAgua || this.volando) {
+      // al tocar suelo se anota la caida (el agua y el vuelo la amortiguan)
+      if (this.enSuelo && !this.volando && this.distCaida > 0.05) this.aterrizajes.push(this.distCaida);
+      this.distCaida = 0;
+    }
 
     const hv = Math.hypot(v[0], v[2]);
     if (this.enSuelo && hv > 0.5) this.pasoFase += hv * dt;

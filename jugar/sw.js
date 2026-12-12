@@ -1,11 +1,11 @@
 // Service worker: guarda el juego entero en el telefono para jugar sin red
 // despues de la primera visita (la "descarga" de la version Android).
 // Cambiar VERSION en cada publicacion para que los telefonos se actualicen.
-const VERSION = 'vwm-1.0.0-1';
+const VERSION = 'vwm-1.1.0-1';
 const ARCHIVOS = [
-  './', './index.html', './juego.css?v=1', './manifest.webmanifest',
-  './js/main.js?v=1', './js/main.js', './js/bloques.js', './js/ruido.js', './js/mundo.js', './js/malla.js',
-  './js/render.js', './js/jugador.js', './js/controles.js', './js/audio.js',
+  './', './index.html', './juego.css?v=2', './manifest.webmanifest',
+  './js/main.js?v=2', './js/main.js', './js/bloques.js', './js/ruido.js', './js/mundo.js', './js/malla.js',
+  './js/render.js', './js/jugador.js', './js/controles.js', './js/audio.js', './js/barras.js', './js/recetas.js',
   './js/fauna/ia.js', './js/fauna/cuerpo.js', './js/fauna/fauna.js',
   './ia/pecari.json', './ia/colibri.json',
   './texturas/atlas.png', './texturas/icono-192.png', './texturas/icono-512.png',

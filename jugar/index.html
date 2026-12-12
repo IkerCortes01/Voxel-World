@@ -13,7 +13,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="texturas/icono-192.png">
     <link rel="apple-touch-icon" href="texturas/icono-192.png">
-    <link rel="stylesheet" href="juego.css?v=1">
+    <link rel="stylesheet" href="juego.css?v=2">
 </head>
 <body>
     <canvas id="lienzo"></canvas>
@@ -22,7 +22,17 @@
     <div id="hud" hidden>
         <div id="capa-tactil"></div>
         <div id="mira" aria-hidden="true"><div id="progreso-romper"></div></div>
+        <div id="esquina">
+        <!-- Vida, resistencia y energia (como src/player/Barras.h); aire bajo el agua -->
+        <div id="barras" hidden>
+            <div class="barra" id="barra-vida" title="Vida"><span>Vida</span></div>
+            <div class="barra" id="barra-resistencia" title="Resistencia"><span>Resistencia</span></div>
+            <div class="barra" id="barra-energia" title="Energía"><span>Energía</span></div>
+            <div class="barra" id="barra-aire" title="Aire" hidden><span>Aire</span></div>
+        </div>
         <pre id="info"></pre>
+        </div>
+        <div id="golpe" aria-hidden="true"></div>
         <div id="etiqueta" hidden></div>
         <div id="avisos" aria-live="polite"></div>
         <div id="en-mano"></div>
@@ -57,8 +67,18 @@
     <div id="inventario" class="velo" hidden>
         <div class="caja ancha">
             <h2 id="inv-titulo">Inventario</h2>
-            <p class="tenue">Toca un bloque para ponerlo en la casilla elegida de la barra.</p>
-            <div id="inv-rejilla"></div>
+            <div class="pestanas" role="tablist">
+                <button type="button" role="tab" class="pestana activa" data-pestana="bloques">Bloques</button>
+                <button type="button" role="tab" class="pestana" data-pestana="fabricar" id="pestana-fabricar">Fabricar</button>
+            </div>
+            <div id="inv-bloques">
+                <p class="tenue">Toca un bloque para ponerlo en la casilla elegida de la barra.</p>
+                <div id="inv-rejilla"></div>
+            </div>
+            <div id="inv-fabricar" hidden>
+                <p class="tenue">Las recetas del juego de PC. Toca «Hacer» para fabricar una vez.</p>
+                <div id="recetas"></div>
+            </div>
             <button type="button" class="boton chico" id="inv-cerrar"><span>Cerrar</span></button>
         </div>
     </div>
@@ -146,8 +166,14 @@
             </ul>
             <h3>En la computadora</h3>
             <p>WASD moverse · ratón mirar (clic para capturarlo) · clic izquierdo romper · clic derecho colocar · Espacio saltar · Shift agacharse · Ctrl correr · F volar · E inventario · R observar · 1-9 o rueda objeto · Esc pausa.</p>
+            <h3>Supervivencia</h3>
+            <ul>
+                <li><b>Vida:</b> caer más de 3.5 bloques duele; bajo el agua tienes 20 s de aire; un pecarí que se defiende te embiste. Vuelve sola si llevas 8 s sin daño y te queda energía. A cero te desmayas y despiertas donde empezaste, con tus cosas.</li>
+                <li><b>Energía:</b> correr, nadar, saltar y golpear la gastan; estar quieto o agachado la recarga. Si se acaba, no puedes correr hasta recuperarte.</li>
+                <li><b>Fabricar:</b> 🎒 → Fabricar. Troncos en tablones, tablones en palos, hojas y palos en techo de hojas, tierra en pasto: las recetas del juego de PC.</li>
+            </ul>
             <h3>La fauna</h3>
-            <p>Los pecaríes de collar viven en manadas, comen nopal (que también les quita la sed), hozan el pasto, se echan a la sombra con el calor y huyen juntos si te acercas corriendo. Los colibríes de pico ancho aprenden cuándo se recarga cada flor, defienden sus flores y entran en torpor por la noche si no tienen grasa suficiente. Todo sale de la investigación de la carpeta <i>AI simulator</i>.</p>
+            <p>Los pecaríes de collar viven en manadas, comen nopal (que también les quita la sed), hozan el pasto, se echan a la sombra con el calor y huyen juntos si te acercas corriendo; si los golpeas y tienen crías cerca, están acorralados o son muy audaces, se defienden. Los colibríes de pico ancho aprenden cuándo se recarga cada flor, defienden sus flores y entran en torpor por la noche si no tienen grasa suficiente. Todo sale de la investigación de la carpeta <i>AI simulator</i>.</p>
             <button type="button" class="boton chico" id="ayuda-cerrar"><span>Entendido</span></button>
         </div>
     </div>
@@ -165,6 +191,6 @@
     <pre id="error" hidden></pre>
     <pre id="prueba" hidden></pre>
     <noscript><p style="padding:2em">Hace falta JavaScript para jugar.</p></noscript>
-    <script type="module" src="js/main.js?v=1"></script>
+    <script type="module" src="js/main.js?v=2"></script>
 </body>
 </html>

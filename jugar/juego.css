@@ -44,7 +44,7 @@ body:not(.jugando) { touch-action: pan-y; overflow-y: auto; }
     mask: radial-gradient(circle, transparent 12px, #000 13px, #000 15px, transparent 16px);
 }
 #info {
-    position: absolute; left: calc(10px + var(--seguro-izq)); top: 8px; margin: 0;
+    margin: 0;
     font: 600 12px/1.45 var(--mono); color: #fff; text-shadow: 0 1px 2px #000, 0 0 6px #000;
     white-space: pre-wrap; max-width: 60vw;
 }
@@ -71,7 +71,7 @@ body:not(.jugando) { touch-action: pan-y; overflow-y: auto; }
     background: rgba(20,22,34,.6); cursor: pointer; touch-action: none;
 }
 .casilla.sel { border-color: #fff; box-shadow: 0 0 0 1px var(--neon), 0 0 10px var(--neon); }
-.casilla .ico {
+.casilla .ico, .receta .ico {
     display: block; width: 100%; height: 100%;
     background-image: url(texturas/atlas.png); background-size: 800% 800%; image-rendering: auto;
 }
@@ -201,3 +201,41 @@ progress { width: 100%; accent-color: var(--neon); }
     #en-mano { bottom: calc(56px + var(--seguro-abajo)); }
     #botones-accion { gap: 8px; }
 }
+
+/* ------------------------------------------------- BARRAS (supervivencia) */
+/* Arriba a la izquierda, como en el juego de PC; el texto de info baja. */
+#esquina { position: absolute; left: calc(10px + var(--seguro-izq)); top: 8px; display: flex; flex-direction: column; gap: 6px; pointer-events: none; }
+#barras { display: flex; flex-direction: column; gap: 4px; width: min(190px, 34vw); pointer-events: none; }
+.barra {
+    --v: 1; --c: #e33; position: relative; height: 12px; border: 1px solid rgba(255,255,255,.55);
+    background: rgba(0,0,0,.55); border-radius: 2px; overflow: hidden;
+}
+.barra::before { content: ""; position: absolute; inset: 0; width: calc(var(--v) * 100%); background: var(--c); box-shadow: 0 0 6px var(--c); transition: width .15s linear; }
+.barra span { position: relative; display: block; padding-left: 4px; font: 700 9px/12px var(--mono); color: #fff; text-shadow: 0 1px 1px #000; }
+#barra-vida { --c: #e0303a; }
+#barra-resistencia { --c: #c9a227; }
+#barra-energia { --c: #2fb36b; }
+#barra-energia.agotado::before { background: #6b6b6b; box-shadow: none; }
+#barra-aire { --c: #3aa0ff; }
+/* Destello rojo al recibir dano y borde rojo con poca vida */
+#golpe { position: absolute; inset: 0; pointer-events: none; opacity: 0; background: radial-gradient(ellipse at center, transparent 45%, rgba(200,0,0,.75) 100%); }
+
+/* ------------------------------------------------- INVENTARIO: PESTANAS */
+.pestanas { display: flex; gap: 6px; }
+.pestana { flex: 1; font: 700 14px var(--mono); color: var(--tenue); background: rgba(0,0,0,.4); border: 1px solid rgba(255,255,255,.25); padding: 9px; cursor: pointer; border-radius: 3px; }
+.pestana.activa { color: #fff; border-color: var(--neon); box-shadow: 0 0 8px var(--neon); }
+#recetas { display: flex; flex-direction: column; gap: 8px; }
+.receta { display: grid; grid-template-columns: 48px 1fr auto; gap: 10px; align-items: center; padding: 8px; border: 1px solid rgba(255,255,255,.18); border-radius: 4px; background: rgba(0,0,0,.35); }
+.receta.no { opacity: .5; }
+.receta .ico { width: 44px; height: 44px; }
+.receta strong { font: 700 14px var(--sans); }
+.receta small { display: block; color: var(--tenue); font-size: 12px; line-height: 1.35; }
+.receta .pide { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
+.receta .pide span { display: inline-flex; align-items: center; gap: 4px; font: 600 12px var(--mono); }
+.receta .pide span.falta { color: #ff7a7a; }
+.receta .pide .ico { width: 20px; height: 20px; }
+.receta button { font: 700 14px var(--mono); color: #fff; background: rgba(176,38,255,.25); border: 1px solid var(--neon); padding: 10px 14px; border-radius: 3px; cursor: pointer; min-width: 74px; }
+.receta button:disabled { background: none; border-color: rgba(255,255,255,.2); color: var(--tenue); cursor: default; }
+/* En modo de alto contraste el navegador quita los fondos: las barras son
+   informacion, no adorno, asi que conservan su color. */
+.barra, #golpe { forced-color-adjust: none; }

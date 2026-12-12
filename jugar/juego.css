@@ -1,0 +1,203 @@
+/* Voxel World — version web / movil.
+   Mismo lenguaje visual que la pagina (estilo.css: neon, monoespaciada,
+   paneles oscuros), pero con el neon FIJO durante la partida: animarlo
+   repintaria toda la pantalla y en un telefono cuesta FPS. */
+
+:root {
+    --neon: #b026ff;
+    --fondo: #05060c;
+    --texto: #dfe4f2;
+    --tenue: #8791ad;
+    --mono: "Cascadia Code", "Cascadia Mono", Consolas, "Courier New", monospace;
+    --sans: system-ui, "Segoe UI", Roboto, sans-serif;
+    --seguro-izq: env(safe-area-inset-left, 0px);
+    --seguro-der: env(safe-area-inset-right, 0px);
+    --seguro-abajo: env(safe-area-inset-bottom, 0px);
+}
+* { box-sizing: border-box; }
+html, body {
+    margin: 0; height: 100%; overflow: hidden;
+    background: var(--fondo); color: var(--texto); font-family: var(--sans);
+    overscroll-behavior: none; touch-action: none;
+    -webkit-user-select: none; user-select: none; -webkit-touch-callout: none;
+    -webkit-tap-highlight-color: transparent;
+}
+body:not(.jugando) { touch-action: pan-y; overflow-y: auto; }
+#lienzo { position: fixed; inset: 0; width: 100vw; height: 100vh; height: 100dvh; display: block; }
+[hidden] { display: none !important; }
+.tenue { color: var(--tenue); }
+
+/* ---------------------------------------------------------------- HUD */
+#hud { position: fixed; inset: 0; pointer-events: none; }
+#capa-tactil { position: absolute; inset: 0; pointer-events: auto; touch-action: none; }
+#mira {
+    position: absolute; left: 50%; top: 50%; width: 22px; height: 22px; margin: -11px 0 0 -11px;
+    background:
+        linear-gradient(#fff, #fff) center / 2px 22px no-repeat,
+        linear-gradient(#fff, #fff) center / 22px 2px no-repeat;
+    mix-blend-mode: difference; opacity: .85;
+}
+#progreso-romper {
+    --p: 0; position: absolute; inset: -9px; border-radius: 50%;
+    background: conic-gradient(rgba(255,255,255,.9) calc(var(--p) * 360deg), transparent 0);
+    -webkit-mask: radial-gradient(circle, transparent 12px, #000 13px, #000 15px, transparent 16px);
+    mask: radial-gradient(circle, transparent 12px, #000 13px, #000 15px, transparent 16px);
+}
+#info {
+    position: absolute; left: calc(10px + var(--seguro-izq)); top: 8px; margin: 0;
+    font: 600 12px/1.45 var(--mono); color: #fff; text-shadow: 0 1px 2px #000, 0 0 6px #000;
+    white-space: pre-wrap; max-width: 60vw;
+}
+#etiqueta {
+    position: absolute; left: 50%; top: calc(50% + 26px); transform: translateX(-50%);
+    font: 600 12px/1.3 var(--sans); color: #fff; background: rgba(0,0,0,.45); padding: 3px 8px; border-radius: 4px; white-space: nowrap;
+}
+#avisos { position: absolute; left: 50%; top: 12px; transform: translateX(-50%); display: flex; flex-direction: column; gap: 4px; align-items: center; }
+.aviso {
+    font: 600 13px/1.3 var(--sans); background: rgba(8,10,20,.82); border: 1px solid var(--neon);
+    box-shadow: 0 0 8px var(--neon); padding: 5px 12px; border-radius: 4px; transition: opacity .5s; max-width: 70vw; text-align: center;
+}
+.aviso.fuera { opacity: 0; }
+#en-mano {
+    position: absolute; left: 50%; bottom: calc(66px + var(--seguro-abajo)); transform: translateX(-50%);
+    font: 600 12px var(--sans); color: #fff; text-shadow: 0 1px 2px #000;
+}
+#hotbar {
+    position: absolute; left: 50%; bottom: calc(6px + var(--seguro-abajo)); transform: translateX(-50%);
+    display: flex; gap: 3px; pointer-events: auto; padding: 3px; background: rgba(0,0,0,.42); border-radius: 6px;
+}
+.casilla {
+    position: relative; width: min(50px, calc((100vw - 48px) / 9)); height: min(50px, calc((100vw - 48px) / 9)); padding: 4px; border: 2px solid rgba(255,255,255,.18); border-radius: 4px;
+    background: rgba(20,22,34,.6); cursor: pointer; touch-action: none;
+}
+.casilla.sel { border-color: #fff; box-shadow: 0 0 0 1px var(--neon), 0 0 10px var(--neon); }
+.casilla .ico {
+    display: block; width: 100%; height: 100%;
+    background-image: url(texturas/atlas.png); background-size: 800% 800%; image-rendering: auto;
+}
+.casilla small { position: absolute; right: 3px; bottom: 1px; font: 700 12px var(--mono); color: #fff; text-shadow: 0 1px 2px #000; }
+
+/* Joystick */
+#joy-base, #joy-pomo { position: absolute; left: 0; top: 0; border-radius: 50%; pointer-events: none; }
+#joy-base { width: 136px; height: 136px; margin: -68px 0 0 -68px; border: 2px solid rgba(255,255,255,.35); background: rgba(0,0,0,.18); }
+#joy-pomo { width: 58px; height: 58px; margin: -29px 0 0 -29px; background: rgba(255,255,255,.4); box-shadow: 0 0 12px var(--neon); }
+
+/* Botones tactiles */
+.bt {
+    pointer-events: auto; touch-action: none; width: 52px; height: 52px; border-radius: 50%;
+    border: 2px solid rgba(255,255,255,.35); background: rgba(10,12,22,.45); color: #fff;
+    font: 700 22px/1 var(--sans); display: grid; place-items: center; cursor: pointer; padding: 0;
+}
+.bt.grande { width: 64px; height: 64px; font-size: 26px; }
+.bt.pulsado { background: rgba(176,38,255,.55); border-color: #fff; }
+.bt.activo { border-color: var(--neon); box-shadow: 0 0 10px var(--neon); background: rgba(176,38,255,.3); }
+#botones-arriba { position: absolute; right: calc(10px + var(--seguro-der)); top: 8px; display: flex; gap: 8px; }
+#botones-accion {
+    position: absolute; right: calc(14px + var(--seguro-der)); bottom: calc(16px + var(--seguro-abajo));
+    display: grid; grid-template-columns: repeat(2, auto); gap: 10px; align-items: end; justify-items: center;
+}
+#b-observar { opacity: .45; }
+#b-observar.disponible { opacity: 1; border-color: var(--neon); box-shadow: 0 0 10px var(--neon); }
+body:not(.creativo) .solo-creativo { display: none; }
+/* En PC con raton los botones tactiles estorban (main.js pone .tactil) */
+body:not(.tactil) #botones-accion, body:not(.tactil) #b-observar { display: none; }
+
+/* ------------------------------------------------- PANEL DE OBSERVACION */
+#panel-animal {
+    position: fixed; left: calc(8px + var(--seguro-izq)); top: 52px; width: min(380px, 46vw); max-height: calc(100% - 140px); overflow: auto;
+    background: linear-gradient(160deg, rgba(20,24,44,.9), rgba(6,7,14,.94)); border: 1px solid var(--neon);
+    box-shadow: 0 0 10px var(--neon); padding: 10px 12px; font: 12px/1.4 var(--sans); pointer-events: auto; touch-action: pan-y;
+}
+#panel-animal h3 { margin: 0 24px 4px 0; font: 700 15px var(--mono); }
+#panel-animal h3 small { font: italic 400 12px var(--sans); color: var(--tenue); }
+#panel-animal p { margin: 4px 0; }
+#panel-animal .haciendo strong { color: #fff; text-shadow: 0 0 6px var(--neon); }
+.barra { display: grid; grid-template-columns: 110px 1fr 38px; gap: 6px; align-items: center; margin: 3px 0; }
+.barra i { height: 8px; background: linear-gradient(90deg, var(--neon) calc(var(--v) * 100%), rgba(255,255,255,.12) 0); border-radius: 4px; }
+.barra b { font: 600 11px var(--mono); text-align: right; }
+.barra em { grid-column: 2 / 4; font-size: 10px; color: var(--tenue); margin-top: -3px; }
+#panel-animal table { width: 100%; border-collapse: collapse; margin-top: 6px; font: 11px var(--mono); }
+#panel-animal th, #panel-animal td { text-align: left; padding: 2px 4px; border-bottom: 1px solid rgba(255,255,255,.08); }
+#panel-animal tr.actual td { color: #fff; background: rgba(176,38,255,.25); }
+.cerrar { position: absolute; right: 6px; top: 4px; width: 28px; height: 28px; border: 0; background: none; color: #fff; font-size: 22px; cursor: pointer; }
+
+/* --------------------------------------------------- VELOS Y MENU */
+.velo {
+    position: fixed; inset: 0; display: grid; place-items: center; padding: 16px;
+    background: rgba(3,4,10,.72); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
+    overflow: auto; touch-action: pan-y; z-index: 10;
+}
+.caja {
+    width: min(520px, 100%); padding: 18px 20px; display: flex; flex-direction: column; gap: 10px;
+    background: linear-gradient(160deg, rgba(20,24,44,.92), rgba(6,7,14,.95));
+    border: 1px solid var(--neon); box-shadow: 0 0 10px var(--neon), inset 0 0 30px -16px var(--neon);
+}
+.caja.ancha { width: min(820px, 100%); max-height: calc(100vh - 32px); overflow: auto; }
+.caja h2 { margin: 0; font: 800 20px var(--mono); text-shadow: 0 0 8px var(--neon); }
+.caja h3 { margin: 6px 0 0; font: 700 15px var(--mono); }
+.caja ul { margin: 0; padding-left: 20px; line-height: 1.5; }
+.caja label { display: flex; flex-direction: column; gap: 4px; font-size: 14px; }
+.caja label.casilla { flex-direction: row; align-items: center; gap: 8px; width: auto; height: auto; padding: 0; border: 0; background: none; }
+.caja input:not([type=checkbox]):not([type=range]), .caja select {
+    font: 15px var(--sans); color: var(--texto); background: rgba(0,0,0,.5); border: 1px solid rgba(255,255,255,.25); padding: 9px 10px; border-radius: 3px;
+}
+.caja input[type=range] { width: 100%; accent-color: var(--neon); }
+.caja output { font: 600 12px var(--mono); color: var(--tenue); }
+progress { width: 100%; accent-color: var(--neon); }
+
+.boton {
+    display: inline-block; text-decoration: none; cursor: pointer; border: 0; padding: 0; background: none;
+    filter: drop-shadow(0 0 6px var(--neon));
+}
+.boton span {
+    display: block; padding: 11px 18px; text-align: center; color: #fff; border: 2px solid var(--neon);
+    font: 700 16px/1.2 var(--mono); background: rgba(10,12,24,.7); transition: background .15s;
+}
+.boton:hover span, .boton:focus-visible span, .boton:active span { background: var(--neon); }
+.boton.chico span { padding: 8px 14px; font-size: 14px; }
+.plano { background: none; border: 1px solid rgba(255,255,255,.25); color: var(--tenue); font: 13px var(--sans); padding: 7px 12px; cursor: pointer; border-radius: 3px; }
+.fila-botones { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
+
+#menu {
+    position: fixed; inset: 0; overflow-y: auto; padding: max(16px, env(safe-area-inset-top)) 16px 24px;
+    display: flex; flex-direction: column; align-items: center; gap: 16px; z-index: 5;
+    background:
+        radial-gradient(ellipse at 50% 0%, rgba(176,38,255,.18), transparent 60%),
+        linear-gradient(rgba(130,150,220,.07) 1px, transparent 1px) 0 0 / 44px 44px,
+        linear-gradient(90deg, rgba(130,150,220,.07) 1px, transparent 1px) 0 0 / 44px 44px,
+        var(--fondo);
+    touch-action: pan-y;
+}
+#menu header { display: flex; gap: 14px; align-items: center; width: min(520px, 100%); }
+#menu h1 { margin: 0; font: 800 clamp(26px, 6vw, 40px)/1.05 var(--sans); text-shadow: 0 0 8px var(--neon), 0 0 26px var(--neon); }
+#menu header p { margin: 4px 0 0; color: var(--tenue); font: 13px var(--mono); }
+#menu .fila-botones { width: min(520px, 100%); }
+#menu .pie { width: min(520px, 100%); font-size: 12px; }
+.mundo { display: grid; grid-template-columns: 1fr auto auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid rgba(255,255,255,.08); }
+.mundo strong { display: block; font: 700 15px var(--mono); }
+.mundo small { color: var(--tenue); font-size: 12px; }
+
+#inv-rejilla { display: grid; grid-template-columns: repeat(auto-fill, minmax(86px, 1fr)); gap: 8px; }
+#inv-rejilla .casilla { width: auto; height: 96px; display: flex; flex-direction: column; align-items: center; gap: 4px; padding: 6px 4px; }
+#inv-rejilla .ico { width: 48px; height: 48px; flex: none; }
+#inv-rejilla em { font: normal 11px/1.15 var(--sans); color: var(--texto); text-align: center; }
+#inv-rejilla .vacio { grid-column: 1 / -1; }
+
+#girar {
+    display: none; position: fixed; inset: auto 0 0 0; z-index: 20; padding: 10px; text-align: center;
+    background: rgba(176,38,255,.85); font: 700 14px var(--sans);
+}
+@media (orientation: portrait) and (pointer: coarse) {
+    body.jugando #girar { display: block; }
+    #hotbar { bottom: calc(150px + var(--seguro-abajo)); }
+}
+#error { position: fixed; left: 8px; right: 8px; bottom: 8px; z-index: 30; margin: 0; padding: 10px; background: #400; color: #fff; font: 12px var(--mono); white-space: pre-wrap; }
+
+/* Pantallas bajas (telefono de lado): todo un poco mas compacto */
+@media (max-height: 420px) {
+    .casilla { width: 42px; height: 42px; }
+    .bt { width: 46px; height: 46px; font-size: 19px; }
+    .bt.grande { width: 56px; height: 56px; font-size: 23px; }
+    #en-mano { bottom: calc(56px + var(--seguro-abajo)); }
+    #botones-accion { gap: 8px; }
+}

@@ -1,0 +1,262 @@
+// =============================================================================
+// MALLADO DE CHUNKS
+// =============================================================================
+// Vertice de 12 bytes (en un telefono la memoria de video manda):
+//   int16 x,y,z  (posicion local * 16: precision de 1/16 de bloque)
+//   uint8 u,v    (normalizados 0-1)
+//   uint8 capa   (capa de la TEXTURE_2D_ARRAY)
+//   uint8 luz    (cara * oclusion ambiental * cielo, 0-255)
+//   uint8 banderas (1 = se mece con el viento, 2 = agua)
+//   uint8 relleno
+// Los quads usan un indice compartido (0,1,2, 0,2,3), asi que solo se suben
+// vertices.
+// =============================================================================
+
+import { B, OPACO, FORMA, BLOQUES, esHoja } from './bloques.js';
+import { CX, CZ, H } from './mundo.js';
+import { hash3 } from './ruido.js';
+
+const PX = CX + 2, PZ = CZ + 2, PA = PX * PZ;
+const pad = new Uint8Array(PA * H);
+const altPad = new Uint8Array(PA);
+
+class Constructor {
+  constructor(cap = 8192) { this.reservar(cap); this.n = 0; }
+  reservar(cap) {
+    const viejo = this.u8;
+    this.buf = new ArrayBuffer(cap * 12);
+    this.i16 = new Int16Array(this.buf);
+    this.u8 = new Uint8Array(this.buf);
+    if (viejo) this.u8.set(viejo.subarray(0, this.n * 12));
+    this.cap = cap;
+  }
+  v(x, y, z, u, w, capa, luz, band) {
+    if (this.n >= this.cap) this.reservar(this.cap * 2);
+    const o = this.n * 6, b = this.n * 12;
+    this.i16[o] = Math.round(x * 16); this.i16[o + 1] = Math.round(y * 16); this.i16[o + 2] = Math.round(z * 16);
+    this.u8[b + 6] = Math.round(u * 255); this.u8[b + 7] = Math.round(w * 255);
+    this.u8[b + 8] = capa; this.u8[b + 9] = luz < 0 ? 0 : luz > 255 ? 255 : luz;
+    this.u8[b + 10] = band;
+    this.n++;
+  }
+  resultado() { return { datos: this.u8.slice(0, this.n * 12), quads: this.n >> 2 }; }
+}
+const opacos = new Constructor(32768);
+const aguas = new Constructor(4096);
+
+// Las seis caras: normal, origen, e1, e2 con cross(e1, e2) = normal
+// (CCW visto desde fuera), sombreado direccional.
+const CARAS = [
+  { n: [1, 0, 0],  o: [1, 0, 0], e1: [0, 1, 0], e2: [0, 0, 1], luz: 0.80, tex: 2 },
+  { n: [-1, 0, 0], o: [0, 0, 0], e1: [0, 0, 1], e2: [0, 1, 0], luz: 0.80, tex: 2 },
+  { n: [0, 1, 0],  o: [0, 1, 0], e1: [0, 0, 1], e2: [1, 0, 0], luz: 1.00, tex: 0 },
+  { n: [0, -1, 0], o: [0, 0, 0], e1: [1, 0, 0], e2: [0, 0, 1], luz: 0.50, tex: 1 },
+  { n: [0, 0, 1],  o: [0, 0, 1], e1: [1, 0, 0], e2: [0, 1, 0], luz: 0.66, tex: 2 },
+  { n: [0, 0, -1], o: [0, 0, 0], e1: [0, 1, 0], e2: [1, 0, 0], luz: 0.66, tex: 2 },
+];
+const AO = [0.42, 0.62, 0.80, 1.0];
+const CUEVA = 0.5;   // cara a la que no llega el cielo
+
+function llenarPadding(mundo, c) {
+  const cx = c.cx, cz = c.cz;
+  const vec = [];
+  for (let dz = -1; dz <= 1; dz++) for (let dx = -1; dx <= 1; dx++) vec.push(mundo.chunk(cx + dx, cz + dz));
+  for (let pz = 0; pz < PZ; pz++) {
+    const lz = pz - 1, sz = lz < 0 ? 0 : lz >= CZ ? 2 : 1, wz = (lz + CZ) % CZ;
+    for (let px = 0; px < PX; px++) {
+      const lx = px - 1, sx = lx < 0 ? 0 : lx >= CX ? 2 : 1, wx = (lx + CX) % CX;
+      const v = vec[sz * 3 + sx];
+      const col = px + pz * PX;
+      if (!v) {
+        // Vecino sin generar: cuenta como roca para no dibujar caras que
+        // quedaran tapadas; se remalla cuando el vecino llegue.
+        for (let y = 0; y < H; y++) pad[col + y * PA] = B.PIEDRA;
+        altPad[col] = H;
+        continue;
+      }
+      const base = wx + (wz << 4);
+      for (let y = 0; y < H; y++) pad[col + y * PA] = v.datos[base + (y << 8)];
+      altPad[col] = v.alturas[base];
+    }
+  }
+}
+
+const P = (x, y, z) => (x + 1) + (z + 1) * PX + y * PA;
+const opacoEn = (x, y, z) => (y < 0 ? 1 : y >= H ? 0 : OPACO[pad[P(x, y, z)]]);
+const cieloEn = (x, y, z) => (y >= altPad[(x + 1) + (z + 1) * PX] ? 1 : CUEVA);
+
+export function mallar(mundo, c) {
+  llenarPadding(mundo, c);
+  opacos.n = 0; aguas.n = 0;
+  for (let y = 0; y < H; y++) {
+    for (let z = 0; z < CZ; z++) {
+      for (let x = 0; x < CX; x++) {
+        const id = pad[P(x, y, z)];
+        if (id === B.AIRE) continue;
+        const forma = FORMA[id];
+        if (forma === 'cubo') cubo(id, x, y, z);
+        else if (forma === 'agua') agua(x, y, z);
+        else if (forma === 'cruz') cruz(id, x, y, z);
+        else if (forma === 'nopal') nopal(x, y, z);
+        else if (forma === 'caja') caja(x + 0.18, y, z + 0.18, x + 0.82, y + 0.72, z + 0.82, BLOQUES[id].tex[2], cieloEn(x, y + 1, z), 0);
+        else if (forma === 'maguey') maguey(id, x, y, z);
+      }
+    }
+  }
+  return { opaco: opacos.resultado(), agua: aguas.resultado() };
+}
+
+function cubo(id, x, y, z) {
+  const tex = BLOQUES[id].tex;
+  const band = 0;   // las hojas en cubo no se mecen: abririan rendijas entre bloques
+  for (let f = 0; f < 6; f++) {
+    const C = CARAS[f], n = C.n;
+    const nx = x + n[0], ny = y + n[1], nz = z + n[2];
+    if (ny >= 0 && ny < H) {
+      const vec = pad[P(nx, ny, nz)];
+      if (OPACO[vec]) continue;
+    } else if (ny < 0) continue;
+    const cielo = ny >= H ? 1 : cieloEn(nx, ny, nz);
+    const capa = tex[C.tex];
+    const e1 = C.e1, e2 = C.e2;
+    const ao = [0, 0, 0, 0];
+    const esq = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    for (let k = 0; k < 4; k++) {
+      const a = esq[k][0] ? 1 : -1, b = esq[k][1] ? 1 : -1;
+      const s1 = opacoEn(nx + e1[0] * a, ny + e1[1] * a, nz + e1[2] * a);
+      const s2 = opacoEn(nx + e2[0] * b, ny + e2[1] * b, nz + e2[2] * b);
+      const co = opacoEn(nx + e1[0] * a + e2[0] * b, ny + e1[1] * a + e2[1] * b, nz + e1[2] * a + e2[2] * b);
+      ao[k] = (s1 && s2) ? 0 : 3 - (s1 + s2 + co);
+    }
+    // Girar la diagonal del quad cuando la oclusion es anisotropa (evita
+    // el "pliegue" oscuro tipico).
+    const giro = (ao[0] + ao[2] < ao[1] + ao[3]) ? 1 : 0;
+    for (let q = 0; q < 4; q++) {
+      const k = (q + giro) & 3;
+      const a = esq[k][0], b = esq[k][1];
+      const px = x + C.o[0] + e1[0] * a + e2[0] * b;
+      const py = y + C.o[1] + e1[1] * a + e2[1] * b;
+      const pz = z + C.o[2] + e1[2] * a + e2[2] * b;
+      let u, w;
+      if (n[1] !== 0) { u = px - x; w = pz - z; }
+      else { u = n[0] !== 0 ? (pz - z) : (px - x); w = 1 - (py - y); }
+      opacos.v(px, py, pz, u, w, capa, 255 * C.luz * AO[ao[k]] * cielo, band);
+    }
+  }
+}
+
+function agua(x, y, z) {
+  const arriba = y + 1 < H ? pad[P(x, y + 1, z)] : B.AIRE;
+  const alto = arriba === B.AGUA ? 1 : 0.875;
+  for (let f = 0; f < 6; f++) {
+    const C = CARAS[f], n = C.n;
+    const nx = x + n[0], ny = y + n[1], nz = z + n[2];
+    if (ny < 0) continue;
+    const vec = ny < H ? pad[P(nx, ny, nz)] : B.AIRE;
+    if (vec === B.AGUA || OPACO[vec]) continue;
+    const cielo = ny >= H ? 1 : cieloEn(nx, ny, nz);
+    const e1 = C.e1, e2 = C.e2;
+    const esq = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    for (let k = 0; k < 4; k++) {
+      const a = esq[k][0], b = esq[k][1];
+      const px = x + C.o[0] + e1[0] * a + e2[0] * b;
+      let py = y + C.o[1] + e1[1] * a + e2[1] * b;
+      const pz = z + C.o[2] + e1[2] * a + e2[2] * b;
+      if (py > y + 0.5) py = y + alto;
+      const u = n[1] !== 0 ? px - x : (n[0] !== 0 ? pz - z : px - x);
+      const w = n[1] !== 0 ? pz - z : 1 - (py - y);
+      aguas.v(px, py, pz, u, w, 5, 255 * Math.max(C.luz, 0.75) * cielo, 2);
+    }
+  }
+}
+
+// Dos planos en X, por las dos caras.
+function cruz(id, x, y, z) {
+  const capa = BLOQUES[id].tex[0];
+  const jx = (hash3(x, y, z, 5) - 0.5) * 0.3, jz = (hash3(x, y, z, 6) - 0.5) * 0.3;
+  const luz = 255 * 0.92 * cieloEn(x, y, z);
+  const alto = id === B.PASTO_CORTO ? 0.85 : 1.0;
+  const cx = x + 0.5 + jx, cz = z + 0.5 + jz, r = 0.45;
+  const planos = [[-r, -r, r, r], [-r, r, r, -r]];
+  for (const [ax, az, bx, bz] of planos) {
+    for (const lado of [0, 1]) {
+      const p = lado ? [[bx, bz], [ax, az]] : [[ax, az], [bx, bz]];
+      opacos.v(cx + p[0][0], y, cz + p[0][1], lado, 1, capa, luz * 0.8, 1);
+      opacos.v(cx + p[1][0], y, cz + p[1][1], 1 - lado, 1, capa, luz * 0.8, 1);
+      opacos.v(cx + p[1][0], y + alto, cz + p[1][1], 1 - lado, 0, capa, luz, 1);
+      opacos.v(cx + p[0][0], y + alto, cz + p[0][1], lado, 0, capa, luz, 1);
+    }
+  }
+}
+
+// Caja con las seis caras (biznaga, penca de nopal).
+function caja(x0, y0, z0, x1, y1, z1, capa, cielo, band) {
+  const d = [x1 - x0, y1 - y0, z1 - z0];
+  for (let f = 0; f < 6; f++) {
+    const C = CARAS[f];
+    const esq = [[0, 0], [1, 0], [1, 1], [0, 1]];
+    for (let k = 0; k < 4; k++) {
+      const a = esq[k][0], b = esq[k][1];
+      const px = x0 + (C.o[0] + C.e1[0] * a + C.e2[0] * b) * d[0];
+      const py = y0 + (C.o[1] + C.e1[1] * a + C.e2[1] * b) * d[1];
+      const pz = z0 + (C.o[2] + C.e1[2] * a + C.e2[2] * b) * d[2];
+      const fx = (px - x0) / d[0], fy = (py - y0) / d[1], fz = (pz - z0) / d[2];
+      let u, w;
+      if (C.n[1] !== 0) { u = fx; w = fz; } else { u = C.n[0] !== 0 ? fz : fx; w = 1 - fy; }
+      opacos.v(px, py, pz, u, w, capa, 255 * C.luz * cielo, band);
+    }
+  }
+}
+
+// Penca de nopal: una lamina carnosa (no un cubo), orientada al azar en X o
+// en Z para que las pencas apiladas se crucen como en la planta real.
+function nopal(x, y, z) {
+  const enX = hash3(x, y, z, 9) < 0.5;
+  const dx = (hash3(x, y, z, 10) - 0.5) * 0.2;
+  const cielo = cieloEn(x, y + 1, z);
+  const ancho = 0.4, grosor = 0.08;
+  if (enX) caja(x + 0.5 - ancho + dx, y, z + 0.5 - grosor, x + 0.5 + ancho + dx, y + 0.96, z + 0.5 + grosor, 26, cielo, 0);
+  else caja(x + 0.5 - grosor, y, z + 0.5 - ancho + dx, x + 0.5 + grosor, y + 0.96, z + 0.5 + ancho + dx, 26, cielo, 0);
+}
+
+// Roseta de agave: hojas en dos tramos (ancha en la base, se afila a la punta).
+// El pulquero arquea las puntas hacia fuera; el tequilana es mas rigido y erecto.
+function maguey(id, x, y, z) {
+  const capa = BLOQUES[id].tex[0];
+  const azul = id === B.AGAVE_AZUL;
+  const N = azul ? 16 : 12;
+  const L = azul ? 1.05 : 1.35;
+  const cx = x + 0.5, cz = z + 0.5;
+  const luzBase = 255 * cieloEn(x, y, z);
+  const giro0 = hash3(x, y, z, 12) * Math.PI * 2;
+  for (let k = 0; k < N; k++) {
+    const interior = k % 2 === 1;
+    const az = giro0 + (k / N) * Math.PI * 2;
+    const elev = (interior ? (azul ? 72 : 66) : (azul ? 48 : 34)) * Math.PI / 180;
+    const largo = L * (interior ? 0.85 : 1);
+    const ca = Math.cos(az), sa = Math.sin(az);
+    const px = -sa, pz = ca;                         // perpendicular en el suelo
+    const w0 = azul ? 0.10 : 0.15, w1 = azul ? 0.09 : 0.14;
+    const m = largo * 0.5, ce = Math.cos(elev), se = Math.sin(elev);
+    const mx = cx + ca * ce * m, my = y + 0.05 + se * m, mz = cz + sa * ce * m;
+    // El pulquero dobla la punta: el segundo tramo baja su elevacion.
+    const elev2 = azul ? elev : elev - 0.35;
+    const tx = mx + ca * Math.cos(elev2) * m, ty = my + Math.sin(elev2) * m, tz = mz + sa * Math.cos(elev2) * m;
+    const tramos = [
+      [[cx + px * w0, y + 0.05, cz + pz * w0], [cx - px * w0, y + 0.05, cz - pz * w0], [mx - px * w1, my, mz - pz * w1], [mx + px * w1, my, mz + pz * w1], 1, 0.5],
+      [[mx + px * w1, my, mz + pz * w1], [mx - px * w1, my, mz - pz * w1], [tx, ty, tz], [tx, ty, tz], 0.5, 0],
+    ];
+    const luz = luzBase * (0.72 + 0.28 * Math.sin(elev));
+    for (const [a, b, c2, d, v0, v1] of tramos) {
+      opacos.v(a[0], a[1], a[2], 0, v0, capa, luz * 0.85, 0);
+      opacos.v(b[0], b[1], b[2], 1, v0, capa, luz * 0.85, 0);
+      opacos.v(c2[0], c2[1], c2[2], 1, v1, capa, luz, 0);
+      opacos.v(d[0], d[1], d[2], 0, v1, capa, luz, 0);
+      // reverso
+      opacos.v(b[0], b[1], b[2], 1, v0, capa, luz * 0.7, 0);
+      opacos.v(a[0], a[1], a[2], 0, v0, capa, luz * 0.7, 0);
+      opacos.v(d[0], d[1], d[2], 0, v1, capa, luz * 0.8, 0);
+      opacos.v(c2[0], c2[1], c2[2], 1, v1, capa, luz * 0.8, 0);
+    }
+  }
+}

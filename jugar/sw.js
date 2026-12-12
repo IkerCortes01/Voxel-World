@@ -1,0 +1,33 @@
+// Service worker: guarda el juego entero en el telefono para jugar sin red
+// despues de la primera visita (la "descarga" de la version Android).
+// Cambiar VERSION en cada publicacion para que los telefonos se actualicen.
+const VERSION = 'vwm-1.0.0-1';
+const ARCHIVOS = [
+  './', './index.html', './juego.css?v=1', './manifest.webmanifest',
+  './js/main.js?v=1', './js/main.js', './js/bloques.js', './js/ruido.js', './js/mundo.js', './js/malla.js',
+  './js/render.js', './js/jugador.js', './js/controles.js', './js/audio.js',
+  './js/fauna/ia.js', './js/fauna/cuerpo.js', './js/fauna/fauna.js',
+  './ia/pecari.json', './ia/colibri.json',
+  './texturas/atlas.png', './texturas/icono-192.png', './texturas/icono-512.png',
+];
+
+self.addEventListener('install', ev => {
+  ev.waitUntil(caches.open(VERSION).then(c => c.addAll(ARCHIVOS)).then(() => self.skipWaiting()));
+});
+
+self.addEventListener('activate', ev => {
+  ev.waitUntil(caches.keys().then(ks => Promise.all(ks.filter(k => k !== VERSION).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+});
+
+// Red primero (asi una version nueva se ve en cuanto hay conexion) y, sin
+// red, lo guardado.
+self.addEventListener('fetch', ev => {
+  const req = ev.request;
+  if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  ev.respondWith(
+    fetch(req).then(r => {
+      if (r.ok) { const copia = r.clone(); caches.open(VERSION).then(c => c.put(req, copia)); }
+      return r;
+    }).catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('./index.html')))
+  );
+});

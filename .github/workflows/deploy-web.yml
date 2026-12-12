@@ -18,6 +18,7 @@ on:
       - cuenta.js
       - icono.png
       - titulo.mp4
+      - jugar/**
       - deploy/web/**
       - deploy/api/**
   workflow_dispatch:

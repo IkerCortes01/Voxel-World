@@ -8,6 +8,8 @@ COPY deploy/web/nginx.conf /etc/nginx/conf.d/default.conf
 COPY index.html adquirir.html \
      ludora.html ludora-seguridad.html \
      estilo.css cuenta.js icono.png titulo.mp4 /usr/share/nginx/html/
+# Version para telefono y navegador (WebGL2 + PWA instalable): ~1 MB.
+COPY jugar /usr/share/nginx/html/jugar
 
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

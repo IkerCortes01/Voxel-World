@@ -291,6 +291,9 @@ body::before {
     gap: 40px;
 }
 #compra .boton { flex: 0 1 380px; }
+/* Descargar (PC) y, debajo, la version Mobile */
+#compra .descargas { flex: 0 1 380px; display: flex; flex-direction: column; gap: 16px; }
+#compra .descargas .boton { flex: none; }
 #compra img {
     width: clamp(96px, 16vw, 128px);
     height: auto;

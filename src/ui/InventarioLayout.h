@@ -1,5 +1,7 @@
 #pragma once
 
+#include <algorithm>
+
 // ============================================================================
 // DONDE ESTA CADA CASILLA DEL INVENTARIO
 // ============================================================================
@@ -13,6 +15,31 @@
 // Funciones puras (sin OpenGL ni estado del juego) para poder probarlas.
 
 namespace InventarioLayout {
+
+// ----------------------------------------------------------------------------
+// ⭐ EL TAMANO DE TODA LA PANTALLA DEL INVENTARIO
+// ----------------------------------------------------------------------------
+// 2026-12-12, PEDIDO: "has mas grande el HUD del inventario de creativo, el
+// inventario, la seccion de crafteo y todo adaptado a mas grande".
+//
+// Todas las medidas de abajo (y las del catalogo, el horno y la refineria)
+// estan pensadas para una pantalla de DISENO de 1260 x 720: el catalogo a la
+// izquierda, el inventario en el centro, el crafteo a la derecha y la ayuda
+// abajo. En una ventana mayor se veia todo en pequeno, perdido en el centro.
+// Ahora la pantalla entera del inventario se dibuja con un factor `s` (como el
+// HUD con TAMANO DEL HUD) y el raton se divide por el mismo `s`, asi que las
+// casillas, los iconos, los textos y los clics crecen juntos y nunca se
+// desalinean. `s` es lo mas grande que cabe: a 1920 x 1080 es 1,5.
+constexpr float ANCHO_DISENO = 1260.0f;
+constexpr float ALTO_DISENO  = 720.0f;
+constexpr float ESCALA_MAX   = 2.5f;     // en 4K no tiene sentido mas
+constexpr float ESCALA_MIN   = 0.6f;     // ventana muy pequena: se encoge para caber
+
+inline float escalaPantalla(float ancho, float alto) {
+    if (ancho <= 0.0f || alto <= 0.0f) return 1.0f;
+    const float s = (std::min)(ancho / ANCHO_DISENO, alto / ALTO_DISENO);
+    return (std::max)(ESCALA_MIN, (std::min)(ESCALA_MAX, s));
+}
 
 // --- La cuadricula del inventario: 9 columnas, ventana de 5 filas con scroll ---
 constexpr int   COLS        = 9;

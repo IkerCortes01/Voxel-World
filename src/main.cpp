@@ -47952,6 +47952,25 @@ void drawItemIcon(BlockType blockType, float cx, float cy, float size);
 // crafteo): cinco pestanas, la caja de buscar, la cabecera -- con las flechas
 // de las mini secciones en los metales -- y una pagina de 10 x 10. Que hay en
 // cada seccion y como se busca esta en CatalogoCreativo.h, con sus tests.
+// ⭐ LA ESCALA DE LA PANTALLA DEL INVENTARIO (InventarioLayout::escalaPantalla).
+// PEDIDO (2026-12-12): "has mas grande el HUD del inventario de creativo, el
+// inventario, la seccion de crafteo y todo adaptado a mas grande". Se fija al
+// dibujar el inventario; todo lo que se dibuja dentro (catalogo, horno,
+// refineria, el item en el cursor, la etiqueta) lee el raton por aqui, ya en
+// las coordenadas de DISENO.
+static float g_escalaInv = 1.0f;
+static void cursorInventario(GLFWwindow* window, double* x, double* y) {
+    glfwGetCursorPos(window, x, y);
+    *x /= g_escalaInv; *y /= g_escalaInv;
+}
+// Para los clics y la rueda: la escala y el tamano de la pantalla de diseno.
+static float escalaInventarioDe(GLFWwindow* window, int& ancho, int& alto) {
+    glfwGetWindowSize(window, &ancho, &alto);
+    const float s = InventarioLayout::escalaPantalla((float)ancho, (float)alto);
+    ancho = (std::max)(1, (int)std::lround(ancho / s));
+    alto  = (std::max)(1, (int)std::lround(alto / s));
+    return s;
+}
 static Catalogo::Panel panelCatalogo(int width) {
     return Catalogo::panel(InventarioLayout::startX((float)width));
 }
@@ -47987,7 +48006,7 @@ static void dibujarCatalogo(GLFWwindow* window, int width) {
     const Catalogo::Datos& d = g_catalogo.datos;
     const Catalogo::Panel p = panelCatalogo(width);
     double mxd = 0.0, myd = 0.0;
-    glfwGetCursorPos(window, &mxd, &myd);
+    cursorInventario(window, &mxd, &myd);
     const float mx = (float)mxd, my = (float)myd;
     const bool buscando = !e.busca.empty();
 
@@ -48143,7 +48162,7 @@ void dibujarRefineria(GLFWwindow* window, int width, int height) {
     const RefineriaUI u = refineriaUI(width, height);
     Refineria& r = g_refineria;
     double mxd, myd;
-    glfwGetCursorPos(window, &mxd, &myd);
+    cursorInventario(window, &mxd, &myd);
     const float mx = (float)mxd, my = (float)myd;
     auto dentro = [&](float x, float y, float w, float h) { return mx >= x && mx <= x + w && my >= y && my <= y + h; };
     auto texto = [](const char* t, float x, float y, float tam) { renderText(t, x, y, tam); };
@@ -48366,7 +48385,7 @@ void dibujarHorno(GLFWwindow* window, int width, int height) {
     const HornoLayout u = hornoLayout(width);
     Horno::Estado& e = g_hornos[g_hornoUI.pos];
     double mxd, myd;
-    glfwGetCursorPos(window, &mxd, &myd);
+    cursorInventario(window, &mxd, &myd);
     const float mx = (float)mxd, my = (float)myd;
     auto dentro = [&](float x, float y, float w, float h) { return mx >= x && mx <= x + w && my >= y && my <= y + h; };
     auto centrado = [&](const char* t, float cx, float y, float tam) {
@@ -49477,11 +49496,12 @@ void scrollCallback(GLFWwindow* window, double xoffset, double yoffset) {
     // ellas, y se puede seguir bajando indefinidamente.
     if (g_gameState->inventoryOpen) {
         // En creativo, sobre el catalogo, la rueda es suya.
-        if (g_gameState->currentGameMode == 1) {
+        if (g_gameState->currentGameMode == 1 && !g_refineria.abierta) {
             double rx = 0.0, ry = 0.0;
             int rw = 0, rh = 0;
+            const float escRueda = escalaInventarioDe(window, rw, rh);   // la pantalla de diseno
             glfwGetCursorPos(window, &rx, &ry);
-            glfwGetWindowSize(window, &rw, &rh);
+            rx /= escRueda; ry /= escRueda;
             if (ruedaCatalogo((float)rx, (float)ry, rw, yoffset)) return;
         }
         Inventory& inv = g_gameState->inventory;
@@ -50697,10 +50717,11 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
     // ⭐⭐⭐ MANEJAR CLICKS EN EL INVENTARIO Y CRAFTEO (ESTILO MINECRAFT) ⭐⭐⭐
     if (g_gameState->inventoryOpen && action == GLFW_PRESS) {
         double xpos, ypos;
-        glfwGetCursorPos(window, &xpos, &ypos);
-
         int width, height;
-        glfwGetWindowSize(window, &width, &height);
+        // En la pantalla de DISENO, como se dibujo (InventarioLayout::escalaPantalla).
+        const float escClic = escalaInventarioDe(window, width, height);
+        glfwGetCursorPos(window, &xpos, &ypos);
+        xpos /= escClic; ypos /= escClic;
 
         // Configuración del inventario: la misma del render y del tooltip
         // (ui/InventarioLayout.h). Antes era una copia a mano con un
@@ -50710,7 +50731,7 @@ void mouseButtonCallback(GLFWwindow* window, int button, int action, int mods) {
 
         // En creativo, el catalogo va primero: coger de el, cambiar de
         // seccion, activar el buscador.
-        if (g_gameState->currentGameMode == 1) {
+        if (g_gameState->currentGameMode == 1 && !g_refineria.abierta) {
             const bool mayus = glfwGetKey(window, GLFW_KEY_LEFT_SHIFT) == GLFW_PRESS ||
                                glfwGetKey(window, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS;
             if (clicCatalogo((float)xpos, (float)ypos, width, mayus)) return;
@@ -57480,7 +57501,14 @@ int main() {
     // 0 = desactivado. Es, con diferencia, el cambio que mas FPS da por linea.
     glfwWindowHint(GLFW_SAMPLES, 0);
 
-    GLFWwindow* window = glfwCreateWindow(1280, 720, "Voxel World - Sandbox Infinito", NULL, NULL);
+    // Pruebas: VOXELWORLD_VENTANA=1920x1000 abre la ventana con ese tamano (para
+    // ver el inventario a escala, InventarioLayout::escalaPantalla, sin tocarla).
+    int anchoVentana = 1280, altoVentana = 720;
+    if (const char* v = getenv("VOXELWORLD_VENTANA")) {
+        int a = 0, b = 0;
+        if (sscanf(v, "%dx%d", &a, &b) == 2 && a >= 320 && b >= 240) { anchoVentana = a; altoVentana = b; }
+    }
+    GLFWwindow* window = glfwCreateWindow(anchoVentana, altoVentana, "Voxel World - Sandbox Infinito", NULL, NULL);
     if (!window) {
         fatalError("Voxel World - Error al iniciar",
                    "No se pudo crear la ventana de OpenGL.\n"
@@ -62993,7 +63021,10 @@ int main() {
                 glMatrixMode(GL_MODELVIEW);
                 glPushMatrix();
                 glScalef(e, e, 1.0f);
-                if (Opciones::muestra(g_opciones, Opciones::HUD_HOTBAR))
+                // Con el inventario abierto, no: su primera fila ES la hotbar (con la
+                // casilla elegida marcada), y con el inventario a escala la ayuda de
+                // abajo caia encima de ella (2026-12-12).
+                if (Opciones::muestra(g_opciones, Opciones::HUD_HOTBAR) && !g_gameState->inventoryOpen)
                     renderHotbar(&g_gameState->inventory, hw, hh);
                 renderVidaCuerpo(g_gameState, hw, hh, deltaTime);
                 // Y encima de todo, la tecla F si se mira un pedacito del suelo.
@@ -63294,6 +63325,17 @@ int main() {
             glLoadIdentity();
             glMatrixMode(GL_MODELVIEW);
 
+            // ⭐ TODA LA PANTALLA DEL INVENTARIO, A ESCALA (InventarioLayout::
+            // escalaPantalla). Dentro, `width` y `height` son los de la pantalla
+            // de DISENO: cada medida de abajo crece sola, sin tocarla.
+            g_escalaInv = InventarioLayout::escalaPantalla((float)width, (float)height);
+            const int anchoRealInv = width, altoRealInv = height;
+            glPushMatrix();
+            glScalef(g_escalaInv, g_escalaInv, 1.0f);
+            {
+            const int width  = (std::max)(1, (int)std::lround(anchoRealInv / g_escalaInv));
+            const int height = (std::max)(1, (int)std::lround(altoRealInv / g_escalaInv));
+
             // Overlay oscuro
             glColor4f(0.0f, 0.0f, 0.0f, 0.7f);
             glBegin(GL_QUADS);
@@ -63549,12 +63591,14 @@ int main() {
             renderText("Mueve items entre slots con el cursor del mouse", width / 2.0f - 270, height - 30, 14);
 
             // El catalogo del creativo, a la izquierda del inventario.
-            if (g_gameState->currentGameMode == 1) dibujarCatalogo(window, (int)width);
+            // (Con la mesa de refineria abierta no: su panel REFINAR Y CREAR va en
+            // ese mismo sitio, a la izquierda, y quedaba debajo del catalogo.)
+            if (g_gameState->currentGameMode == 1 && !g_refineria.abierta) dibujarCatalogo(window, (int)width);
 
             // ⭐⭐⭐ RENDERIZAR ITEM EN EL CURSOR (HELD SLOT) ⭐⭐⭐
             if (!g_gameState->heldSlot.isEmpty()) {
                 double mouseX, mouseY;
-                glfwGetCursorPos(window, &mouseX, &mouseY);
+                cursorInventario(window, &mouseX, &mouseY);
 
                 const float HELD_SIZE = 40.0f;  // Tamaño del item en el cursor
                 float heldX = (float)mouseX - HELD_SIZE / 2.0f;
@@ -63605,7 +63649,7 @@ int main() {
             // el inventario sigue debajo.
             if (g_gameState->heldSlot.isEmpty()) {
                 double mx, my;
-                glfwGetCursorPos(window, &mx, &my);
+                cursorInventario(window, &mx, &my);
 
                 Casilla c = casillaBajoCursor(
                     (float)mx, (float)my, (float)width,
@@ -63620,7 +63664,7 @@ int main() {
                 else if (c.zona == Zona::RESULTADO)
                     tipo = g_gameState->craftingResult.blockType;
                 // Y lo del catalogo del creativo.
-                if (g_gameState->currentGameMode == 1) {
+                if (g_gameState->currentGameMode == 1 && !g_refineria.abierta) {
                     BlockType tc = BLOCK_AIR;
                     float cx = 0.0f, cy = 0.0f, cl = 0.0f;
                     if (catalogoBajoCursor((float)mx, (float)my, (int)width, tc, cx, cy, cl)) {
@@ -63664,6 +63708,8 @@ int main() {
                                TOOLTIP_TEXTO);
                 }
             }
+            }   // la pantalla de diseno
+            glPopMatrix();
 
             glDisable(GL_BLEND);
             glEnable(GL_CULL_FACE);

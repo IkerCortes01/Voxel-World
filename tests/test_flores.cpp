@@ -157,10 +157,11 @@ TEST_CASE("Flores: el motor las dibuja en 3D, las deja crecer, plantar, cortar y
     const size_t suelo = src.find("bool sueloDeFlor(BlockType b) {");
     REQUIRE(suelo != std::string::npos);
     CHECK(src.substr(suelo, 400).find("return isBlockSolid(b) && !isCrossSprite(b);") != std::string::npos);
-    // En 3D: tres laminas cruzadas y la corola tumbada, a doble cara.
+    // De lejos (mas alla de ~56 m): tres laminas cruzadas y la corola tumbada, a doble cara.
+    // (De cerca, la flor 3D de verdad: ver test_flora3d.cpp.)
     const size_t dib = src.find("LAS FLORES, EN 3D");
     REQUIRE(dib != std::string::npos);
-    const std::string cuerpo = src.substr(dib, 5200);
+    const std::string cuerpo = src.substr(dib, 16000);   // (antes van la flor 3D y las hojas 3D)
     CHECK(cuerpo.find("for (int k = 0; k < 3; ++k) {") != std::string::npos);
     CHECK(cuerpo.find("(float)k * 1.0472f") != std::string::npos);           // 60 grados
     CHECK(cuerpo.find("for (int i = 3; i >= 0; --i)") != std::string::npos); // la otra cara

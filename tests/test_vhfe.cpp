@@ -471,7 +471,9 @@ TEST_CASE("VHFE: el juego da pasos seguidos mientras haya tiempo, no uno cada 50
     std::ifstream fm(raiz + "src/main.cpp", std::ios::binary);
     REQUIRE(fm.good());
     const std::string m((std::istreambuf_iterator<char>(fm)), std::istreambuf_iterator<char>());
-    CHECK(m.find("while (dados < VHFE_PASOS_MAX && vhfe.celdasActivas() > 0) {") != std::string::npos);
+    // 2026-12-13: ya no son "pasos seguidos": una ola cada 0,25 s, como Minecraft
+    // (ver test_chapuzon.cpp), troceada en tandas con el mismo tope de tiempo.
+    CHECK(m.find("while (vhfe.celdasActivas() > 0 && (vhfe.olaEnCurso() || vhfeReloj >= VHFE_TICK_S)) {") != std::string::npos);
     CHECK(m.find("if (ms >= tope) break;") != std::string::npos);
     // PEDIDO: "arregla que el agua consume muchos fps": pasada la rafaga, el
     // tope baja; y el agua en reposo vuelve a tener rafaga la proxima vez.

@@ -61,7 +61,17 @@ struct Cuerpo {
     // mas (una pepita); `empuje` menor = pesa, casi no lo mueve quien lo pisa
     // (un lingote).
     float rebote = 1.0f, roce = 1.0f, empuje = 1.0f;
+    // ⭐ EN EL AGUA (2026-12-13, ver Chapuzon.h). `densidad` en kg/m3: menos
+    // que el agua (1000) flota, mas se hunde. `chapuzon` se enciende el paso en
+    // que entra al agua, con la rapidez con que entro (bloques/s) en
+    // `vChapuzon`; quien dibuja la salpicadura lo apaga.
+    float densidad = 1000.0f;
+    bool enAgua = false, chapuzon = false;
+    float vChapuzon = 0.0f;
 };
+
+// Sin agua: lo de siempre (los tests viejos y quien no la conozca).
+struct SinAgua { float operator()(int, int, int) const { return 0.0f; } };
 
 // Quien empuja: el jugador o un animal. Un cilindro de pie.
 struct Empujador {
@@ -82,9 +92,11 @@ inline bool sostiene(const Cuerpo& abajo, const Cuerpo& arriba) {
 // `celda(ix, iy, iz)` describe el mundo: 0 si la celda esta vacia, de 0 a 1 lo
 // que mide de alto lo macizo que tenga (1 = bloque entero), y un numero
 // NEGATIVO si ahi no hay mundo cargado: el cuerpo se queda quieto donde esta.
-template <typename TCelda>
+//
+// `agua(ix, iy, iz)`: de 0 a 1 lo que llena el agua esa celda (0 = no hay).
+template <typename TCelda, typename TAgua = SinAgua>
 inline void paso(std::vector<Cuerpo>& c, float dt, TCelda celda,
-                 const Empujador* empujan = nullptr, int nEmpujan = 0) {
+                 const Empujador* empujan = nullptr, int nEmpujan = 0, TAgua agua = TAgua{}) {
     if (!(dt > 0.0f)) return;
     if (dt > 0.05f) dt = 0.05f;
 
@@ -182,7 +194,31 @@ inline void paso(std::vector<Cuerpo>& c, float dt, TCelda celda,
             const Cuerpo& o = c[orden[j]];
             if (sostiene(o, q)) apoyo = (std::max)(apoyo, o.y + GROSOR);
         }
-        if (q.y > apoyo + 1e-4f || q.vy > 0.0f) {
+        // ⭐ EL AGUA: flota o se hunde segun su densidad (Arquimedes), frenado
+        // por el agua. La superficie es la de su celda (o la de encima, si
+        // tambien es agua).
+        const int axA = piso(q.x), ayA = piso(q.y + 0.02f), azA = piso(q.z);
+        const float hA = agua(axA, ayA, azA);
+        float superficie = hA > 0.0f ? (float)ayA + hA : -1e9f;
+        if (hA > 0.0f) { const float hArriba = agua(axA, ayA + 1, azA); if (hArriba > 0.0f) superficie = (float)(ayA + 1) + hArriba; }
+        const bool dentro = q.y < superficie - 0.005f;
+        if (dentro && !q.enAgua && q.vy < -1.0f) { q.chapuzon = true; q.vChapuzon = -q.vy; }
+        q.enAgua = dentro;
+        if (dentro) {
+            const float rel = 1000.0f / (q.densidad > 1.0f ? q.densidad : 1.0f);   // empuje / peso
+            q.vy -= GRAVEDAD * (1.0f - rel) * dt;                                   // negativo: sube
+            q.vy *= std::exp(-3.5f * dt);                                           // el agua frena
+            q.vx *= std::exp(-2.0f * dt);
+            q.vz *= std::exp(-2.0f * dt);
+            float ny = q.y + q.vy * dt;
+            // Lo que flota se queda con su parte hundida bajo la linea del agua.
+            const float frac = q.densidad < 1000.0f ? (std::max)(0.05f, q.densidad / 1000.0f) : 1.0f;
+            const float flotando = superficie - GROSOR * frac;
+            if (q.densidad < 1000.0f && ny > flotando) { ny = flotando; if (q.vy > 0.0f) q.vy = 0.0f; }
+            if (ny <= apoyo) { ny = apoyo; if (q.vy < 0.0f) q.vy = 0.0f; }
+            q.y = ny;
+            q.enSuelo = q.y <= apoyo + 1e-4f;
+        } else if (q.y > apoyo + 1e-4f || q.vy > 0.0f) {
             q.enSuelo = false;
             q.vy = (std::max)(-CAIDA_MAX, q.vy - GRAVEDAD * dt);
             float ny = q.y + q.vy * dt;

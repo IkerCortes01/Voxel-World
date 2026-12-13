@@ -104,6 +104,7 @@ add_executable(voxel_tests
     test_postura.cpp
     test_animaciones_jugador.cpp
     test_modelo_item3d.cpp
+    test_modelos_todos.cpp
     test_viento_cielo.cpp
     test_maguey_colocable.cpp
     test_tablones_niveles.cpp
@@ -141,6 +142,9 @@ add_executable(voxel_tests
     test_quimica_900.cpp
     test_materia.cpp
     test_vhfe.cpp
+    test_chapuzon.cpp
+    test_flora3d.cpp
+    test_follaje3d.cpp
     test_catalogo_creativo.cpp
     test_espuma.cpp
     test_hierba_3d.cpp

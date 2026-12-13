@@ -217,6 +217,7 @@ inline const char* nombreDeBase(BlockType t) {
         case BLOCK_DIRT_POWDER:        return "POLVO DE TIERRA";
         case BLOCK_STICK:              return "PALO";
         case BLOCK_PALOS_SUELO:        return "PALOS CAIDOS";
+        case BLOCK_HOJA_ARBOL:         return "HOJAS";
         case BLOCK_COAL_ITEM:          return "CARBON";
         case BLOCK_RAW_ZINC:           return "ZINC CRUDO";
         case BLOCK_RAW_COPPER:         return "COBRE CRUDO";

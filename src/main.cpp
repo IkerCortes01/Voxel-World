@@ -479,6 +479,9 @@ struct Vec3i {
 #include "Oleaje.h"                    // el oleaje del mar: niveles de agua que suben y bajan
 #include "terrain/Aparicion.h"         // donde aparece el jugador en un mundo nuevo: tierra firme
 #include "Espuma.h"                    // la espuma: copos que van con la corriente y gotas que salpican
+#include "render/Flora3D.h"            // las flores en 3D de verdad: tallo, hojas y petalos (2026-12-13)
+#include "render/Follaje3D.h"          // las hojas de los arboles, hojas de verdad con sus ramitas (2026-12-13)
+#include "Chapuzon.h"                  // lo que salpica al caer al agua, por densidad y peso (2026-12-13)
 #include "VHFE.h"                      // el motor hidraulico: volumen continuo, presion, regiones activas
 #include "AguaFlujo.h"                 // las reglas del agua
 #include "ui/Opciones.h"               // las 16 opciones del menu de pausa
@@ -7212,6 +7215,36 @@ public:
         std::vector<unsigned char> hoja;
         MataPasto::generarHoja(hoja);
         loadTexturePixels(MataPasto::NOMBRE_HOJA, MataPasto::LADO_HOJA, MataPasto::LADO_HOJA, hoja.data());
+        // Y el atlas de las flores 3D (Flora3D.h): petalos, hojas, discos, tallo y boton.
+        std::vector<unsigned char> flora;
+        Flora3D::generarAtlas(flora);
+        loadTexturePixels(Flora3D::NOMBRE_ATLAS, Flora3D::LADO, Flora3D::LADO, flora.data());
+        // Y el de las hojas de los arboles (Follaje3D.h): la forma es suya, el
+        // color y el grano salen de la textura de hojas de cada especie,
+        // reducida a 32 x 32 y sin huecos (los huecos de la textura de bloque
+        // eran el "aire" del cubo; aqui la forma ya la pone la hoja).
+        {
+            std::vector<unsigned char> patrones[Follaje3D::N_ESPECIES];
+            const unsigned char* punteros[Follaje3D::N_ESPECIES] = {};
+            for (int e = 0; e < Follaje3D::N_ESPECIES; ++e) {
+                int w = 0, h = 0, ch = 0;
+                unsigned char* d = stbi_load((resourcePath + Follaje3D::texturaDe(e)).c_str(), &w, &h, &ch, 4);
+                if (!d) continue;
+                std::vector<unsigned char> rgba(d, d + (size_t)w * h * 4);
+                stbi_image_free(d);
+                ModeloItem3D::rellenarTransparente(rgba, w, h);
+                patrones[e].assign(32 * 32 * 4, 255);
+                for (int j = 0; j < 32; ++j)
+                    for (int i = 0; i < 32; ++i) {
+                        const int sx = i * w / 32, sy = j * h / 32;
+                        for (int k = 0; k < 3; ++k) patrones[e][((size_t)j * 32 + i) * 4 + k] = rgba[((size_t)sy * w + sx) * 4 + k];
+                    }
+                punteros[e] = patrones[e].data();
+            }
+            std::vector<unsigned char> follaje;
+            Follaje3D::generarAtlas(follaje, punteros);
+            loadTexturePixels(Follaje3D::NOMBRE_ATLAS, Follaje3D::LADO, Follaje3D::LADO, follaje.data());
+        }
     }
 
     // Cargar textura desde archivo PNG
@@ -7822,7 +7855,7 @@ public:
         if (!aguamielFrames.empty()) return;
         currentAguamielFrame = 0;
         aguamielAnimTimer = 0.0;
-        aguamielFrames = cargarGifAnimado("Aguamiel en el maguei.gif",
+        aguamielFrames = cargarGifAnimado("Agua.gif",
                                           aguamielFrameDelay);
         // Un liquido espeso se mueve despacio.
         if (aguamielFrameDelay < 0.18) aguamielFrameDelay = 0.18;
@@ -7840,7 +7873,7 @@ public:
 
     GLuint getCurrentAguamielFrame() {
         if (aguamielFrames.empty())
-            return getTexture("Aguamiel en el maguei.gif");
+            return getTexture("Agua.gif");
         return aguamielFrames[currentAguamielFrame];
     }
 
@@ -9036,7 +9069,7 @@ public:
             namespace A = Compuesto::AgaveAzul;
             switch (A::faseDe(type)) {
                 case A::PINA:
-                    return getTexture("Maguei por dentro.png");
+                    return getTexture("Penca de Maguey.png");
                 case A::QUIOTE_F:
                     return getTexture("Maguey de Tequilana azulado.png");
                 default:
@@ -9079,12 +9112,21 @@ public:
             // La punta gruesa, el tocon ya capado y el aguamiel que se junta
             // dentro. El hueco usa la textura del maguey por dentro, que es
             // justo lo que se ve al cortar la punta.
+            //
+            // ⚠️ 2026-12-13: "Puntas de Maguey.png", "Maguei por dentro.png",
+            // "Aguamiel en el maguei.gif", "Agave abisaii punta.png", "punta de
+            // Maguey de Tequilana azul.png" y "Tallo de Maguey en Pasto/arena.png"
+            // eran texturas viejas de 16x16 que se borraron al pasar al pack HD
+            // (octubre-noviembre), y el codigo las seguia pidiendo: esos bloques e
+            // items salian con la textura de reserva. Ahora usan la HD mas
+            // parecida (la hoja de su especie, el tallo de nopal en pasto/arena,
+            // el agua animada). Cuando haya arte propio, basta cambiar el nombre.
             case BLOCK_MAGUEY_PUNTA:
-                return getTexture("Puntas de Maguey.png");
+                return getTexture("Penca de Maguey.png");
             case BLOCK_MAGUEY_HUECO:
-                return getTexture("Maguei por dentro.png");
+                return getTexture("Penca de Maguey.png");
             case BLOCK_AGUAMIEL:
-                return getTexture("Aguamiel en el maguei.gif");
+                return getTexture("Agua.gif");
 
             // ⭐ LAS PIEZAS DEL AGAVE TEQUILANA AZUL
             //
@@ -9097,7 +9139,7 @@ public:
             case BLOCK_PENCA_AGAVE_AZUL:
                 return getTexture("Maguey de Tequilana azulado.png");
             case BLOCK_AGAVE_AZUL_PUNTA:
-                return getTexture("punta de Maguey de Tequilana azul.png");
+                return getTexture("Maguey de Tequilana azulado.png");
 
             // ⚠️ LAS TRES DE ABAJO AUN NO TIENEN TEXTURA PROPIA.
             //
@@ -9106,14 +9148,14 @@ public:
             // con el fallback. Cuando existan sus PNG, basta cambiar el
             // nombre aqui: el modelo 3D no cambia.
             //
-            //   PIÑA   -> "Maguei por dentro.png" es justo el corte del
+            //   PIÑA   -> "Penca de Maguey.png" es justo el corte del
             //             tallo central: fibroso y claro, que es como se ve
             //             la piña recien jimada.
             //   QUIOTE -> el tallo comparte la cera azulada de la planta.
             //   FLOR   -> el amarillo aun no existe en el pack; se usa la
             //             hoja de encino como marcador visible.
             case BLOCK_AGAVE_AZUL_PINA:
-                return getTexture("Maguei por dentro.png");
+                return getTexture("Penca de Maguey.png");
             case BLOCK_AGAVE_AZUL_QUIOTE:
                 return getTexture("Maguey de Tequilana azulado.png");
             case BLOCK_AGAVE_AZUL_FLOR:
@@ -9128,7 +9170,7 @@ public:
             case BLOCK_AGAVE_ABISAII_PENCA:
                 return getTexture("Agave abisaii penca.png");
             case BLOCK_AGAVE_ABISAII_PUNTA:
-                return getTexture("Agave abisaii punta.png");
+                return getTexture("Agave abisaii penca.png");
 
             // El maguey espadin: la cara de la hoja y su espina.
             case BLOCK_MAGUEY_ESPADIN_PENCA:
@@ -9806,11 +9848,11 @@ public:
                 return getTexture("Piedra.png");
 
             case BLOCK_IXTLE_TALLO:
-                return getTexture("Tallo de Maguey en Pasto.png");
+                return getTexture("Tallo de Nopal de Castilla en Pasto.png");
             case BLOCK_IXTLE_TALLO_ARENA:
                 // El maguey en arena tiene su propia textura de base, con el
                 // terreno arenoso incrustado en vez del pasto.
-                return getTexture("Tallo de Maguey en arena.png");
+                return getTexture("Tallo de Nopal de Castilla en arena.png");
             case BLOCK_MAGUEY_PUESTO:
             case BLOCK_IXTLE_HOJA:
             case BLOCK_IXTLE_PEQUENA:
@@ -9818,7 +9860,7 @@ public:
             case BLOCK_IXTLE_ENORME:
                 return getTexture("Penca de Maguey.png");
             case BLOCK_IXTLE_PUNTA:
-                return getTexture("Puntas de Maguey.png");
+                return getTexture("Penca de Maguey.png");
 
             // Celdas COMPARTIDAS: llevan una hoja de ixtle dentro, asi que
             // usan su textura. La pieza acompanante la dibuja el mesher con
@@ -11699,6 +11741,7 @@ struct ItemEntity {
     float aplastado = 0.0f;
     float secado = 0.0f;
     float giro = 0.0f;       // grados, para que no queden todos iguales
+    bool enAgua = false;     // ⭐ 2026-12-13: para salpicar SOLO al entrar (ver Chapuzon.h)
 
     ItemEntity(Vec3 pos, BlockType type, int vida = 0)
         : position(pos), velocity(0, 0, 0), blockType(type),
@@ -21672,6 +21715,8 @@ public:
     int vhfePasos = 0;
     double vhfeInforme = 0.0;
     double vhfeDespiertaDesde = -1.0;       // desde cuando hay agua moviendose sin parar
+    double vhfeReloj = 0.0;                 // los segundos de agua que se deben (ver VHFE_TICK_S)
+    double vhfeUltimaLlamada = -1.0;
     double vhfeUltimoRemallado = 0.0;       // el ultimo chunk remallado por agua (en inundacion)
 
     // El mundo, visto por el motor.
@@ -21982,6 +22027,17 @@ public:
     static constexpr double VHFE_MS_SOSTENIDO = 0.40;
     static constexpr double VHFE_RAFAGA_S = 2.0;
     static constexpr float VHFE_CPU_APURADA_MS = 13.0f;
+    // ⭐ EL AGUA, AL RITMO DE MINECRAFT (2026-12-13). PEDIDO: "debe ser a la
+    // velocidad que va por ejemplo el codigo de agua de minecraft". Alli el agua
+    // se actualiza cada 5 ticks de juego (20 por segundo): un bloque cada 0,25 s,
+    // 4 bloques por segundo de lado y al caer. Aqui un paso del motor (una ola,
+    // ver VHFE::Motor::tanda) mueve el frente una celda, asi que se da UNA ola
+    // cada VHFE_TICK_S, troceada en los fotogramas que haga falta.
+    // (Lo de antes -- hasta 12 pasos por fotograma, el agua "en microsegundos"
+    // -- iba a cientos de bloques por segundo.) Ademas gasta mucho menos: cuatro
+    // olas por segundo en vez de cientos.
+    static constexpr double VHFE_TICK_S = 0.25;
+    static constexpr int VHFE_TANDA = 400;     // celdas por trozo de ola
     void updateWaterFlow() {
         PROFILE_SCOPE("World::updateWaterFlow");
         try {
@@ -21995,27 +22051,32 @@ public:
                 if (msCpuSuavizado > VHFE_CPU_APURADA_MS) tope *= 0.5;
                 tope *= opF(Opciones::AGUA_TIEMPO);   // NADO > TIEMPO PARA EL AGUA
                 MundoVHFE m(this);
-                while (dados < VHFE_PASOS_MAX && vhfe.celdasActivas() > 0) {
-                    hechas += vhfe.paso(m, vhfePresupuesto);
-                    ++dados;
+                // El reloj: lo que ha pasado desde la ultima vez (un tiron largo
+                // no se paga entero: como mucho dos olas atrasadas).
+                const double dtReal = vhfeUltimaLlamada < 0.0 ? 0.0 : t0 - vhfeUltimaLlamada;
+                vhfeReloj += dtReal > 0.5 ? 0.5 : dtReal;
+                if (vhfeReloj > 2.0 * VHFE_TICK_S) vhfeReloj = 2.0 * VHFE_TICK_S;
+                // Una ola a medias sigue; una nueva empieza solo si ya toca.
+                while (vhfe.celdasActivas() > 0 && (vhfe.olaEnCurso() || vhfeReloj >= VHFE_TICK_S)) {
+                    if (!vhfe.olaEnCurso()) vhfeReloj -= VHFE_TICK_S;
+                    bool acabada = false;
+                    hechas += vhfe.tanda(m, VHFE_TANDA, acabada);
+                    if (acabada) ++dados;
                     ms = (glfwGetTime() - t0) * 1000.0;
                     if (ms >= tope) break;
                 }
             } else {
                 vhfeDespiertaDesde = -1.0;          // todo en reposo: la proxima vez, rafaga
+                vhfeReloj = VHFE_TICK_S;            // el agua que se despierte da su primer paso ya
             }
+            vhfeUltimaLlamada = t0;
             if (hechas > 0) {
                 vhfeMs += ms;
                 if (ms > vhfeMsPeor) vhfeMsPeor = ms;
                 vhfeCeldas += hechas;
                 vhfePasos += dados;
-                // Que UN paso no se coma el tope el solo (si no, no habria tanda).
-                if (dados == 1 && ms > tope * 1.3) vhfePresupuesto = vhfePresupuesto * 3 / 4;
-                else if (ms < tope * 0.7 && dados == VHFE_PASOS_MAX) vhfePresupuesto = vhfePresupuesto * 5 / 4;
-                // (El suelo era 150 celdas por paso: en una inundacion, un solo
-                // paso ya se pasaba del tope sostenido. Con 40 el tope se cumple.)
-                if (vhfePresupuesto < 40) vhfePresupuesto = 40;
-                if (vhfePresupuesto > 6000) vhfePresupuesto = 6000;
+                // (vhfePresupuesto ya no se ajusta: la ola se trocea en tandas
+                // fijas de VHFE_TANDA y el tope de tiempo corta entre tandas.)
             }
 
             if (!pastoTapado.empty()) revisarPastoTapado(glfwGetTime());
@@ -26426,6 +26487,103 @@ public:
                     // la corola tumbada encima: desde arriba se ve la flor.
                     // Todo a doble cara, porque el mundo descarta las caras
                     // de espaldas.
+                    // ⭐ 2026-12-13: Y DE CERCA (hasta ~56 m, el anillo 2 del pasto),
+                    // LA FLOR DE VERDAD: tallo, hojas con su nervio y petalos uno a
+                    // uno (render/Flora3D.h), meciendose con el viento y apartandose
+                    // al paso del jugador, los animales y los items, como el pasto.
+                    // Mas lejos sigue la de las tres laminas (no se distingue y
+                    // cuesta diez veces menos).
+                    // ================================================================
+                    // ⭐ LAS HOJAS DE LOS ARBOLES, HOJAS DE VERDAD (render/Follaje3D.h)
+                    // ================================================================
+                    // PEDIDO (2026-12-13): "que las hojas no sean bloques, si que que
+                    // sean literalmente hojas de arbol, con la forma real del arbol
+                    // [...] y que las ramas se unan a las hojas". De cerca (hasta
+                    // ~56 m, el anillo 2 del pasto) la celda de hoja no es un cubo:
+                    // es una ramita que va hacia la madera o la hoja de la que
+                    // cuelga, con sus ramilletes de la forma de la hoja de su
+                    // especie hacia el aire. Se mecen con el viento y se apartan al
+                    // paso (shader, uCapaFollaje). Mas lejos sigue el cubo de siempre.
+                    if (nivelMataChunk >= 2) {
+                        const int espHoja = Follaje3D::especieDe(block);
+                        const GLuint texFo = espHoja >= 0 && g_textureManager
+                            ? g_textureManager->getTexture(Follaje3D::NOMBRE_ATLAS) : 0;
+                        if (texFo != 0) {
+                            static thread_local std::vector<Flora3D::Cuadro> piezasHoja;
+                            chunk->tieneMata = true;            // al cambiar de anillo, rehacerla
+                            texturasRecortadas.insert(texFo);
+                            Follaje3D::Celda cel;
+                            cel.especie = espHoja;
+                            cel.x = (int)std::floor(wx); cel.y = (int)std::floor(wy); cel.z = (int)std::floor(wz);
+                            cel.detalle = nivelMataChunk >= 3 ? 2 : 1;
+                            Follaje3D::vecindad(cel, [&](int dx, int dy, int dz) {
+                                const BlockType v = getNeighborBlockCached(x, y, z, dx, dy, dz);
+                                if (v == BLOCK_AIR || isCrossSprite(v) || esAguaCualquiera(v)) return 0;
+                                if (esHojaDeArbol(v)) return 1;
+                                if (esTroncoDeArbol(v) || isRama(v)) return 2;
+                                return 3;
+                            });
+                            Follaje3D::construir(cel, piezasHoja);
+                            auto tope1h = [](float v) { return v > 1.0f ? 1.0f : v; };
+                            const float lzh = faceLightFactor(x, y, z, 0, 1, 0);
+                            // Dentro de la copa, a la sombra de las de fuera.
+                            const float sombra = Follaje3D::carasAlAire(cel) == 0 ? 0.70f : 1.0f;
+                            const float Rh = tope1h(lzh * lightColorR) * sombra, Gh = tope1h(lzh * lightColorG) * sombra,
+                                        Bh = tope1h(lzh * lightColorB) * sombra;
+                            const bool conPeso = g_progTerreno.valido();
+                            auto& VH = verticesByTexture[texFo];
+                            auto& CH = colorsByTexture[texFo];
+                            auto& UH = uvsByTexture[texFo];
+                            const float bx = (float)cel.x, by = (float)cel.y, bz = (float)cel.z;
+                            for (const Flora3D::Cuadro& q : piezasHoja) {
+                                for (int cara = 0; cara < 2; ++cara)
+                                    for (int k = 0; k < 4; ++k) {
+                                        const int i = cara == 0 ? k : 3 - k;
+                                        VH.push_back(bx + q.p[i][0]); VH.push_back(by + q.p[i][1]); VH.push_back(bz + q.p[i][2]);
+                                        const float br = q.brillo * (cara == 0 ? 1.0f : 0.80f);
+                                        CH.push_back(Rh * br); CH.push_back(Gh * br); CH.push_back(Bh * br); CH.push_back(1.0f);
+                                        UH.push_back(conPeso ? Flora3D::uConPeso(q.uv[i][0], q.peso[i]) : q.uv[i][0]);
+                                        UH.push_back(q.uv[i][1]);
+                                    }
+                                facesRendered++;
+                            }
+                            continue;       // no hay cubo que dibujar
+                        }
+                    }
+                    if (Compuesto::Flor::esFlor(block)) chunk->tieneMata = true;   // al cambiar de anillo, rehacerla
+                    if (Compuesto::Flor::esFlor(block) && nivelMataChunk >= 2) {
+                        static thread_local std::vector<Flora3D::Cuadro> piezas;
+                        const GLuint texA = g_textureManager ? g_textureManager->getTexture(Flora3D::NOMBRE_ATLAS) : 0;
+                        if (texA != 0) {
+                            namespace FL = Compuesto::Flor;
+                            texturasRecortadas.insert(texA);
+                            const uint32_t semilla = (uint32_t)wx * 73856093u ^ (uint32_t)wy * 19349663u ^ (uint32_t)wz * 83492791u;
+                            Flora3D::construirFlor((int)FL::especieDe(block), FL::abierta(block), FL::altoDe(block),
+                                                   (float)FL::giroDe(block) * 0.3927f, semilla,
+                                                   nivelMataChunk >= 3 ? 2 : 1, piezas);
+                            auto tope1q = [](float v) { return v > 1.0f ? 1.0f : v; };
+                            const float lzq = faceLightFactor(x, y, z, 0, 1, 0);
+                            const float Rq = tope1q(lzq * lightColorR), Gq = tope1q(lzq * lightColorG), Bq = tope1q(lzq * lightColorB);
+                            const bool conPeso = g_progTerreno.valido();
+                            auto& VQ = verticesByTexture[texA];
+                            auto& CQ = colorsByTexture[texA];
+                            auto& UQ = uvsByTexture[texA];
+                            for (const Flora3D::Cuadro& q : piezas) {
+                                // Por las dos caras: el mundo descarta las de espaldas.
+                                for (int cara = 0; cara < 2; ++cara)
+                                    for (int k = 0; k < 4; ++k) {
+                                        const int i = cara == 0 ? k : 3 - k;
+                                        VQ.push_back(wx + q.p[i][0]); VQ.push_back(wy + q.p[i][1]); VQ.push_back(wz + q.p[i][2]);
+                                        const float br = q.brillo * (cara == 0 ? 1.0f : 0.88f);
+                                        CQ.push_back(Rq * br); CQ.push_back(Gq * br); CQ.push_back(Bq * br); CQ.push_back(1.0f);
+                                        UQ.push_back(conPeso ? Flora3D::uConPeso(q.uv[i][0], q.peso[i]) : q.uv[i][0]);
+                                        UQ.push_back(q.uv[i][1]);
+                                    }
+                                facesRendered++;
+                            }
+                            continue;       // no hay cubo que dibujar
+                        }
+                    }
                     if (Compuesto::Flor::esFlor(block)) {
                         namespace FL = Compuesto::Flor;
                         const GLuint texF = texSegura(block, 2);
@@ -30412,6 +30570,7 @@ public:
                     // La LAVA sigue por el camino de siempre: llena el cubo
                     // entero, asi que es simetrica y no necesita saber la
                     // direccion.
+                    const bool aguaAlAire = isWater && getNeighborBlockCached(x, y, z, 0, 1, 0) == BLOCK_AIR;
                     auto caraLiquida = [&](BlockType propio, BlockType vecino,
                                            int dy) {
                         // VHFE: entre agua y agua no hay cara (la superficie es continua).
@@ -30430,8 +30589,23 @@ public:
                         // haber cara: en un mar o un rio enteros no se anade ni un
                         // triangulo, solo en los bordes al aire. Por eso no pesa.
                         if (isWater && dy == 0 && (esNivelParcial(vecino) || esCeldaDeCapas(vecino)) &&
-                            !esTechoColgante(vecino) && alturaDe(vecino) < altura)
-                            return false;
+                            !esTechoColgante(vecino) && alturaDe(vecino) < altura) {
+                            // ⭐ LA DENSIDAD: EL AGUA SE ESTIRA HASTA TAPAR EL HUECO
+                            // (2026-12-13). PEDIDO: "vera que nivel de bloque hay bajo
+                            // el y si hay aire arriba, si cumple todo esto, la textura
+                            // se estirara todo lo posible para rellenar cualquier hueco
+                            // de aire o bloque". Contra una capa mas baja que su
+                            // superficie (tierra de 3 px, arena de 5...) esta pared no
+                            // se dibujaba, y entre lo alto de la capa y la superficie
+                            // quedaba un hueco de aire por el que se veia el agua por
+                            // dentro. Ahora, si la superficie esta al aire y todas sus
+                            // esquinas quedan por encima de la capa, la pared baja de
+                            // la superficie justo hasta lo alto de la capa (baseLateral):
+                            // ni hueco ni dos caras en el mismo plano.
+                            if (!aguaAlAire) return false;
+                            const float hv = alturaDe(vecino) + 0.02f;
+                            return hEsq[0] > hv && hEsq[1] > hv && hEsq[2] > hv && hEsq[3] > hv;
+                        }
                         return shouldRenderFace(propio, vecino);
                     };
 
@@ -30449,6 +30623,10 @@ public:
                     // hasta el fondo, como debe.
                     auto baseLateral = [&](BlockType vecino) -> float {
                         if (!isWater) return (float)wy;
+                        // Contra una capa baja: desde lo alto de la capa (ver caraLiquida).
+                        if ((esNivelParcial(vecino) || esCeldaDeCapas(vecino)) && !esTechoColgante(vecino) &&
+                            alturaDe(vecino) < altura)
+                            return (std::max)(yFondoAgua, (float)wy + alturaDe(vecino));
                         if (!esAguaCualquiera(vecino)) return yFondoAgua;
                         return (float)wy + Compuesto::Agua::alturaVisual(vecino);
                     };
@@ -30815,6 +30993,8 @@ public:
             const float baseWZ = (float)(chunk->position.z * CHUNK_SIZE);
 
             auto esGreedyBlock = [&](BlockType b) {
+                // Las hojas que de cerca son 3D (Follaje3D.h) ya se dibujaron arriba.
+                if (nivelMataChunk >= 2 && Follaje3D::especieDe(b) >= 0) return false;
                 // ⭐ LOS NIVELES NO PASAN POR EL GREEDY MESHING
                 //
                 // Aqui estaba el fallo: el greedy fusiona caras de bloques
@@ -33886,6 +34066,14 @@ public:
             static GLuint texHoja = 0;
             if (texHoja == 0 && g_textureManager) texHoja = g_textureManager->getTexture(MataPasto::NOMBRE_HOJA);
             Render::pglUniform1f(g_progTerreno.uCapaHoja, (float)(texHoja ? g_textureManager->capaDe(texHoja) : -1));
+            static GLuint texFlora = 0;
+            if (texFlora == 0 && g_textureManager) texFlora = g_textureManager->getTexture(Flora3D::NOMBRE_ATLAS);
+            if (g_progTerreno.uCapaFlora >= 0)
+                Render::pglUniform1f(g_progTerreno.uCapaFlora, (float)(texFlora ? g_textureManager->capaDe(texFlora) : -1));
+            static GLuint texFollaje = 0;
+            if (texFollaje == 0 && g_textureManager) texFollaje = g_textureManager->getTexture(Follaje3D::NOMBRE_ATLAS);
+            if (g_progTerreno.uCapaFollaje >= 0)
+                Render::pglUniform1f(g_progTerreno.uCapaFollaje, (float)(texFollaje ? g_textureManager->capaDe(texFollaje) : -1));
             const int capa = texMata ? g_textureManager->capaDe(texMata) : -1;
             Render::pglUniform1f(g_progTerreno.uCapaMata, (float)capa);
             Render::pglUniform1f(g_progTerreno.uTiempoMata, g_tiempoMata);
@@ -35752,6 +35940,33 @@ inline Audio::VozDeBloque vozDeBloqueReal(BlockType b) {
     return v;
 }
 
+// ============================================================================
+// ⭐ LA DENSIDAD DE UN ITEM SUELTO (2026-12-13, ver Chapuzon.h)
+// ============================================================================
+// PEDIDO: "un nuevo parametro de items que calcular, su densidad y peso". Un
+// bloque usa la de su material (Fisica::densidadDe: granito 2650, pino 449...).
+// Lo que no es un bloque se mira por lo que es: una herramienta es mango de
+// madera con cabeza de piedra o metal; un lingote, metal macizo; la fruta y la
+// carne de planta, casi agua.
+inline float densidadDeItem(BlockType t) {
+    if (t >= BLOCK_LINGOTE_COBRE && t <= BLOCK_LINGOTE_ACERO) return t == BLOCK_LINGOTE_ZINC ? 7140.0f : 8000.0f;
+    if (t >= BLOCK_ACERO_HEMATITA_MAGNETITA && t <= BLOCK_ACERO_PIRITA_LIMONITA) return 7850.0f;
+    if (t == BLOCK_HACHA_COBRE || t == BLOCK_PICO_COBRE || t == BLOCK_MARTILLO_COBRE) return 2600.0f;   // mango + cabeza de cobre
+    if (esHerramientaGastable(t)) return 1350.0f;                     // mango de madera + cabeza de piedra
+    if (t == BLOCK_STICK || isRama(t)) return 600.0f;
+    if (t == BLOCK_PINA_PINO) return 520.0f;                          // la pina seca flota
+    if (t == BLOCK_HOJA_ARBOL) return 650.0f;                         // la hoja flota
+    if (t == BLOCK_HILO_IXTLE) return 1300.0f;
+    if (t == BLOCK_GLASS) return 2500.0f;
+    if (t == BLOCK_COAL_ITEM) return 1350.0f;
+    if (t == BLOCK_CENIZA || t == BLOCK_CAL || t == BLOCK_DIRT_POWDER) return 900.0f;   // polvo: flota un rato
+    if (esTuna(t)) return 960.0f;
+    if (esHojaDeArbol(t)) return 650.0f;
+    return Fisica::densidadDe(t);
+}
+// La salpicadura (definida con la espuma, mas abajo).
+void chapuzonEn(float x, float y, float z, const Chapuzon::Cuerpo& c, float velocidadMs);
+
 // Colocar, golpear o romper un bloque: suena con su material y con SU voz.
 inline void sonarBloque(Audio::GestoBloque gesto, BlockType b, float volumen) {
     if (b == BLOCK_AIR || !g_audioMixer.isReady()) return;
@@ -36859,6 +37074,14 @@ struct GameState {
     // El mundo para la fisica de los items dejados: lo que mide de alto lo
     // macizo de una celda (0 = vacia, 1 = bloque entero, una capa de 3 px lo
     // suyo) y negativo donde no hay mundo cargado (ahi no hay fisica).
+    // Lo que llena el agua una celda (0..1), para que los items floten o se hundan.
+    float aguaParaItem(int x, int y, int z) {
+        if (y < 0 || y >= CHUNK_HEIGHT || !world.chunkCargadoEn(x, z)) return 0.0f;
+        const BlockType b = world.getBlock(x, y, z);
+        if (!esAguaCualquiera(b)) return 0.0f;
+        if (esAguaCualquiera(world.getBlock(x, y + 1, z))) return 1.0f;
+        return (std::max)(0.05f, Compuesto::Agua::alturaVisual(b));
+    }
     float celdaParaItem(int x, int y, int z) {
         if (y < 0) return 0.0f;
         if (y >= CHUNK_HEIGHT) return 0.0f;
@@ -36895,6 +37118,9 @@ struct GameState {
                         c.rebote *= 0.35f; c.roce *= 1.8f; c.empuje *= 0.45f;
                     }
                 }
+                // ⭐ EN EL AGUA: flota o se hunde con su densidad de verdad.
+                c.densidad = densidadDeItem(items[i].blockType);
+                c.enAgua = items[i].enAgua;
                 cuerpos.push_back(c);
             }
             if (!cuerpos.empty()) {
@@ -36916,7 +37142,16 @@ struct GameState {
                 }
                 ItemsTirados::paso(cuerpos, deltaTime,
                                    [&](int x, int y, int z) { return celdaParaItem(x, y, z); },
-                                   empujan.data(), (int)empujan.size());
+                                   empujan.data(), (int)empujan.size(),
+                                   [&](int x, int y, int z) { return aguaParaItem(x, y, z); });
+                // ⭐ EL CHAPUZON: lo que acaba de entrar al agua salpica segun su
+                // densidad, su peso, lo rapido que cae y el agua que hay alrededor.
+                for (size_t k = 0; k < cual.size(); ++k) {
+                    items[cual[k]].enAgua = cuerpos[k].enAgua;
+                    if (!cuerpos[k].chapuzon) continue;
+                    chapuzonEn(cuerpos[k].x, cuerpos[k].y + 0.1f, cuerpos[k].z,
+                               Chapuzon::item(cuerpos[k].densidad), cuerpos[k].vChapuzon * Fisica::LADO_M);
+                }
                 for (size_t k = 0; k < cual.size(); ++k) {
                     ItemEntity& it = items[cual[k]];
                     // ⭐ LA MATERIA: el polvo que cae se desparrama (mas cuanto
@@ -37943,6 +38178,31 @@ constexpr int DROP_SIN_POSICION = INT_MIN;
 std::vector<BlockDrop> getBlockDrops(BlockType blockType,
                                      int bx = DROP_SIN_POSICION, int by = 0, int bz = 0) {
     const bool conPosicion = (bx != DROP_SIN_POSICION);
+    // ⭐ LA COPA 3D SUELTA LO QUE SE VE (render/Follaje3D.h). PEDIDO: "si en el
+    // modelo se ve X cantidad de hojas y X cantidad de palos, al romperlos, los
+    // dara". Una hoja por ramillete que dibuja la celda de cerca y un palo si
+    // tiene ramita -- la misma cuenta que usa el mallador. (Y sigue la
+    // posibilidad de sacar el bloque de hojas entero, para construir.) Sin
+    // posicion -- un arbol que se viene abajo entero --, lo de siempre.
+    if (conPosicion && g_gameState && Follaje3D::especieDe(blockType) >= 0) {
+        World& wF = g_gameState->world;
+        Follaje3D::Celda cel;
+        cel.especie = Follaje3D::especieDe(blockType);
+        cel.x = bx; cel.y = by; cel.z = bz;
+        Follaje3D::vecindad(cel, [&](int dx, int dy, int dz) {
+            const BlockType v = wF.getBlock(bx + dx, by + dy, bz + dz);
+            if (v == BLOCK_AIR || isCrossSprite(v) || esAguaCualquiera(v)) return 0;
+            if (esHojaDeArbol(v)) return 1;
+            if (esTroncoDeArbol(v) || isRama(v)) return 2;
+            return 3;
+        });
+        const Follaje3D::Botin bt = Follaje3D::botin(cel);
+        std::vector<BlockDrop> dropsF;
+        dropsF.push_back({BLOCK_HOJA_ARBOL, bt.hojas, 1.0f});
+        if (bt.palos > 0) dropsF.push_back({BLOCK_STICK, bt.palos, 1.0f});
+        if (rand() % 100 < 20) dropsF.push_back({blockType, 1, 1.0f});    // el 20% de siempre (el bucle no tira dados)
+        return dropsF;
+    }
     std::vector<BlockDrop> drops = getBlockDropsBase(blockType, conPosicion ? bx : 0, by, bz);
     if (conPosicion && esGuijarro(blockType)) {
         const int n = Suelto::cuantos(blockType == BLOCK_PALOS_SUELO, bx, by, bz);
@@ -39428,11 +39688,68 @@ const ModeloItem3D::Malla& modeloInflado(const std::string& ruta, ModeloItem3D::
     ModeloItem3D::Malla m;
     if (SiluetaItem::leerAlpha(ruta.c_str(), opaco, w, h)) {
         int rw = 0, rh = 0;
-        const std::vector<unsigned char> chica = ModeloItem3D::reducir(opaco, w, h, g_item3dLod == 2 ? 10 : 32, rw, rh);
-        m = ModeloItem3D::construir(chica, rw, rh, ModeloItem3D::radioPara(forma, rw > rh ? rw : rh),
-                                     g_item3dLod == 0 ? 2 : 1);
+        // 2026-12-13: siempre a medio pixel (S=2). Con S=1 una linea de una
+        // celda de ancho (el mango lejano) tenia sus cuatro esquinas en el borde
+        // y salia PLANA, de grosor cero: de canto no se veia. Para no pagarlo en
+        // triangulos, el suelto cercano baja de 32 a 20 de lado.
+        const int lado = g_item3dLod == 2 ? 10 : (g_item3dLod == 1 ? 20 : 32);
+        const std::vector<unsigned char> chica = ModeloItem3D::reducir(opaco, w, h, lado, rw, rh);
+        m = ModeloItem3D::construir(chica, rw, rh, ModeloItem3D::radioPara(forma, rw > rh ? rw : rh), 2);
     }
     return cache.emplace(clave, std::move(m)).first->second;
+}
+
+// ⭐ LA TEXTURA DEL MODELO 3D, RELLENA (ModeloItem3D::rellenarTransparente).
+// Una por PNG, hecha la primera vez. Los pixeles transparentes toman el color
+// del opaco mas cercano: el modelo se dibuja macizo, sin prueba de alfa, y ni
+// el contorno ni el canto tienen agujeros. 0 si no se pudo leer (se usa la de
+// siempre).
+#ifndef GL_GENERATE_MIPMAP
+#define GL_GENERATE_MIPMAP 0x8191      // OpenGL 1.4 (el gl.h de Windows se quedo en 1.1)
+#endif
+#ifndef GL_CLAMP_TO_EDGE
+#define GL_CLAMP_TO_EDGE 0x812F        // OpenGL 1.2
+#endif
+GLuint texturaModelo3D(const std::string& ruta) {
+    static std::unordered_map<std::string, GLuint> cache;
+    auto it = cache.find(ruta);
+    if (it != cache.end()) return it->second;
+    GLuint tex = 0;
+    int w = 0, h = 0, canales = 0;
+    stbi_set_flip_vertically_on_load(false);
+    unsigned char* datos = stbi_load(ruta.c_str(), &w, &h, &canales, 4);
+    stbi_set_flip_vertically_on_load(true);
+    if (datos && w > 0 && h > 0) {
+        std::vector<unsigned char> rgba(datos, datos + (size_t)w * h * 4);
+        ModeloItem3D::rellenarTransparente(rgba, w, h);
+        // Las texturas enormes (1536 de lado) no hacen falta tan grandes en un item.
+        while (w > 512 || h > 512) {
+            const int nw = (std::max)(1, w / 2), nh = (std::max)(1, h / 2);
+            std::vector<unsigned char> chica((size_t)nw * nh * 4);
+            for (int y = 0; y < nh; ++y)
+                for (int x = 0; x < nw; ++x)
+                    for (int c = 0; c < 4; ++c) {
+                        int s = 0;
+                        for (int dy = 0; dy < 2; ++dy)
+                            for (int dx = 0; dx < 2; ++dx)
+                                s += rgba[(((size_t)(std::min)(h - 1, y * 2 + dy)) * w + (std::min)(w - 1, x * 2 + dx)) * 4 + c];
+                        chica[((size_t)y * nw + x) * 4 + c] = (unsigned char)(s / 4);
+                    }
+            rgba.swap(chica); w = nw; h = nh;
+        }
+        glGenTextures(1, &tex);
+        glBindTexture(GL_TEXTURE_2D, tex);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba.data());
+        if (g_textureManager) g_textureManager->bindForUI(0);
+        else glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    if (datos) stbi_image_free(datos);
+    return cache.emplace(ruta, tex).first->second;
 }
 
 // ============================================================================
@@ -39892,6 +40209,8 @@ void dibujarItem3DDirecto(BlockType tipoItem, float luzIt, bool enMano) {
                     siluetaPNG = "Textures/Items/Daga de Obsidiana.png"; break;
                 case BLOCK_PINA_PINO:
                     siluetaPNG = "Textures/Items/Pina de Pino.png"; break;
+                case BLOCK_HOJA_ARBOL:
+                    siluetaPNG = "Textures/Items/Hoja de arbol.png"; break;
                 case BLOCK_PEDAZO_BARRO:
                     siluetaPNG = "Textures/Items/Pedazo de barro.png"; break;
                 case BLOCK_PEDAZO_ARCILLA:
@@ -39956,7 +40275,7 @@ void dibujarItem3DDirecto(BlockType tipoItem, float luzIt, bool enMano) {
                     siluetaPNG = "Textures/Blocks/Penca de Maguey.png"; break;
                 case BLOCK_IXTLE_PUNTA:
                 case BLOCK_MAGUEY_PUNTA:
-                    siluetaPNG = "Textures/Blocks/Puntas de Maguey.png"; break;
+                    siluetaPNG = "Textures/Blocks/Penca de Maguey.png"; break;
                 case BLOCK_PENCA_AGAVE_AZUL:
                 case BLOCK_AGAVE_AZUL_PENCA:
                     siluetaPNG = "Textures/Blocks/Maguey de Tequilana azulado.png"; break;
@@ -39997,7 +40316,7 @@ void dibujarItem3DDirecto(BlockType tipoItem, float luzIt, bool enMano) {
                 case BLOCK_FLOR_DALIA:
                     siluetaPNG = "Textures/Items/Dalia.png"; break;
                 case BLOCK_AGAVE_AZUL_PUNTA:
-                    siluetaPNG = "Textures/Blocks/punta de Maguey de Tequilana azul.png"; break;
+                    siluetaPNG = "Textures/Blocks/Maguey de Tequilana azulado.png"; break;
 
                 // --- CACTUS: nopal y sus productos, y las tunas ---
                 //
@@ -40070,10 +40389,13 @@ void dibujarItem3DDirecto(BlockType tipoItem, float luzIt, bool enMano) {
                               : Forma::REDONDO;
                     const ModeloItem3D::Malla& mi = modeloInflado(ruta, forma);
                     if (mi.valido) {
-                        const GLuint tex = (GLuint)g_itemTextures.resolve((int)t);
+                        // 2026-12-13: con su textura RELLENA y sin prueba de alfa (ver
+                        // texturaModelo3D): la silueta la pone la geometria, sin agujeros.
+                        const GLuint texRellena = texturaModelo3D(ruta);
+                        const GLuint tex = texRellena ? texRellena : (GLuint)g_itemTextures.resolve((int)t);
                         if (g_textureManager) g_textureManager->bindForUI(tex);
-                        glEnable(GL_ALPHA_TEST);
-                        glAlphaFunc(GL_GREATER, 0.1f);
+                        if (texRellena) glDisable(GL_ALPHA_TEST);
+                        else { glEnable(GL_ALPHA_TEST); glAlphaFunc(GL_GREATER, 0.1f); }
                         float sx = scale, sy = scale;
                         if (mi.ancho > mi.alto) sy = scale * (float)mi.alto / (float)mi.ancho;
                         else if (mi.alto > mi.ancho) sx = scale * (float)mi.ancho / (float)mi.alto;
@@ -40686,6 +41008,7 @@ void prewarmItemTextures() {
         { BLOCK_LANZA_PEDERNAL, "Lanza de pedernal afilado.png"                  },
         { BLOCK_DAGA_OBSIDIANA, "Daga de Obsidiana.png"                          },
         { BLOCK_PINA_PINO,      "Pina de Pino.png"                               },
+        { BLOCK_HOJA_ARBOL,     "Hoja de arbol.png"                              },
         // Lo que sale del horno.
         { BLOCK_LINGOTE_COBRE,  "Lingote de cobre.png"                           },
         { BLOCK_LINGOTE_ZINC,   "Lingote de zinc.png"                            },
@@ -42165,6 +42488,18 @@ void actualizarBloquesCayendo(GameState* state, float deltaTime) {
         }
 
         const BlockType enDestino = world.getBlock(celdaX, celdaAbajo, celdaZ);
+        // ⭐ EL CHAPUZON DEL BLOQUE QUE CAE (Chapuzon.h): un bloque entero de
+        // 60 cm, con su masa de verdad (granito 572 kg, nieve 21 kg). Y dentro
+        // del agua, el agua lo frena (arrastre ~800 veces el del aire).
+        if (esAguaCualquiera(enDestino)) {
+            const int celdaAntes = (int)floorf(b.y);
+            if (celdaAntes != celdaAbajo && !esAguaCualquiera(world.getBlock(celdaX, celdaAntes, celdaZ)))
+                chapuzonEn(b.x + 0.5f, (float)celdaAbajo + 0.5f, b.z + 0.5f,
+                           Chapuzon::Cuerpo{ Fisica::densidadDe(b.tipo), Fisica::masaDe(b.tipo) },
+                           b.velocidad * Fisica::LADO_M);
+            const float tope = Fisica::densidadDe(b.tipo) > 1000.0f ? 4.0f : 1.0f;     // bloques/s dentro del agua
+            if (b.velocidad > tope) b.velocidad = tope + (b.velocidad - tope) * std::exp(-6.0f * deltaTime);
+        }
         if (enDestino != BLOCK_AIR && enDestino != BLOCK_WATER &&
             enDestino != BLOCK_LAVA) {
             // Choca: se queda en la celda de encima.
@@ -44643,6 +44978,7 @@ bool isPlaceableItem(BlockType type) {
         case BLOCK_LANZA_PEDERNAL:
         case BLOCK_DAGA_OBSIDIANA:
         case BLOCK_PINA_PINO:       // La pina - item puro
+        case BLOCK_HOJA_ARBOL:      // La hoja de arbol - item puro (no se coloca: no se multiplica)
         case BLOCK_PEDAZO_ARCILLA:  // Se deja en el suelo (seTiraAlColocar), no se coloca como bloque
         case BLOCK_HACHA_COBRE:     // Herramientas de cobre
         case BLOCK_PICO_COBRE:
@@ -56465,27 +56801,80 @@ static bool corrienteDeLiquidoMundo(World* w, int x, int y, int z, float& vx, fl
     return m.corriente(x, y, z, vx, vz);
 }
 
+// ⭐ EL CHAPUZON (Chapuzon.h). PEDIDO (2026-12-13): "dependiendo de cuantos
+// bloques de agua en el radio del item o bloque caiga, dara un nivel de
+// salpicar particulas de agua y dar espuma [...] su densidad y peso".
+// Cuenta el agua en una esfera de radio 2 alrededor del punto donde entra y
+// le pide a Chapuzon cuantas gotas, con que fuerza, que abanico y cuanta
+// espuma. `velocidadMs` en metros por segundo.
+void chapuzonEn(float x, float y, float z, const Chapuzon::Cuerpo& c, float velocidadMs) {
+    if (!g_gameState || !opSi(Opciones::ESPUMA)) return;
+    const Vec3 pj = g_gameState->player.position;
+    const float dx = x - pj.x, dz = z - pj.z;
+    if (dx * dx + dz * dz > 64.0f * 64.0f) return;         // nadie lo ve: no se gasta
+    MundoDeEspuma m{ g_gameState->world };
+    const int cx = (int)std::floor(x), cy = (int)std::floor(y), cz = (int)std::floor(z);
+    // El punto de entrada: la celda de agua de esa columna mas alta cerca de `y`.
+    int sy = cy;
+    if (!m.esAgua(cx, sy, cz)) { if (m.esAgua(cx, sy - 1, cz)) --sy; else if (m.esAgua(cx, sy - 2, cz)) sy -= 2; else return; }
+    while (m.esAgua(cx, sy + 1, cz) && sy < cy + 3) ++sy;
+    int celdas = 0;
+    const int R = Chapuzon::RADIO_AGUA;
+    for (int ix = -R; ix <= R; ++ix)
+        for (int iy = -R; iy <= R; ++iy)
+            for (int iz = -R; iz <= R; ++iz)
+                if (ix * ix + iy * iy + iz * iz <= R * R && m.esAgua(cx + ix, sy + iy, cz + iz)) ++celdas;
+    const Chapuzon::Salpicadura s = Chapuzon::calcular(c, velocidadMs, celdas);
+    if (s.gotas <= 0) return;
+    const float mas = opF(Opciones::SALPICADURA);           // PARTICULAS > SALPICADURAS
+    const float ys = (float)sy + m.altura(cx, sy, cz) + 0.03f;
+    // El abanico: lo ligero abre ancho y bajo; lo denso levanta la columna.
+    const int nGotas = (int)std::lround((float)s.gotas * mas);
+    const float radio = 0.15f + 0.55f * s.abertura;
+    for (int k = 0; k < nGotas; ++k) {
+        const float a = g_espuma.entre(0.0f, 6.2831853f), r = g_espuma.entre(0.0f, radio);
+        g_espuma.salpicar(x + std::cos(a) * r, ys, z + std::sin(a) * r, 1, s.fuerza * (0.6f + 0.8f * s.abertura));
+        if (!g_espuma.motas.empty() && g_espuma.motas.back().gota)
+            g_espuma.motas.back().vy *= 1.0f + 0.8f * (1.0f - s.abertura) * s.fuerza;     // la columna sube
+    }
+    const int nEspuma = (int)std::lround((float)s.espuma * mas);
+    for (int k = 0; k < nEspuma; ++k) {
+        const float a = g_espuma.entre(0.0f, 6.2831853f), r = g_espuma.entre(0.1f, 0.4f + 0.8f * s.abertura * s.intensidad);
+        g_espuma.copo(x + std::cos(a) * r, ys, z + std::sin(a) * r,
+                      std::cos(a) * 0.5f * s.intensidad, std::sin(a) * 0.5f * s.intensidad);
+    }
+}
+
 void actualizarEspuma(float dt) {
     if (!g_gameState) return;
     if (!opSi(Opciones::ESPUMA)) { g_espuma.motas.clear(); return; }   // NADO > ESPUMA
     MundoDeEspuma m{ g_gameState->world };
     const Vec3 pj = g_gameState->player.position;
-    // EL CHAPUZON: al caer al agua salpica, mas cuanto mas deprisa entra.
+    // EL CHAPUZON DEL JUGADOR: 70 kg y densidad de cuerpo humano (Chapuzon.h).
     {
         static bool piesEnAgua = false;
         const int ax = (int)std::floor(pj.x), ay = (int)std::floor(pj.y + 0.2f), az = (int)std::floor(pj.z);
         const bool ahora = m.esAgua(ax, ay, az);
         const float cae = -g_gameState->player.velocity.y;
-        if (ahora && !piesEnAgua && cae > 2.5f && !g_gameState->player.isFlying) {
-            const float fuerza = cae > 10.0f ? 1.0f : cae / 10.0f;
-            const float ys = (float)ay + m.altura(ax, ay, az) + 0.03f;
-            const float mas = opF(Opciones::SALPICADURA);      // PARTICULAS > SALPICADURAS
-            g_espuma.salpicar(pj.x, ys, pj.z, (int)std::lround((4 + (int)(14.0f * fuerza)) * mas), 0.4f + 0.6f * fuerza);
-            for (int k = 0; k < (int)std::lround((2 + (int)(4.0f * fuerza)) * mas); ++k)
-                g_espuma.copo(pj.x + g_espuma.entre(-0.5f, 0.5f), ys, pj.z + g_espuma.entre(-0.5f, 0.5f),
-                              g_espuma.entre(-0.4f, 0.4f), g_espuma.entre(-0.4f, 0.4f));
-        }
+        if (ahora && !piesEnAgua && cae > 2.5f && !g_gameState->player.isFlying)
+            chapuzonEn(pj.x, (float)ay, pj.z, Chapuzon::jugador(), cae * Fisica::LADO_M);
         piesEnAgua = ahora;
+    }
+    // Y EL DE LOS PECARIES (25 kg): el que cae al agua tambien salpica.
+    if (g_gameState->pecaries) {
+        static std::vector<unsigned char> enAguaAntes;
+        const auto& ag = g_gameState->pecaries->agentes();
+        if (enAguaAntes.size() != ag.size()) enAguaAntes.assign(ag.size(), 1);   // al cambiar la lista, nadie salpica
+        for (size_t i = 0; i < ag.size(); ++i) {
+            const auto& a = ag[i];
+            const float ddx = a.x - pj.x, ddz = a.z - pj.z;
+            if (ddx * ddx + ddz * ddz > 48.0f * 48.0f) { enAguaAntes[i] = 1; continue; }
+            const int ix = (int)std::floor(a.x), iy = (int)std::floor(a.y + 0.1f), iz = (int)std::floor(a.z);
+            const bool ahora = m.esAgua(ix, iy, iz);
+            if (ahora && !enAguaAntes[i] && a.vy < -1.5f)
+                chapuzonEn(a.x, (float)iy, a.z, Chapuzon::pecari(), -a.vy * Fisica::LADO_M);
+            enAguaAntes[i] = ahora ? 1 : 0;
+        }
     }
     g_espuma.reloj = (float)std::fmod(glfwGetTime(), 3600.0);       // la misma hora que g_tiempoDeOla
     g_espuma.sembrar(m, pj.x, pj.y, pj.z, dt);
@@ -58332,10 +58721,22 @@ int main() {
                     static const BlockType COSAS[7] = { BLOCK_PINA_PINO, BLOCK_PEDAZO_BARRO, BLOCK_LADRILLO_BARRO,
                                                         BLOCK_PEDAZO_ARCILLA, BLOCK_NOPAL_FRUTO, BLOCK_PINA_PINO,
                                                         BLOCK_LADRILLO_BARRO };
-                    for (int i = 0; i < 7; ++i) {
-                        const float k = (float)(i - 3) * 0.75f;
+                    // =2: las HERRAMIENTAS (2026-12-13, para revisar sus modelos).
+                    static const BlockType HERR[9] = { BLOCK_PICO_PIEDRA, BLOCK_HACHA_PIEDRA, BLOCK_MARTILLO_PIEDRA,
+                                                       BLOCK_PALA_PIEDRA, BLOCK_LANZA_PIEDRA, BLOCK_PICO_COBRE,
+                                                       BLOCK_HACHA_COBRE, BLOCK_PICO_PEDERNAL, BLOCK_DAGA_OBSIDIANA };
+                    const bool herr = atoi(getenv("VOXELWORLD_BENCH_ITEMS")) == 2;
+                    const int nCosas = herr ? 9 : 7;
+                    for (int i = 0; i < nCosas; ++i) {
+                        const float k = (float)(i - nCosas / 2) * (herr ? 0.55f : 0.75f);
                         g_gameState->dejarItem(Vec3(pj.x + f.x * 2.2f + lado.x * k, pj.y + 1.2f,
-                                                    pj.z + f.z * 2.2f + lado.z * k), COSAS[i]);
+                                                    pj.z + f.z * 2.2f + lado.z * k), herr ? HERR[i] : COSAS[i]);
+                    }
+                    // VOXELWORLD_BENCH_MANO=id: ese item en la mano (la casilla elegida).
+                    if (const char* mano = getenv("VOXELWORLD_BENCH_MANO")) {
+                        InventorySlot& s = g_gameState->inventory.slots[(size_t)g_gameState->inventory.selectedSlot];
+                        s.blockType = (BlockType)atoi(mano);
+                        s.count = 1;
                     }
                 }
             }
@@ -58410,6 +58811,40 @@ int main() {
                         benchFijoPitch = -14.0f;
                         benchFijoHasta = glfwGetTime() + 6.0;
                         benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 0.7);
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'V') {
+                        // LA VEGETACION 3D (2026-12-13): una explanada de pasto en
+                        // alto (lejos del agua), una fila de flores de las cuatro
+                        // especies y tres arboles (encino, pino, mezquite), para
+                        // fotografiar las flores y las hojas 3D (Flora3D.h, Follaje3D.h).
+                        World& w = g_gameState->world;
+                        const int cx = bx + 9, cz = bz, base = by + 12;
+                        for (int dx = -11; dx <= 10; ++dx)
+                            for (int dz = -11; dz <= 11; ++dz)
+                                for (int dy = -1; dy <= 14; ++dy) {
+                                    const BlockType q = dy == -1 ? BLOCK_STONE : (dy == 0 ? BLOCK_GRASS : BLOCK_AIR);
+                                    if (w.getBlock(cx + dx, base + dy, cz + dz) != q) w.setBlock(cx + dx, base + dy, cz + dz, q);
+                                }
+                        for (int k = 0; k < 8; ++k)
+                            w.setBlock(cx - 4, base + 1, cz - 7 + 2 * k,
+                                       Compuesto::Flor::crear((uint16_t)(k & 3), Compuesto::Flor::ABIERTA, (uint16_t)(k * 5 & 15)));
+                        const BlockType HOJAS[3] = { BLOCK_LEAVES_ENCINO, BLOCK_LEAVES, BLOCK_LEAVES_MEZQUITE };
+                        for (int a = 0; a < 3; ++a) {
+                            const int tx = cx + 3, tz = cz - 7 + 7 * a;
+                            for (int dy = 1; dy <= 4; ++dy) w.setBlock(tx, base + dy, tz, BLOCK_WOOD);
+                            for (int dx = -3; dx <= 3; ++dx)
+                                for (int dy = -2; dy <= 3; ++dy)
+                                    for (int dz = -3; dz <= 3; ++dz) {
+                                        if (dx * dx + dy * dy + dz * dz > 8) continue;
+                                        if (dx == 0 && dz == 0 && dy <= 0) continue;
+                                        w.setBlock(tx + dx, base + 5 + dy, tz + dz, HOJAS[a]);
+                                    }
+                        }
+                        benchFijoPos = Vec3((float)bx + 0.5f, (float)base + 3.0f, (float)bz + 0.5f);
+                        benchFijoYaw = 270.0f;
+                        benchFijoPitch = getenv("VOXELWORLD_BENCH_PICADO") ? (float)atof(getenv("VOXELWORLD_BENCH_PICADO")) : -4.0f;
+                        benchFijoHasta = glfwGetTime() + 14.0;
+                        benchFotoEn = glfwGetTime() + 10.0;
+                        std::cout << "[BENCH] vegetacion 3D en " << cx << "," << base << "," << cz << std::endl;
                     } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'N') {
                         // Dos nopales de Castilla sobre una explanada de pasto,
                         // para fotografiar el cubo, las espinas y las tunas.
@@ -60818,6 +61253,11 @@ int main() {
                     caja(it.position.x, it.position.y + 0.14f, it.position.z, 0.14f, 0.14f, 0.14f, giro);
                 }
             }
+            // ⭐ 2026-12-13: Y LOS BLOQUES QUE CAEN (arena, grava, lo que se suelta).
+            // PEDIDO: "que reaccionen al viento y a las entidades, items, bloques
+            // sueltos": el pasto, las flores y las hojas 3D se apartan a su paso.
+            for (const Fisica::BloqueCayendo& b : g_bloquesCayendo)
+                caja(b.x + 0.5f, b.y + 0.5f, b.z + 0.5f, 0.5f, 0.5f, 0.5f, 0.0f);
             // Los mas cercanos primero (el jugador, a distancia 0, siempre entra).
             const size_t n = (std::min)(cand.size(), (size_t)24);
             std::partial_sort(cand.begin(), cand.begin() + n, cand.end(),

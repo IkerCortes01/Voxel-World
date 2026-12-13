@@ -163,6 +163,8 @@ uniform vec2 uOla;
 // La mata de pasto que se mueve (ver main).
 uniform float uCapaMata;      // la capa de su textura en el array; -1 = no hay
 uniform float uCapaHoja;      // la de las briznas 3D (#hoja_pasto); -1 = no hay
+uniform float uCapaFlora;     // el atlas de las flores 3D (render/Flora3D.h); -1 = no hay
+uniform float uCapaFollaje;   // el de las hojas de los arboles (render/Follaje3D.h); -1 = no hay
 uniform float uTiempoMata;
 uniform int   uNumEmpuje;
 uniform vec4  uEmpuje[16];    // quien la aparta: xyz y radio (radio < 0: esfera, el cuerpo hueso a hueso)
@@ -189,10 +191,20 @@ void main() {
     // la brizna (v: 0 base, 1 punta) al cuadrado: se curva como una hoja de
     // verdad, no se inclina rigida. Rafagas que viajan por el campo + temblor
     // propio de cada brizna. Y lo que pasa la aparta y la aplasta.
+    // 2026-12-13: Y LAS FLORES 3D (Flora3D.h). Su UV es del atlas, asi que el
+    // peso del viento (0 suelo .. 1 lo mas alto) viaja en la parte ENTERA de
+    // la U (1..15) y se quita aqui, antes de muestrear.
+    float pesoFlora = -1.0;
+    if ((uCapaFlora >= 0.0 && abs(aCapa - uCapaFlora) < 0.5) ||
+        (uCapaFollaje >= 0.0 && abs(aCapa - uCapaFollaje) < 0.5)) {
+        float cod = floor(aUV.x);
+        uv.x -= cod;
+        pesoFlora = clamp((cod - 1.0) / 14.0, 0.0, 1.0);
+    }
     bool esMata = (uCapaMata >= 0.0 && abs(aCapa - uCapaMata) < 0.5) ||
-                  (uCapaHoja >= 0.0 && abs(aCapa - uCapaHoja) < 0.5);
+                  (uCapaHoja >= 0.0 && abs(aCapa - uCapaHoja) < 0.5) || pesoFlora >= 0.0;
     if (esMata) {
-        float h = clamp(aUV.y, 0.0, 1.0);
+        float h = pesoFlora >= 0.0 ? pesoFlora : clamp(aUV.y, 0.0, 1.0);
         float w2 = h * h;
         vec2 dirViento = vec2(0.82, 0.57);
         float rafaga = 0.5 + 0.5 * sin(dot(aPos.xz, dirViento) * 0.21 - uTiempoMata * 1.4);
@@ -444,7 +456,7 @@ void main() {
 struct ProgramaTerreno {
     GLuint id = 0;
     GLint uTexturas = -1, uScroll = -1, uRecorte = -1, uOla = -1;
-    GLint uCapaHoja = -1;
+    GLint uCapaHoja = -1, uCapaFlora = -1, uCapaFollaje = -1;
     GLint uCapaMata = -1, uTiempoMata = -1, uNumEmpuje = -1, uEmpuje = -1;
     GLint uNieblaColor = -1, uNieblaIni = -1, uNieblaFin = -1;
     GLint uNieblaModo = -1, uNieblaDensidad = -1;
@@ -571,6 +583,8 @@ inline ProgramaTerreno crearPrograma(bool conRecorte = true) {
     p.uRecorte     = pglGetUniformLocation(prog, "uRecorte");
     p.uCapaMata    = pglGetUniformLocation(prog, "uCapaMata");
     p.uCapaHoja    = pglGetUniformLocation(prog, "uCapaHoja");
+    p.uCapaFlora   = pglGetUniformLocation(prog, "uCapaFlora");
+    p.uCapaFollaje = pglGetUniformLocation(prog, "uCapaFollaje");
     p.uTiempoMata  = pglGetUniformLocation(prog, "uTiempoMata");
     p.uNumEmpuje   = pglGetUniformLocation(prog, "uNumEmpuje");
     p.uEmpuje      = pglGetUniformLocation(prog, "uEmpuje");

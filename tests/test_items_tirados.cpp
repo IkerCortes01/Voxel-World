@@ -217,5 +217,5 @@ TEST_CASE("Items tirados: el nopal y el maguey se dejan como item, no como bloqu
     // La fisica recibe el mundo de verdad, al jugador y a los animales.
     CHECK(src.find("return celdaParaItem(x, y, z); },") != std::string::npos);
     CHECK(src.find("for (const auto& a : pecaries->agentes()) {") != std::string::npos);
-    CHECK(src.find("empujan.data(), (int)empujan.size());") != std::string::npos);
+    CHECK(src.find("empujan.data(), (int)empujan.size(),") != std::string::npos);      // y el agua (2026-12-13)
 }

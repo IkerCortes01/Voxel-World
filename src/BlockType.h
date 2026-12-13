@@ -1037,7 +1037,14 @@ enum BlockType {
     // como modelo 3D tirado por el mundo, cerca de arboles sera comun verlos".
     // Es un guijarro de madera: de 1 a 4 palos 3D tumbados, y al recogerlo da
     // tantos BLOCK_STICK como palos se ven. No sale en el creativo.
-    BLOCK_PALOS_SUELO                // 326
+    BLOCK_PALOS_SUELO,               // 326
+    // ⭐ 2026-12-13: LA HOJA DE ARBOL, item. PEDIDO: "al romperlo dara los
+    // items de hojas y ramas, si en el modelo se ve X cantidad de hojas y X
+    // cantidad de palos, al romperlos, los dara". Cada ramillete que se ve en
+    // la copa 3D (render/Follaje3D.h) es una de estas al romperla. Es un item:
+    // NO se coloca (si fuera el bloque de hojas, romper uno daria siete y se
+    // podrian multiplicar).
+    BLOCK_HOJA_ARBOL                 // 327
 };
 
 // ============================================================================
@@ -3915,7 +3922,7 @@ inline int desgasteHerramienta(BlockType herramienta, BlockType bloque) {
 // ve hasta que alguien recarga un mundo. Por eso hay un test que ata este
 // valor al ultimo del enum (test_agave_azul.cpp), para que la proxima vez que
 // se olvide falle el build de tests en vez de salir a produccion.
-constexpr int BLOCK_TYPE_MAX = BLOCK_PALOS_SUELO;
+constexpr int BLOCK_TYPE_MAX = BLOCK_HOJA_ARBOL;
 
 // ============================================================================
 //  CARAS OCULTAS Y VISION DEL INTERIOR

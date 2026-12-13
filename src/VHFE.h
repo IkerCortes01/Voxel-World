@@ -122,7 +122,9 @@ public:
     Estadisticas est;
     int liquidoActual = AGUA_DULCE;
 
-    int celdasActivas() const { return (int)cola.size(); }
+    int celdasActivas() const { return (int)(cola.size() + (ahora.size() - olaPos)); }
+    // ¿Hay una ola (un paso repartido en tandas, ver `tanda`) a medias?
+    bool olaEnCurso() const { return olaPos < ahora.size(); }
     int regionesActivas() const { return (int)indice.size(); }
     int regionesReservadas() const { return (int)pool.size(); }
     size_t memoria() const {
@@ -149,7 +151,7 @@ public:
     }
     // Olvidarlo todo (al cambiar de mundo).
     void vaciar() {
-        cola.clear(); ahora.clear(); indice.clear(); libres.clear();
+        cola.clear(); ahora.clear(); olaPos = 0; indice.clear(); libres.clear();
         ultimoPuesto = -1;
         for (size_t i = 0; i < pool.size(); ++i) { pool[i].usada = false; libres.push_back((int)i); }
     }
@@ -198,7 +200,49 @@ public:
         }
         est.pasos += hechas;
         ++tic;
+        ahora.clear();
+        olaPos = 0;
         liberarVacias();
+        return hechas;
+    }
+
+    // -----------------------------------------------------------------------
+    // ⭐ UN PASO EN TANDAS: EL AGUA AL RITMO DE MINECRAFT (2026-12-13)
+    // -----------------------------------------------------------------------
+    // PEDIDO: "debe ser a la velocidad que va por ejemplo el codigo de agua de
+    // minecraft". En Minecraft el agua avanza UN bloque cada 5 ticks (0,25 s):
+    // 4 bloques por segundo, de lado y al caer. Aqui un paso mueve el frente
+    // una celda, asi que el juego da un paso cada 0,25 s. Pero un paso de una
+    // inundacion son miles de celdas: si se hiciera de golpe cada 0,25 s
+    // seria un tiron. `tanda` hace el MISMO paso (la misma ola de celdas, las
+    // que estaban despiertas al empezarlo) en trozos de `maximo`, repartidos en
+    // los fotogramas que haga falta; las que se despiertan mientras esperan a
+    // la ola siguiente. Asi el frente va a 4 bloques por segundo por mucho que
+    // se trocee, y el coste por fotograma tiene tope.
+    // Devuelve las celdas procesadas; `acabada` dice si la ola termino.
+    template <class M>
+    int tanda(M& m, int maximo, bool& acabada) {
+        if (olaPos >= ahora.size()) {               // empieza una ola nueva
+            ahora.clear();
+            ahora.swap(cola);
+            olaPos = 0;
+        }
+        int hechas = 0;
+        const size_t n = ahora.size();
+        while (olaPos < n && hechas < maximo) {
+            const Celda c = ahora[olaPos++];
+            dormirBit(c.x, c.y, c.z);
+            if (!m.cargado(c.x, c.z)) continue;
+            if (celda(m, c.x, c.y, c.z)) ++hechas;
+        }
+        est.pasos += hechas;
+        acabada = olaPos >= n;
+        if (acabada) {
+            ahora.clear();
+            olaPos = 0;
+            ++tic;
+            liberarVacias();
+        }
         return hechas;
     }
 
@@ -244,6 +288,7 @@ private:
     std::vector<Celda> cola, ahora;
     std::vector<uint64_t> porLiberar;
     uint32_t tic = 0;
+    size_t olaPos = 0;                  // por donde va la ola en curso (ver `tanda`)
     uint64_t ultimaClave = 0;           // la ultima region pedida (ahorra la busqueda)
     int ultimoPuesto = -1;
 
@@ -405,6 +450,18 @@ private:
         // cuando ya se ha igualado, se pasa, vuelve... y hace olas que se
         // amortiguan solas. Es el modelo de aguas someras por columnas.
         const bool apoyo = v > 0 && apoyada(m, x, y, z);
+        // ⭐ LA PROFUNDIDAD: ¿HACIA DONDE ESTA LA CAIDA MAS CERCANA? (2026-12-13)
+        // PEDIDO: "analizara [...] la profundidad, analiza a cuantos bloques o
+        // desniveles esta para crear una cascada o una corriente en -Y". Como
+        // en Minecraft, el agua apoyada de la superficie mira hasta ALCANCE_CAIDA
+        // celdas en cada direccion buscando un hueco por donde caer, y corre
+        // hacia el mas cercano: hace corriente hacia el borde y, al llegar, la
+        // cascada. Hacia ahi, ni la tension superficial la para (una lamina
+        // sigue hasta el labio y cae). Solo la superficie: en el fondo de un
+        // lago no hay nada que buscar y es donde estan casi todas las celdas.
+        int distCaida[4] = { 99, 99, 99, 99 };
+        int caidaMin = 99;
+        if (apoyo && m.volumen(x, y + 1, z) <= 0) caidaMin = buscarCaidas(m, x, y, z, distCaida);
         const int giro = (int)((uint32_t)(x * 7 + z * 13 + y * 3) + tic) & 3;
         for (int q = 0; q < 4; ++q) {
             const int d = (q + giro) & 3;
@@ -439,13 +496,21 @@ private:
                 if (a == 0 && (dif >= 2 || dif <= -2)) a = dif > 0 ? 1 : -1;
                 f += a;
             }
-            if (dif < 2 && dif > -2 && f <= 1 && f >= -1) f = 0;              // en calma
+            // Hacia la caida mas cercana: corriente cuesta abajo (mas cuanto mas cerca).
+            const bool haciaCaida = caidaMin < 99 && distCaida[d] == caidaMin && apoyo && apoyoA && v > 0;
+            if (haciaCaida && f >= 0) {
+                const int empuje = v / (2 + 2 * caidaMin);
+                f += empuje > 1 ? empuje : 1;
+            }
+            // (El labio de una cascada nunca esta "en calma": la ultima gota tambien cae.)
+            const bool labio = apoyo && !apoyoA;
+            if (!haciaCaida && !labio && dif < 2 && dif > -2 && f <= 1 && f >= -1) f = 0;  // en calma
             // HISTERESIS: una cara parada no arranca por un desnivel minimo (menos de
             // 5/256, milimetros). Sin esto dos celdas casi iguales se pasaban una
             // gota la una a la otra sin fin: el agua no se dormia nunca y el chunk
             // se remallaba una y otra vez (se veia parpadear la superficie).
-            if (parada && apoyo && apoyoA && dif < 5 && dif > -5) f = 0;
-            if (f > 0 && va == 0 && v <= (int)L.pelicula && apoyoA) f = 0;    // una lamina no se extiende
+            if (!haciaCaida && parada && apoyo && apoyoA && dif < 5 && dif > -5) f = 0;
+            if (!haciaCaida && f > 0 && va == 0 && v <= (int)L.pelicula && apoyoA) f = 0;    // una lamina no se extiende
             if (f < 0 && v == 0 && va <= (int)L.pelicula) f = 0;
             if (f < 0 && !apoyoA) f = 0;
             if (f > 0) {
@@ -491,6 +556,26 @@ private:
         }
         region(x, y, z).quieta[i] = (uint8_t)quieta;
         return true;
+    }
+
+    // La distancia (1..ALCANCE_CAIDA) a la caida mas cercana en cada una de las
+    // cuatro direcciones (99 = no hay), en linea recta por celdas que dejan
+    // pasar el agua. Una caida es una celda sin apoyo: aire, o agua a medias,
+    // debajo. Devuelve la menor.
+    static constexpr int ALCANCE_CAIDA = 4;     // el de Minecraft
+    template <class M>
+    static int buscarCaidas(M& m, int x, int y, int z, int dist[4]) {
+        static const int LAT[4][2] = { {1, 0}, {0, 1}, {-1, 0}, {0, -1} };
+        int menor = 99;
+        for (int d = 0; d < 4; ++d) {
+            for (int s = 1; s <= ALCANCE_CAIDA; ++s) {
+                const int ax = x + LAT[d][0] * s, az = z + LAT[d][1] * s;
+                if (!m.cargado(ax, az) || !m.pasa(ax, y, az) || m.manantial(ax, y, az)) break;
+                if (!apoyada(m, ax, y, az)) { dist[d] = s; break; }
+            }
+            if (dist[d] < menor) menor = dist[d];
+        }
+        return menor;
     }
 
     // Recorre el agua conectada (pocas celdas) buscando donde hay menos carga.

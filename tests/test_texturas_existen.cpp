@@ -120,12 +120,12 @@ TEST_CASE("Texturas: las del maguey estan y con el nombre correcto") {
 
     const std::string dir = raiz + "resourcepacks/Textures/Blocks/";
     const char* DEL_MAGUEY[] = {
-        "Penca de Maguey.png",         // el cuerpo de la planta
-        "Puntas de Maguey.png",        // las espinas
-        "Maguei por dentro.png",       // el cajete abierto
-        "Tallo de Maguey en Pasto.png",
-        "Tallo de Maguey en arena.png",
-        "Aguamiel en el maguei.gif",   // el jugo
+        // 2026-12-13: las de 16x16 (puntas, por dentro, tallos, aguamiel) se
+        // borraron al pasar al pack HD; el maguey usa ahora estas.
+        "Penca de Maguey.png",                       // el cuerpo, las puntas y el cajete
+        "Tallo de Nopal de Castilla en Pasto.png",   // la base en pasto
+        "Tallo de Nopal de Castilla en arena.png",   // la base en arena
+        "Agua.gif",                                  // el jugo
     };
 
     for (const char* t : DEL_MAGUEY) {

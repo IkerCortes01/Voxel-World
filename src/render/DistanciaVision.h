@@ -141,9 +141,14 @@ inline float nieblaInicioFraccion(int barra) {
     // sea tan notoria y este muchisimo mas lejos". De 0.75-0.28 a 0.82-0.58, y
     // la curva en los shaders es suave (smoothstep): al principio del tramo casi
     // no tine, y solo cierra del todo en el borde de lo cargado.
-    if (b <= 16) return 0.82f;
+    // 2026-12-12, PEDIDO: "que entre mas lejanos mas difuminado se vea". La
+    // niebla arranca a poco mas de la mitad del radio (0.55, antes 0.82) y, con
+    // la curva suave de los shaders, va tinendo cada vez mas hasta fundir del
+    // todo en el borde: lo cercano nitido y lo lejano cada vez mas lavado, en vez
+    // de una cortina solo en el ultimo anillo. De barra 16 a 100, de 0.55 a 0.35.
+    if (b <= 16) return 0.55f;
     const float t = (float)(b - 16) / (float)(DISTANCIA_BARRA_MAX - 16);
-    return 0.82f - t * (0.82f - 0.58f);
+    return 0.55f - t * (0.55f - 0.35f);
 }
 
 inline float nieblaInicio(int barra, int radioReal) {

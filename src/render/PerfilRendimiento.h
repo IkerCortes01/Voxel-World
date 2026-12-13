@@ -276,7 +276,7 @@ inline Perfil perfilPara(NivelMaquina nivel, unsigned nucleos) {
             // 3 chunks de radio: se ve mas cerca, pero la niebla lo disimula y
             // el juego va fluido. Medido en la HD 4000: bajar de 5 a 4 ya daba
             // 118 FPS estables, y de 4 a 3 quita otro 44% de caras.
-            p.distanciaRender      = 3;
+            p.distanciaRender      = 4;   // 2026-12-12, PEDIDO: "aumenta el radio de chunks de render" (antes 3)
             p.fpsMinimo            = 60;
             p.presupuestoMalladoMs = 1.5f;
             p.fpsObjetivo          = 200;
@@ -287,7 +287,7 @@ inline Perfil perfilPara(NivelMaquina nivel, unsigned nucleos) {
             break;
 
         case NivelMaquina::BAJO:
-            p.distanciaRender      = 4;
+            p.distanciaRender      = 6;   // antes 4 (mismo pedido)
             p.fpsMinimo            = 60;
             p.presupuestoMalladoMs = 2.0f;
             p.fpsObjetivo          = 200;
@@ -296,7 +296,7 @@ inline Perfil perfilPara(NivelMaquina nivel, unsigned nucleos) {
             break;
 
         case NivelMaquina::MEDIO:
-            p.distanciaRender      = 6;
+            p.distanciaRender      = 9;   // antes 6
             p.fpsMinimo            = 90;
             p.presupuestoMalladoMs = 3.0f;
             p.fpsObjetivo          = 200;
@@ -308,7 +308,7 @@ inline Perfil perfilPara(NivelMaquina nivel, unsigned nucleos) {
         default:
             // Aqui si se abre la mano: es el caso de "y entre mejor sea la
             // computadora, ira mejor". Mas vista Y mas FPS a la vez.
-            p.distanciaRender      = 8;
+            p.distanciaRender      = 12;  // antes 8
             p.fpsMinimo            = 120;
             p.presupuestoMalladoMs = 5.0f;
             p.fpsObjetivo          = 200;

@@ -85,17 +85,20 @@ TEST_CASE("Difuminado: a 40 es leve, a 100 es fuerte") {
     const float f70  = nieblaInicioFraccion(70);
     const float f100 = nieblaInicioFraccion(100);
 
-    // En el rango normal la niebla casi no se nota: solo el ultimo cuarto.
-    CHECK(f16 >= 0.70f);
+    // 2026-12-12, PEDIDO: "que entre mas lejanos mas difuminado se vea": en el
+    // rango normal la bruma arranca a poco mas de la mitad del radio y crece
+    // hasta el borde. Lo de cerca (menos de la mitad) sigue nitido.
+    CHECK(f16 >= 0.50f);
+    CHECK(f16 <= 0.60f);
 
-    // A 40, ya se nota -- pero el terreno sigue leyendose en mas de la mitad.
+    // A 40, antes todavia.
     CHECK(f40 < f16);
-    CHECK(f40 > 0.45f);
+    CHECK(f40 > 0.40f);
 
     // A 70 y 100, el fondo es bruma.
     CHECK(f70 < f40);
     CHECK(f100 < f70);
-    CHECK(f100 <= 0.60f);   // 2026-12-06: "la niebla [...] muchisimo mas lejos" (antes 0.30)
+    CHECK(f100 <= 0.40f);
 }
 
 TEST_CASE("Difuminado: crece de forma continua, sin saltos") {

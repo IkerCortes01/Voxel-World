@@ -58,7 +58,50 @@ enum class StepMaterial {
     Snow,
     Dirt,       // tierra suelta y compacta
     Leaves,     // hojarasca y copas
+    // ⭐ 2026-12-12, PEDIDO: "mejores todos los sonidos, cada bloque con sus
+    // sonidos unicos". Cuatro materiales que antes caian en "pasto" o "piedra":
+    Clay,       // barro, arcilla y tierra mojada: blando, pegajoso, sordo
+    Glass,      // vidrio: agudo, quebradizo, con esquirlas que tintinean
+    Metal,      // lingotes y acero: resuena de verdad (parciales inarmonicos)
+    Ceramic,    // ladrillo, horno, mortero: barro cocido, seco y algo hueco
     COUNT
+};
+
+// ----------------------------------------------------------------------------
+// ⭐ UNA RESONANCIA DE RUIDO (paso banda de 2 polos, RBJ)
+// ----------------------------------------------------------------------------
+// PEDIDO 2026-12-12: "que sean mas de piedra real y no tanto de la herramienta".
+// La piedra sonaba a pico de metal porque su cuerpo era un SENO puro (420-980 Hz
+// con un chasquido de ruido blanco): un tono limpio es lo que hace una
+// herramienta o una campana, no una roca. Una roca es un solido denso,
+// heterogeneo y muy amortiguado: su "cuerpo" es RUIDO concentrado en una banda
+// ancha (Q 1,5-4) que muere en pocos milisegundos, sin altura definida.
+// Este filtro da eso: ruido -> banda centrada en `hz`, normalizado para que la
+// energia no dependa de lo estrecha que sea la banda.
+struct Banda {
+    float b0 = 0, b2 = 0, a1 = 0, a2 = 0, x1 = 0, x2 = 0, y1 = 0, y2 = 0, norma = 0;
+    Banda() = default;
+    Banda(float hz, float q, int sr) {
+        const float nyq = 0.5f * (float)sr;
+        if (hz > nyq * 0.92f) hz = nyq * 0.92f;
+        if (hz < 20.0f) hz = 20.0f;
+        if (q < 0.3f) q = 0.3f;
+        const float w0 = 6.2831853f * hz / (float)sr;
+        const float alfa = sinf(w0) / (2.0f * q);
+        const float a0 = 1.0f + alfa;
+        b0 = alfa / a0; b2 = -alfa / a0;
+        a1 = -2.0f * cosf(w0) / a0; a2 = (1.0f - alfa) / a0;
+        // Ruido blanco por una banda de ancho hz/q: su RMS cae con la raiz del
+        // ancho. Se compensa (con tope) para que la banda se oiga igual de
+        // fuerte sea ancha o estrecha.
+        norma = sqrtf(nyq * q / hz) * 0.55f;
+        if (norma > 14.0f) norma = 14.0f;
+    }
+    float operator()(float x) {
+        const float y = b0 * x + b2 * x2 - a1 * y1 - a2 * y2;
+        x2 = x1; x1 = x; y2 = y1; y1 = y;
+        return y * norma;
+    }
 };
 
 class FootstepSynth {
@@ -285,6 +328,9 @@ public:
             float cuerpoHz, cuerpoAmp, cuerpoCaida;
             float ruido;
             int fase;
+            // Resonancia de RUIDO (ver Banda): el cuerpo de lo que no tiene
+            // altura (piedra, barro, ladrillo). Caida = caida * cuerpoCaida.
+            float bandaHz = 0, bandaQ = 1, bandaAmp = 0;
         } p{ 60, 2, 40, 0.5f, 0.05f, 0.2f, 0, 5, 0.3f, 0, 0, 1, 1.0f, 1 };
         auto R = [&](float a, float b) { return rng.range(a, b); };
         const int tipo = (int)(rng.unit() * 3.0f) % 3;   // tres tipos por material
@@ -320,9 +366,45 @@ public:
                 else p = { R(40, 70), R(2, 6), R(30, 45), R(0.08f, 0.16f), R(0.004f, 0.01f), R(0.1f, 0.2f), 0, 5, 0, R(60, 110), R(0.10f, 0.22f), R(1.4f, 2.2f), 0.6f, 0 };
                 break;
             case StepMaterial::Stone:
-                if (tipo == 0) p = { R(40, 80), R(0.3f, 1), R(45, 70), R(0.55f, 0.85f), R(0.10f, 0.20f), R(0.5f, 0.9f), 0, 5, 0, R(150, 380), R(0.20f, 0.40f), R(1.6f, 2.6f), 0.5f, 0 };  // taconazo
-                else if (tipo == 1) p = { R(25, 55), R(2, 5), R(40, 70), R(0.60f, 0.85f), R(0.15f, 0.30f), R(0.05f, 0.15f), (int)R(2, 6), R(1, 3), R(0.15f, 0.3f), 0, 0, 1, 0.9f, 1 };   // roce de la suela
-                else p = { R(15, 35), R(0.3f, 1), R(70, 120), R(0.70f, 0.95f), R(0.20f, 0.35f), R(0.3f, 0.6f), 0, 5, 0, R(500, 1200), R(0.05f, 0.15f), R(2, 3.5f), 0.5f, 2 };  // la punta
+                // 2026-12-12: SIN SENOS. El taconazo era un tono de 150-380 Hz y la
+                // punta otro de 500-1200: sonaban a "tink" de metal. Ahora el golpe
+                // es un "toc" sordo (ruido en banda grave, muy amortiguado) y la
+                // suela arrastra arenilla sobre la roca.
+                if (tipo == 0) { p = { R(35, 70), R(0.4f, 1.2f), R(55, 85), R(0.35f, 0.60f), R(0.03f, 0.08f), R(0.15f, 0.30f), (int)R(1, 4), R(1, 2), R(0.10f, 0.20f), 0, 0, R(1.3f, 2.0f), 0.35f, 0 };
+                                 p.bandaHz = R(110, 300); p.bandaQ = R(1.4f, 2.6f); p.bandaAmp = R(0.55f, 0.85f); }      // taconazo sordo
+                else if (tipo == 1) { p = { R(30, 65), R(2, 6), R(35, 60), R(0.55f, 0.85f), R(0.12f, 0.25f), R(0.02f, 0.08f), (int)R(6, 16), R(0.8f, 2.0f), R(0.20f, 0.40f), 0, 0, 1, 0.7f, 1 };
+                                      p.bandaHz = R(2200, 4200); p.bandaQ = R(0.8f, 1.4f); p.bandaAmp = R(0.10f, 0.20f); }  // la suela raspa arenilla
+                else { p = { R(18, 40), R(0.4f, 1.2f), R(65, 110), R(0.45f, 0.75f), R(0.08f, 0.18f), R(0.08f, 0.20f), (int)R(2, 6), R(0.8f, 2), R(0.15f, 0.30f), 0, 0, R(1.5f, 2.5f), 0.4f, 2 };
+                       p.bandaHz = R(500, 1100); p.bandaQ = R(1.5f, 3.0f); p.bandaAmp = R(0.20f, 0.35f); }             // la punta
+                break;
+            case StepMaterial::Clay:
+                // Barro: el pie se hunde (ataque lento), succiona al despegar.
+                if (tipo == 0) { p = { R(60, 110), R(6, 14), R(18, 30), R(0.08f, 0.16f), R(0.003f, 0.010f), R(0.0f, 0.06f), 0, 5, 0, 0, 0, R(1.0f, 1.6f), 0.7f, 0 };
+                                 p.bandaHz = R(70, 160); p.bandaQ = R(1.2f, 2.0f); p.bandaAmp = R(0.45f, 0.70f); }       // se hunde
+                else if (tipo == 1) { p = { R(40, 90), R(3, 9), R(25, 45), R(0.20f, 0.38f), R(0.02f, 0.05f), 0.0f, (int)R(3, 10), R(3, 7), R(0.15f, 0.35f), 0, 0, 1, 0.8f, 1 };
+                                      p.bandaHz = R(250, 600); p.bandaQ = R(3.0f, 6.0f); p.bandaAmp = R(0.10f, 0.22f); }   // chapoteo pegajoso
+                else { p = { R(40, 80), R(8, 18), R(20, 35), R(0.25f, 0.45f), R(0.03f, 0.07f), 0.0f, 0, 5, 0, 0, 0, R(0.8f, 1.3f), 0.5f, 2 };
+                       p.bandaHz = R(350, 900); p.bandaQ = R(4.0f, 8.0f); p.bandaAmp = R(0.15f, 0.30f); }               // succion al despegar
+                break;
+            case StepMaterial::Glass:
+                if (tipo == 0) { p = { R(30, 60), R(0.3f, 0.8f), R(60, 95), R(0.55f, 0.85f), R(0.10f, 0.20f), R(0.25f, 0.45f), 0, 5, 0, R(1800, 3600), R(0.08f, 0.16f), R(1.2f, 2.0f), 0.35f, 0 };
+                                 p.bandaHz = R(250, 500); p.bandaQ = R(2.0f, 4.0f); p.bandaAmp = R(0.30f, 0.50f); }      // golpe sobre la lamina
+                else if (tipo == 1) p = { R(25, 55), R(1, 4), R(40, 70), R(0.75f, 0.95f), R(0.25f, 0.40f), R(0.02f, 0.06f), (int)R(2, 6), R(0.5f, 1.5f), R(0.10f, 0.25f), 0, 0, 1, 0.6f, 1 };  // roce liso
+                else p = { R(30, 70), R(0.3f, 1), R(40, 70), R(0.80f, 0.95f), R(0.30f, 0.45f), R(0.10f, 0.25f), 0, 5, 0, R(3500, 6500), R(0.05f, 0.12f), R(0.8f, 1.4f), 0.25f, 2 };               // tintineo
+                break;
+            case StepMaterial::Metal:
+                if (tipo == 0) p = { R(70, 120), R(0.3f, 1), R(25, 40), R(0.45f, 0.70f), R(0.05f, 0.12f), R(0.30f, 0.55f), 0, 5, 0, R(240, 520), R(0.25f, 0.45f), R(0.5f, 0.9f), 0.35f, 0 };   // golpe que resuena
+                else if (tipo == 1) p = { R(30, 60), R(1, 4), R(40, 65), R(0.70f, 0.90f), R(0.20f, 0.35f), R(0.03f, 0.10f), (int)R(2, 5), R(0.5f, 1.5f), R(0.10f, 0.20f), R(1200, 2600), R(0.04f, 0.10f), R(0.8f, 1.4f), 0.6f, 1 };  // roce
+                else p = { R(50, 110), R(0.3f, 1), R(22, 38), R(0.70f, 0.90f), R(0.15f, 0.30f), R(0.15f, 0.30f), 0, 5, 0, R(900, 2200), R(0.08f, 0.18f), R(0.6f, 1.1f), 0.3f, 2 };      // la punta tintinea
+                break;
+            case StepMaterial::Ceramic:
+                // Ladrillo: como piedra pero mas ligero y con algo de hueco.
+                if (tipo == 0) { p = { R(35, 70), R(0.4f, 1), R(50, 80), R(0.40f, 0.65f), R(0.05f, 0.10f), R(0.20f, 0.35f), (int)R(1, 4), R(1, 2), R(0.10f, 0.20f), R(380, 700), R(0.06f, 0.14f), R(1.6f, 2.4f), 0.35f, 0 };
+                                 p.bandaHz = R(220, 480); p.bandaQ = R(2.0f, 3.5f); p.bandaAmp = R(0.50f, 0.75f); }
+                else if (tipo == 1) { p = { R(30, 60), R(2, 6), R(35, 60), R(0.55f, 0.80f), R(0.12f, 0.25f), R(0.02f, 0.08f), (int)R(5, 12), R(0.8f, 2.0f), R(0.18f, 0.35f), 0, 0, 1, 0.7f, 1 };
+                                      p.bandaHz = R(1800, 3500); p.bandaQ = R(0.8f, 1.4f); p.bandaAmp = R(0.08f, 0.18f); }
+                else { p = { R(18, 40), R(0.4f, 1), R(65, 105), R(0.50f, 0.80f), R(0.10f, 0.20f), R(0.10f, 0.22f), 0, 5, 0, 0, 0, R(1.5f, 2.5f), 0.4f, 2 };
+                       p.bandaHz = R(700, 1400); p.bandaQ = R(2.5f, 4.5f); p.bandaAmp = R(0.20f, 0.35f); }
                 break;
             case StepMaterial::Wood:
                 if (tipo == 0) p = { R(60, 110), R(0.5f, 2), R(35, 55), R(0.40f, 0.60f), R(0.04f, 0.08f), R(0.4f, 0.7f), 0, 5, 0, R(170, 420), R(0.35f, 0.60f), R(1.2f, 1.9f), 0.5f, 0 };  // tabla hueca
@@ -343,12 +425,22 @@ public:
         const int ataque = (int)(sr * p.ataqueMs / 1000.0f) + 1;
         const float w = p.cuerpoHz > 0.0f ? 2.0f * 3.14159265f * p.cuerpoHz / (float)sr : 0.0f;
         const float fase0 = rng.unit() * 6.2831853f;
+        Banda banda(p.bandaHz > 0.0f ? p.bandaHz : 100.0f, p.bandaQ, sr);
+        // Los metales y el vidrio llevan un segundo parcial INARMONICO (x2,76,
+        // el de una barra libre): es lo que distingue "metal" de "nota".
+        const bool inarmonico = mat == StepMaterial::Metal || mat == StepMaterial::Glass;
+        const float w2 = inarmonico ? w * 2.756f : 0.0f;
         for (int i = 0; i < n; ++i) {
             const float t = (float)i / (float)sr;
             const float env = i < ataque ? (float)i / (float)ataque : expf(-p.caida * (t - (float)ataque / sr));
             float s = hp(lp(rng.noise())) * env * p.ruido;
             if (p.golpe > 0.0f) s += rng.noise() * expf(-300.0f * t) * p.golpe;
             if (w > 0.0f) s += sinf(w * (float)i + fase0) * expf(-p.caida * p.cuerpoCaida * t) * p.cuerpoAmp;
+            if (w2 > 0.0f && w2 < 3.0f) s += sinf(w2 * (float)i) * expf(-p.caida * p.cuerpoCaida * 1.8f * t) * p.cuerpoAmp * 0.4f;
+            if (p.bandaAmp > 0.0f) {
+                const float envB = i < ataque ? (float)i / (float)ataque : expf(-p.caida * p.cuerpoCaida * t);
+                s += banda(rng.noise()) * envB * p.bandaAmp;
+            }
             c.s[i] = s;
         }
         // Los granos: impulsos cortos repartidos (arena, grava, hojas...).

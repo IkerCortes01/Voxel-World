@@ -35602,13 +35602,21 @@ inline Audio::StepMaterial blockToStepMaterial(BlockType b) {
     if (esNivelParcial(b)) b = bloqueBaseDe(b);
     else if (esCeldaDeCapas(b)) b = bloqueBaseDe(materialAbajo(b));
     if (Compuesto::esCompuesto(b)) return Audio::StepMaterial::Leaves;
-    if (b == BLOCK_CLAY || b == BLOCK_CLAY_DIRT) return Audio::StepMaterial::Dirt;
+    // 2026-12-12: materiales propios para lo que antes sonaba a otra cosa.
+    if (b == BLOCK_CLAY || b == BLOCK_CLAY_DIRT || b == BLOCK_DIRT_MOJADA || b == BLOCK_PEDAZO_BARRO)
+        return Audio::StepMaterial::Clay;                  // barro: sordo y pegajoso
+    if (b == BLOCK_GLASS) return Audio::StepMaterial::Glass;
+    if ((b >= BLOCK_LINGOTE_COBRE && b <= BLOCK_LINGOTE_ACERO) ||
+        (b >= BLOCK_ACERO_HEMATITA_MAGNETITA && b <= BLOCK_ACERO_PIRITA_LIMONITA))
+        return Audio::StepMaterial::Metal;
+    if (b == BLOCK_BRICKS || b == BLOCK_LADRILLO_BARRO || b == BLOCK_MORTERO || b == BLOCK_HORNO ||
+        b == BLOCK_HORNO_ENCENDIDO || b == BLOCK_HORNO_ESTE || b == BLOCK_HORNO_SUR)
+        return Audio::StepMaterial::Ceramic;               // barro cocido
     switch (b) {
         case BLOCK_STONE:
         case BLOCK_BASALTO:
         case BLOCK_COBBLESTONE:
         case BLOCK_BEDROCK:
-        case BLOCK_BRICKS:
             // Los minerales de veta sonaban aqui como piedra, que es lo que
             // eran por debajo. Retirados del juego.
             return Audio::StepMaterial::Stone;
@@ -35657,12 +35665,99 @@ inline Audio::StepMaterial blockToStepMaterial(BlockType b) {
     }
 }
 
+
+// ============================================================================
+// ⭐ LA VOZ FISICA DE CADA BLOQUE (2026-12-12)
+// ============================================================================
+// PEDIDO: "mejores todos los sonidos, cada bloque con sus sonidos unicos".
+// Antes la voz de un bloque salia SOLO de un dado (vozDeBloque(id)): unica,
+// pero al azar -- el basalto podia sonar mas agudo que la caliza. Ahora manda
+// lo que el bloque ES: densidad (grave y con cuerpo), dureza (brillo), si esta
+// suelto (cola de escombro), si es hueco. El dado queda a media fuerza encima,
+// para que dos bloques parecidos sigan sin sonar identicos.
+//   rasgo    tono   brillo  cuerpo  cola
+struct RasgoSonido { float tono = 1, brillo = 1, cuerpo = 1, cola = 1; };
+inline RasgoSonido rasgoSonido(BlockType b) {
+    switch (b) {
+        // Rocas: de la mas densa a la mas porosa.
+        case BLOCK_BEDROCK:     return { 0.72f, 0.80f, 1.35f, 0.80f };
+        case BLOCK_BASALTO:     return { 0.82f, 0.85f, 1.25f, 0.90f };   // volcanica, densa y oscura
+        case BLOCK_STONE:       return { 1.00f, 1.00f, 1.00f, 1.00f };
+        case BLOCK_LIMESTONE:   return { 1.10f, 1.05f, 0.85f, 1.15f };   // caliza: porosa, se desmorona
+        case BLOCK_COBBLESTONE: return { 0.96f, 1.08f, 1.00f, 1.35f };   // piedras sueltas que traquetean
+        case BLOCK_PIRITA:      return { 1.15f, 1.20f, 0.90f, 1.00f };
+        case BLOCK_PEDAZO_OBSIDIANA: case BLOCK_OBSIDIANA_AFILADA:
+                                return { 1.25f, 1.30f, 0.80f, 1.10f };   // vidrio volcanico
+        // Barro cocido.
+        case BLOCK_BRICKS:          return { 1.00f, 1.00f, 1.00f, 1.00f };
+        case BLOCK_LADRILLO_BARRO:  return { 0.92f, 0.90f, 1.05f, 1.05f };
+        case BLOCK_MORTERO:         return { 1.05f, 0.85f, 0.90f, 1.10f };
+        case BLOCK_HORNO: case BLOCK_HORNO_ENCENDIDO: case BLOCK_HORNO_ESTE: case BLOCK_HORNO_SUR:
+                                    return { 0.85f, 0.92f, 1.30f, 1.00f };   // hueco: retumba
+        // Metales: el cobre es calido, el laton y el acero brillan.
+        case BLOCK_LINGOTE_COBRE:   return { 0.90f, 0.95f, 1.05f, 1.00f };
+        case BLOCK_LINGOTE_ZINC:    return { 1.05f, 0.95f, 0.95f, 0.90f };
+        case BLOCK_LINGOTE_LATON:   return { 1.10f, 1.10f, 1.00f, 1.10f };
+        case BLOCK_LINGOTE_HIERRO:  return { 0.95f, 0.90f, 1.15f, 1.00f };
+        case BLOCK_LINGOTE_ACERO:   return { 1.05f, 1.15f, 1.10f, 1.15f };
+        // Lo mojado: mas oscuro y con menos cola.
+        case BLOCK_SAND_MOJADA:     return { 0.95f, 0.80f, 1.10f, 0.80f };
+        case BLOCK_GRASS_MOJADA:    return { 0.95f, 0.85f, 1.05f, 0.90f };
+        case BLOCK_DIRT_MOJADA:     return { 0.92f, 0.85f, 1.10f, 0.90f };
+        case BLOCK_CLAY_SAND:       return { 0.95f, 0.90f, 1.05f, 0.95f };
+        case BLOCK_CLAY:            return { 1.05f, 1.00f, 0.95f, 0.90f };
+        default: break;
+    }
+    if (b >= BLOCK_ACERO_HEMATITA_MAGNETITA && b <= BLOCK_ACERO_PIRITA_LIMONITA)
+        return { 1.02f + 0.02f * (float)(b - BLOCK_ACERO_HEMATITA_MAGNETITA), 1.15f, 1.10f, 1.15f };
+    // Maderas: duras (mezquite, guayacan, encino, palo de rosa, campeche,
+    // parkinsonia) mas agudas y brillantes; blandas (oyamel y pinos) mas sordas.
+    if (esTroncoDeArbol(b) || esTablon(b)) {
+        RasgoSonido r = esTroncoDeArbol(b) ? RasgoSonido{ 0.88f, 0.95f, 1.20f, 0.95f }   // tronco: macizo
+                                           : RasgoSonido{ 1.06f, 1.02f, 0.95f, 1.10f };  // tablon: mas hueco
+        switch (b) {
+            case BLOCK_WOOD_MEZQUITE: case BLOCK_PLANKS_MEZQUITE: case BLOCK_WOOD_GUAYACAN: case BLOCK_PLANKS_GUAYACAN:
+            case BLOCK_WOOD_DALBERGIA: case BLOCK_PLANKS_DALBERGIA: case BLOCK_WOOD_CAMPECHE: case BLOCK_PLANKS_CAMPECHE:
+            case BLOCK_WOOD_ENCINO: case BLOCK_PLANKS_ENCINO: case BLOCK_WOOD_PARKINSONIA: case BLOCK_PLANKS_PARKINSONIA:
+                r.tono *= 1.12f; r.brillo *= 1.12f; break;
+            case BLOCK_WOOD_OYAMEL: case BLOCK_PLANKS_OYAMEL: case BLOCK_WOOD_PATULA: case BLOCK_PLANKS_PATULA:
+            case BLOCK_WOOD_PSEUDOSTROBUS: case BLOCK_PLANKS_PSEUDOSTROBUS: case BLOCK_WOOD_ALTURAS: case BLOCK_PLANKS_ALTURAS:
+                r.tono *= 0.94f; r.brillo *= 0.90f; break;
+            default: break;
+        }
+        return r;
+    }
+    return {};
+}
+
+// El bloque que de verdad suena (el mismo criterio que idDeVoz).
+inline BlockType bloqueQueSuena(BlockType b) {
+    b = plantaSeca(b);
+    if (Formas::esPieza(b)) b = Formas::materialBloque(b);
+    if (esNivelParcial(b)) b = bloqueBaseDe(b);
+    else if (esCeldaDeCapas(b)) b = bloqueBaseDe(materialAbajo(b));
+    return b;
+}
+
+// La voz con la que suena: lo que el bloque ES, y su dado a media fuerza.
+inline Audio::VozDeBloque vozDeBloqueReal(BlockType b) {
+    const Audio::VozDeBloque d = Audio::vozDeBloque(idDeVoz(b));
+    const RasgoSonido r = rasgoSonido(bloqueQueSuena(b));
+    Audio::VozDeBloque v;
+    v.tono   = (1.0f + (d.tono - 1.02f) * 0.5f) * r.tono;
+    v.brillo = (1.0f + (d.brillo - 1.00f) * 0.5f) * r.brillo;
+    v.cuerpo = (1.0f + (d.cuerpo - 1.00f) * 0.5f) * r.cuerpo;
+    v.peso   = d.peso;
+    v.cola   = (1.0f + (d.cola - 1.025f) * 0.5f) * r.cola;
+    return v;
+}
+
 // Colocar, golpear o romper un bloque: suena con su material y con SU voz.
 inline void sonarBloque(Audio::GestoBloque gesto, BlockType b, float volumen) {
     if (b == BLOCK_AIR || !g_audioMixer.isReady()) return;
     volumen *= opF(Opciones::GOLPES_VOLUMEN);          // SONIDO > GOLPES Y BLOQUES
     if (volumen <= 0.0f) return;
-    g_sonidosBloque.sonar(g_audioMixer, gesto, blockToStepMaterial(b), idDeVoz(b), volumen);
+    g_sonidosBloque.sonar(g_audioMixer, gesto, blockToStepMaterial(b), vozDeBloqueReal(b), volumen);
 }
 
 // ----------------------------------------------------------------------------
@@ -55485,6 +55580,11 @@ bool loadWorldData(GameState* state, const std::string& worldName) {
                     // fuera de rango acabaria en radioCargado() como basura.
                     state->renderDistance =
                         Render::acotarBarra(std::stoi(line.substr(16)));
+                    // 2026-12-12, PEDIDO: "aumenta el radio de chunks de render del
+                    // jugador". Los mundos guardaban 3 o 4 (lo que daba el perfil
+                    // viejo): nunca menos que lo que da ahora el perfil de la maquina.
+                    // El regulador de FPS la sigue bajando si la maquina no llega.
+                    state->renderDistance = (std::max)(state->renderDistance, g_perfil.distanciaRender);
                     // Y se fija el techo, para que el regulador automatico no
                     // deshaga la preferencia guardada en la primera revision.
                     const int radio = Render::radioCargado(state->renderDistance);
@@ -59733,7 +59833,7 @@ int main() {
                     const Audio::StepMaterial mat = blockToStepMaterial(ground);
                     // ⭐ Y LA VOZ DEL BLOQUE QUE SE PISA: su tono y su brillo. El
                     // pasto no suena como la tierra ni el encino como el pino.
-                    const Audio::VozDeBloque vozSuelo = Audio::vozDeBloque(idDeVoz(ground));
+                    const Audio::VozDeBloque vozSuelo = vozDeBloqueReal(ground);
                     // ⭐ El pasto que se pisa, para la pisada con fisica (audio/PisadaPasto.h):
                     // el alto de su zona (el mismo que dibuja el cesped) y si esta mojado.
                     g_footsteps.pastoActivo = g_cespedActivo.load() &&
@@ -60540,8 +60640,13 @@ int main() {
                     g_gameState->renderDistance);
                 // Bajo el agua y en la lava, la de antes (0.75-0.28): alli la niebla ES
                 // el agua turbia, y alejarla dejaria ver lejos bajo el agua.
-                if (!g_atmosfera.nieblaDelCielo)
-                    fracInicio = 0.75f - (0.82f - fracInicio) * (0.47f / 0.24f);
+                // (Calculada desde la barra, no desde fracInicio: la curva del cielo
+                // cambio el 2026-12-12 y bajo el agua no debe cambiar.)
+                if (!g_atmosfera.nieblaDelCielo) {
+                    const int bAgua = Render::acotarBarra(g_gameState->renderDistance);
+                    const float tAgua = bAgua <= 16 ? 0.0f : (float)(bAgua - 16) / (float)(Render::DISTANCIA_BARRA_MAX - 16);
+                    fracInicio = 0.75f - tAgua * 0.47f;
+                }
                 // La opcion DIFUMINADO manda sobre la barra si no es NORMAL.
                 const float inicioOpcion = Opciones::inicioNiebla(g_opciones);
                 if (inicioOpcion > 0.0f) fracInicio = inicioOpcion;

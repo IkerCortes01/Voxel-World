@@ -29,7 +29,7 @@ TEST_CASE("Perfil: la maquina de referencia (HD 4000) sale como MINIMO") {
         "Intel(R) HD Graphics 4000", "Intel", 8, 8192);
 
     CHECK(p.nivel == NivelMaquina::MINIMO);
-    CHECK(p.distanciaRender <= 3);
+    CHECK(p.distanciaRender <= 4);   // 2026-12-12: "aumenta el radio de chunks" (antes 3)
 }
 
 TEST_CASE("Perfil: el render por software sale como MINIMO") {
@@ -102,7 +102,7 @@ TEST_CASE("Perfil: una GPU desconocida NUNCA sale como ALTO") {
 TEST_CASE("Perfil: sin GPU reconocida y con poca maquina, lo minimo") {
     const Perfil p = detectar("Chip Grafico Raro", "Nadie", 2, 4096);
     CHECK(p.nivel == NivelMaquina::MINIMO);
-    CHECK(p.distanciaRender <= 3);
+    CHECK(p.distanciaRender <= 4);   // 2026-12-12: "aumenta el radio de chunks" (antes 3)
 }
 
 TEST_CASE("Perfil: sin GPU reconocida pero con buena CPU y RAM, zona media") {

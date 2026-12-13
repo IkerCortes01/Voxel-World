@@ -174,7 +174,13 @@ public:
         float corte = 0.55f;
         switch (material) {
             case StepMaterial::Sand: case StepMaterial::Snow: case StepMaterial::Dirt: corte = 0.35f; break;
-            case StepMaterial::Stone: case StepMaterial::Gravel: corte = 0.75f; break;
+            case StepMaterial::Clay: corte = 0.30f; break;
+            // 2026-12-12: la piedra un poco mas oscura (0,75 -> 0,62): lo que
+            // sobraba de agudo era justo el "tink" de herramienta.
+            case StepMaterial::Stone: corte = 0.62f; break;
+            case StepMaterial::Gravel: corte = 0.75f; break;
+            case StepMaterial::Ceramic: corte = 0.66f; break;
+            case StepMaterial::Glass: case StepMaterial::Metal: corte = 0.88f; break;
             default: break;
         }
         // ⭐ EL BRILLO DEL BLOQUE QUE SE PISA (ver SonidoBloque.h: vozDeBloque).

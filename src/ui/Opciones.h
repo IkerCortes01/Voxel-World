@@ -225,7 +225,10 @@ inline const Def& def(int id) {
         { "tope_fps_1000",     "LIMITE DE FPS",        S_RENDER, L,  0,  10,  1,   9, LIMITE_E },
         { "fluidez_animales",  "FLUIDEZ DE ANIMALES",  S_RENDER, L,  0,   3,  1,   3, FLUIDEZ_E },
         { "distancia",         "DISTANCIA DE RENDER",  S_RENDER, N,  2, 100,  1,   8, nullptr },
-        { "rapidez_distancia", "RAPIDEZ A DISTANCIA",  S_RENDER, L,  0,   2,  1,   1, VELOCIDAD_E },
+        // 2026-12-12, PEDIDO: "mejora la velocidad estandar de chunks": ALTA de
+        // fabrica (el doble de presupuesto de mallado y subida por cuadro cuando
+        // hay chunks esperando). Misma clave: quien ya la eligio la conserva.
+        { "rapidez_distancia", "RAPIDEZ A DISTANCIA",  S_RENDER, L,  0,   2,  1,   2, VELOCIDAD_E },
         { "detalle",           "DETALLE",              S_RENDER, L,  0,   2,  1,   2, DETALLE_E },
         { "niebla_pixel",      "NIEBLA FINA",          S_RENDER, L,  0,   1,  1,   0, NO_SI },
         { "hojas_al_andar",    "HOJAS QUE SE MUEVEN",  S_RENDER, L,  0,   1,  1,   1, NO_SI },

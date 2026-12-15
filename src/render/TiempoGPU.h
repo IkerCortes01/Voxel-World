@@ -28,9 +28,15 @@
 
 namespace TiempoGPU {
 
-constexpr int MARCAS = 6;          // ver NOMBRES
+constexpr int MARCAS = 11;         // ver NOMBRES
 constexpr int ANILLO = 4;          // cuadros en vuelo
-inline const char* NOMBRES[MARCAS - 1] = { "cielo+previo", "opaco", "recorte+agua", "fauna+cuerpo", "items+hud" };
+// ⭐ 2026-12-15: el "opaco" de antes se parte en macizo / recorte / cesped / musgo,
+// y "items+hud" en items / juntos+lluvia (ahi va el agua diferida) / hud.
+// MEDIDO con esto (UHD 620, vista fija): el agua es ~3 ms de los ~8-11 del
+// cuadro, y la mitad era su prepase de profundidad (ver parche 01); el
+// macizo no es de relleno (a 640x360 baja solo un 20 %), son vertices; y con
+// arboles y matas a la vista el recorte llega a 8-13 ms, lo mas caro de todo.
+inline const char* NOMBRES[MARCAS - 1] = { "cielo+previo", "macizo", "recorte", "cesped", "musgo", "agua+resto", "fauna+cuerpo", "items", "juntos+lluvia", "hud" };
 
 typedef void (APIENTRY* PFN_Gen)(int, unsigned*);
 typedef void (APIENTRY* PFN_Contador)(unsigned, unsigned);

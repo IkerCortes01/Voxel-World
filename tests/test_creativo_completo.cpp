@@ -261,14 +261,18 @@ TEST_CASE("Creativo: cabe todo en el inventario") {
     }
 
     // Mas los del bucle automatico (hasta BLOCK_LAST_PLACEABLE, sin niveles
-    // ni bloques muertos). Los tres filtros son los mismos que aplica el
+    // ni bloques muertos). Los CINCO filtros son los mismos que aplica el
     // bucle de main.cpp; si aqui faltara uno, la cuenta saldria inflada.
+    // (2026-12-15: faltaban esBloqueRetirado y fueraDelCreativo, y la cuenta
+    // inflada choco con el techo al anadir el palo y el hilo de ixtle.)
     int automaticos = 0;
     for (int id = 1; id <= BLOCK_LAST_PLACEABLE; ++id) {
         const BlockType bt = (BlockType)id;
         if (esNivelParcial(bt)) continue;
         if (esNivelDeMaderaHuerfano(bt)) continue;
         if (esHuecoDeMineralRetirado(bt)) continue;
+        if (esBloqueRetirado(bt)) continue;
+        if (fueraDelCreativo(bt)) continue;
         ++automaticos;
     }
 

@@ -38,6 +38,8 @@
 #include <cstdint>
 #include <vector>
 
+#include "MusgoEnredadera.h"
+
 namespace MusgoGPU {
 
 constexpr int FIBRAS = 9000;
@@ -110,6 +112,75 @@ inline float crecimientoMusgo(float dias, float nace) {
     const float t = (dias - nace) / 3.0f;
     return t < 0.0f ? 0.0f : (t > 1.0f ? 1.0f : t);
 }
+// ---------------------------------------------------------------------------
+// ⭐ SE PROPAGAN (2026-12-13). PEDIDO: "y el musgo y enredaderas se propaguen".
+// ---------------------------------------------------------------------------
+// Hasta hoy cada mancha crecia en SU cara y ahi se quedaba: una pared sin
+// semilla seguia limpia para siempre. Ahora una cara sin semilla propia
+// hereda la de la semilla mas cercana de la MISMA pared, con retraso: nace
+// cuando la semilla ya cubrio lo suyo (3 dias) mas DIAS_POR_BLOQUE por cada
+// bloque de distancia. Asi el musgo avanza por la pared en dias de juego y la
+// enredadera se abre a las columnas de al lado.
+//
+// Sin estado: sale de las mismas semillas (hash de la posicion) y el shader
+// ya oculta lo que aun no ha nacido (uDias < nace), asi que no hace falta
+// guardar nada ni remallar: la pared se va cubriendo sola con el reloj.
+// Una cara CON semilla propia sigue exactamente como antes.
+constexpr float DIAS_POR_BLOQUE = 2.0f;
+constexpr int ALCANCE_MUSGO = 3;        // bloques (en rombo, por la pared)
+constexpr int ALCANCE_ENREDADERA = 2;   // columnas a cada lado
+
+struct Propagado {
+    bool musgo = false, enredadera = false;
+    float naceMusgo = 0.0f, naceEnredadera = 0.0f;
+    int distMusgo = 0, distEnredadera = 0;     // 0 = semilla propia
+};
+inline float naceSemilla(int wx, int yS, int wz, int cara, int tipo) {
+    return diaDeNacer(Musgo::hash(wx, yS, wz, 0xA6E0u + (uint32_t)(cara * 2 + tipo)));
+}
+inline Propagado propagado(int wx, int wy, int wz, int cara, bool tronco) {
+    Propagado p;
+    float nx, nz, tx, tz, ox, oz;
+    Musgo::ejes(cara, nx, nz, tx, tz, ox, oz);
+    const int ti = (int)tx, tk = (int)tz;
+    const Musgo::Cubierta propia = Musgo::queLleva(wx, wy, wz, cara, tronco);
+    // --- Musgo ---
+    if (propia.musgo) {
+        p.musgo = true;
+        p.naceMusgo = naceSemilla(wx, wy, wz, cara, 0);
+    } else {
+        float mejor = 1e9f;
+        for (int i = -ALCANCE_MUSGO; i <= ALCANCE_MUSGO; ++i)
+            for (int j = -ALCANCE_MUSGO; j <= ALCANCE_MUSGO; ++j) {
+                const int d = (i < 0 ? -i : i) + (j < 0 ? -j : j);
+                if (d == 0 || d > ALCANCE_MUSGO) continue;
+                const int sx = wx + ti * i, sy = wy + j, sz = wz + tk * i;
+                if (!Musgo::queLleva(sx, sy, sz, cara, tronco).musgo) continue;
+                const float jitter = (float)(Musgo::hash(wx, wy, wz, 0x5A5Au + (uint32_t)cara) & 0xFF) / 255.0f;
+                const float n = naceSemilla(sx, sy, sz, cara, 0) + 3.0f + DIAS_POR_BLOQUE * (float)(d - 1) + jitter;
+                if (n < mejor) { mejor = n; p.distMusgo = d; }
+            }
+        if (mejor < 1e8f) { p.musgo = true; p.naceMusgo = mejor; }
+    }
+    // --- Enredadera (por columna) ---
+    if (propia.enredadera) {
+        p.enredadera = true;
+        p.naceEnredadera = naceSemilla(wx, 0, wz, cara, 1);
+    } else {
+        float mejor = 1e9f;
+        for (int i = -ALCANCE_ENREDADERA; i <= ALCANCE_ENREDADERA; ++i) {
+            if (i == 0) continue;
+            const int sx = wx + ti * i, sz = wz + tk * i;
+            if (!Musgo::queLleva(sx, 0, sz, cara, tronco).enredadera) continue;
+            const int d = i < 0 ? -i : i;
+            const float n = naceSemilla(sx, 0, sz, cara, 1) + 2.0f + DIAS_POR_BLOQUE * (float)(d - 1);
+            if (n < mejor) { mejor = n; p.distEnredadera = d; }
+        }
+        if (mejor < 1e8f) { p.enredadera = true; p.naceEnredadera = mejor; }
+    }
+    return p;
+}
+
 // Cuantos bloques ha bajado la enredadera desde lo alto de su pared.
 inline float bloquesEnredadera(float dias, float nace) {
     const float t = dias - nace;

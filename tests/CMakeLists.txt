@@ -145,8 +145,12 @@ add_executable(voxel_tests
     test_chapuzon.cpp
     test_flora3d.cpp
     test_follaje3d.cpp
+    test_crecimiento_arbol.cpp
+    test_granizo_suelo.cpp
+    test_chorro_agua.cpp
     test_catalogo_creativo.cpp
     test_espuma.cpp
+    test_oceano_olas.cpp
     test_hierba_3d.cpp
     test_suelto_en_suelo.cpp
     test_cesped_denso.cpp
@@ -176,6 +180,7 @@ add_executable(voxel_tests
     test_culling_volumen.cpp
     test_menu_pausa.cpp
     test_menu_vivo.cpp
+    test_libro_recetas.cpp
 
     # ⚠️ ESTOS SIETE LLEVABAN TIEMPO FUERA DEL BUILD SIN QUE NADIE LO SUPIERA.
     #

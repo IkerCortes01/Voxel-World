@@ -71,7 +71,12 @@ namespace Cesped {
 // pared (de 1000 y 1000), mas anchas, y solo hasta 24 m (de 40): mas alla el suelo
 // horneado ya se ve igual. Parche ~60 KB; de cerca, ~3 veces menos vertices, y
 // de lejos la mitad de bloques con fibras.
-constexpr int   FIBRAS = 300;            // las de arriba, por bloque
+// ⭐⭐ 2026-12-15, PEDIDO: "quiero que mejores el detalle de las fibras y que sean
+// mas detalladas pero en el sentido de mas". El DOBLE de fibras (600 arriba, 200
+// por pared), mas finas (ANILLOS.ancho baja de 6.0 a 3.0) y, de cerca, con FORMA:
+// hoja afilada de 3 tramos que se CURVA (Bezier), nervio central, haz y enves de
+// distinto tono y puntas secas. Ver "LA FIBRA CON FORMA" mas abajo.
+constexpr int   FIBRAS = 600;            // las de arriba, por bloque
 constexpr int   HIERBAS = FIBRAS;        // (nombre viejo)
 // 2026-12-06, PEDIDO: "elimina el bloque de pasto [...] que este por todos lados
 // encima de la tierra": el bloque se pinta como tierra y las paredes al aire se
@@ -80,22 +85,73 @@ constexpr int   HIERBAS = FIBRAS;        // (nombre viejo)
 // oeste para que sean igual de masivas cantidades como en la cara [de arriba]".
 // Las mismas 100 000 que arriba. Para no quintuplicar el parche (72 MB), hay UNA
 // pared (la -X) y el shader la gira a la que toque (uniform uCara): 29 MB.
-constexpr int   FIBRAS_PARED = 120;      // cada pared al aire (se ve de lado: basta menos)
+constexpr int   FIBRAS_PARED = 200;      // cada pared al aire (se ve de lado: basta menos)
 constexpr int   FLOATS_INSTANCIA = 8;    // x y z lados | r g b libre
 constexpr int   MAX_EMPUJES = 24;
 constexpr float ALTO_MAX = 0.56f;      // 9 px: la fibra mas alta
 
-struct Anillo { float hasta; int fibras; int pared; float ancho; };
+// ⭐ LA FIBRA CON FORMA (2026-12-15). Cada anillo dibuja sus fibras con `seg`
+// tramos: 1 = el triangulo de siempre (lejos), 2 o 3 = hoja afilada que se curva
+// (cerca). Las hojas con tramos van en una seccion aparte del parche (MISMAS
+// fibras, mismo orden) y se dibujan INDEXADAS: los 7 vertices de una hoja de 3
+// tramos se comparten entre sus 5 triangulos (la cache de vertices de la GPU
+// los procesa una vez), y la de 2 tramos usa los mismos vertices saltandose el
+// nivel del medio. Asi el cambio de anillo no cambia la fibra, solo su forma.
+//   anillo   hasta   arriba  pared  anchura  tramos   (antes: arriba pared anchura)
+//     0      1.5 m    600    200     x3.0      3        300   120   x6.0
+//     1      3 m      600    200     x3.2      3        300   120   x6.4
+//     2      5.5 m    300    100     x5.2      1        220    90   x7.2
+//     3      9 m      150     64     x8.4      1        140    60   x8.8
+//     4     16 m       70     30     x11.5     1         70    30   x11.5
+//     5     24 m       30     12     x16       1         30    12   x16
+// El DOBLE de fibras donde se ven (hasta 3 m), mas finas (la cobertura, fibras x
+// anchura x area de la hoja, solo un 20 % mayor: no se pinta mucho mas, mas fino);
+// de 3 a 5.5 m, 300 (antes 220); lejos, las de antes: alli una fibra mide menos de
+// un pixel y el suelo horneado ya da el color.
+// MEDIDO (A/B dentro del MISMO proceso alternando cada 2 s, consulta de tiempo de
+// GPU alrededor del cesped, escena de pasto, UHD 620, calidad fija 1):
+//   primer intento (600/600/420/260/120/45, x4.2..x12, 2-3 tramos hasta 5.5 m)
+//                                  2.25 ms contra 1.30 del modelo de 300  (+73 %)
+//   mas finas (x3.0/x3.2/x4.0)    1.87 contra 1.23   (no era el relleno: eran vertices)
+//   anillo 2 en triangulos        1.70 contra 1.21
+//   + una sola matriz por vertice (gl_ModelViewProjectionMatrix) y 300 en el anillo 2
+//                                  1.57 contra 1.17   (+0.4 ms de GPU, +34 % del cesped)
+// Las hojas con tramos solo valen la pena a menos de 3 m (3 vs 2 tramos: 0.06 ms).
+struct Anillo { float hasta; int fibras; int pared; float ancho; int seg; };
 constexpr int NUM_ANILLOS = 6;
 constexpr Anillo ANILLOS[NUM_ANILLOS] = {
-    {  1.5f,  300, 120,  6.0f },   // el modelo simplificado (2026-12-09)
-    {  3.0f,  300, 120,  6.4f },
-    {  5.5f,  220,  90,  7.2f },
-    {  9.0f,  140,  60,  8.8f },
-    { 16.0f,   70,  30, 11.5f },
-    { 24.0f,   30,  12, 16.0f },
+    {  1.5f,  600, 200,  3.0f, 3 },
+    {  3.0f,  600, 200,  3.2f, 3 },
+    {  5.5f,  300, 100,  5.2f, 1 },
+    {  9.0f,  150,  64,  8.4f, 1 },
+    { 16.0f,   70,  30, 11.5f, 1 },
+    { 24.0f,   30,  12, 16.0f, 1 },
 };
 constexpr float RADIO = 24.0f;
+
+// Los niveles de la hoja con tramos: t a lo largo (0 raiz, 1 punta) y cuanto de
+// la anchura de la raiz le queda (se afila hacia la punta).
+constexpr int   NIVELES_DET = 3;                         // + la punta
+constexpr float T_NIVEL[NIVELES_DET]     = { 0.0f, 0.38f, 0.70f };
+constexpr float AFILA_NIVEL[NIVELES_DET] = { 1.0f, 0.78f, 0.50f };
+constexpr int   VTX_DET = 2 * NIVELES_DET + 1;           // 7 vertices por hoja
+constexpr int   indicesPorFibra(int seg) { return seg <= 1 ? 3 : 6 * (seg - 1) + 3; }
+// Donde empieza la seccion de hojas con tramos (en vertices) y cada tramo de
+// indices (en indices, no en bytes) dentro del buffer de indices.
+constexpr int   primeroDetalle() { return (FIBRAS + FIBRAS_PARED) * 3; }
+constexpr int   primerIndice(int seg, bool pared) {
+    return (seg >= 3 ? 0 : (FIBRAS + FIBRAS_PARED) * indicesPorFibra(3))
+         + (pared ? FIBRAS * indicesPorFibra(seg) : 0);
+}
+// ⭐ EL CONTROL DE CALIDAD. Con la calidad adaptativa baja (GPU debil: la UHD 620
+// en bateria, por ejemplo) la forma se simplifica ANTES que quitar mas fibras:
+// por debajo de 0.70 las hojas de 3 tramos pasan a 2, por debajo de 0.45 todo es
+// triangulo (el coste de antes por fibra). `segMax` (VW_CESPED_SEG) para A/B.
+inline int segmentosConCalidad(int seg, float q, int segMax = 3) {
+    if (q < 0.45f) seg = 1;
+    else if (q < 0.70f && seg > 2) seg = 2;
+    return (std::max)(1, (std::min)(seg, segMax));
+}
 
 inline int anilloDe(float d) {
     for (int i = 0; i < NUM_ANILLOS; ++i) if (d <= ANILLOS[i].hasta) return i;
@@ -107,14 +163,19 @@ inline int hierbasPorDistancia(float d) {
 }
 
 // Un vertice, en coordenadas LOCALES al bloque (0..1 en x/z; y desde la cara de
-// arriba, negativa bajando por la pared).
-//   h      0 raiz, 1 punta
+// arriba, negativa bajando por la pared). 2026-12-15: TODOS los vertices de una
+// fibra llevan su raiz y su punta (antes la raiz llevaba la anchura en lx,lz):
+// el shader calcula la curva una vez por vertice, en cualquier nivel.
+//   x,y,z  la RAIZ de la fibra
+//   h      t a lo largo: 0 raiz, 1 punta (los niveles del medio, 0.38 y 0.70)
 //   tono   variacion propia de la fibra
-//   lx,lz  raiz: media anchura;  punta: punta - raiz en planta
-//   ry     raiz: 0;              punta: punta - raiz en altura
-//   r,g,b  el color del pixel del que nace
+//   lx,lz  punta - raiz en planta
+//   ry     punta - raiz en altura
+//   r,g,b  el color en ese nivel (el del pixel; las puntas secas, amarillean)
 //   cara   0 arriba, 1 -X, 2 +X, 3 -Z, 4 +Z
-struct Vtx { float x, y, z, h, tono, lx, lz, ry, r, g, b, cara; };
+//   ax,az  media anchura EN ESE NIVEL (ya afilada), con su signo de lado
+//   lado   -1 / +1 los bordes, 0 la punta (el nervio central, en el fragmento)
+struct Vtx { float x, y, z, h, tono, lx, lz, ry, r, g, b, cara, ax, az, lado; };
 
 // La textura de la que nacen: RGBA de 8 bits, fila 0 = arriba de la imagen.
 // Sin imagen (pixels == nullptr) todo cuenta como verde de un tono medio.
@@ -153,22 +214,71 @@ inline float fraccionVerde(const Imagen& im) {
     return n ? (float)verdes / (float)n : 0.0f;
 }
 
-// Una fibra: raiz (x,y,z) con su eje de anchura (ax,az), punta = raiz + (dx,dy,dz).
-inline void fibra(std::vector<Vtx>& v, float x, float y, float z, float ax, float az,
-                  float dx, float dy, float dz, float tono, float r, float g, float b, float cara) {
-    v.push_back({ x, y, z, 0.0f, tono, -ax, -az, 0.0f, r, g, b, cara });
-    v.push_back({ x, y, z, 0.0f, tono,  ax,  az, 0.0f, r, g, b, cara });
-    v.push_back({ x + dx, y + dy, z + dz, 1.0f, tono, dx, dz, dy, r, g, b, cara });
+// Una fibra: raiz (x,y,z) con su eje de anchura (ax,az), punta = raiz + (dx,dy,dz),
+// el color de la raiz (r,g,b) y el de la punta (pr,pg,pb: las puntas secas).
+struct Fibra { float x, y, z, ax, az, dx, dy, dz, tono, r, g, b, pr, pg, pb, cara; };
+
+// El vertice de la fibra `f` en el nivel t, con la anchura `afila` y el lado.
+inline Vtx vertice(const Fibra& f, float t, float afila, float lado) {
+    const float k = t * t;   // el color seco se nota hacia la punta
+    return { f.x, f.y, f.z, t, f.tono, f.dx, f.dz, f.dy,
+             f.r + (f.pr - f.r) * k, f.g + (f.pg - f.g) * k, f.b + (f.pb - f.b) * k, f.cara,
+             f.ax * afila * lado, f.az * afila * lado, lado };
+}
+// El triangulo de siempre (3 vertices): raiz izquierda, raiz derecha, punta.
+inline void fibraSimple(std::vector<Vtx>& v, const Fibra& f) {
+    v.push_back(vertice(f, 0.0f, 1.0f, -1.0f));
+    v.push_back(vertice(f, 0.0f, 1.0f, +1.0f));
+    v.push_back(vertice(f, 1.0f, 0.0f,  0.0f));
+}
+// La hoja con tramos (VTX_DET vertices): izquierda y derecha de cada nivel, y la punta.
+inline void fibraDetalle(std::vector<Vtx>& v, const Fibra& f) {
+    for (int j = 0; j < NIVELES_DET; ++j) {
+        v.push_back(vertice(f, T_NIVEL[j], AFILA_NIVEL[j], -1.0f));
+        v.push_back(vertice(f, T_NIVEL[j], AFILA_NIVEL[j], +1.0f));
+    }
+    v.push_back(vertice(f, 1.0f, 0.0f, 0.0f));
 }
 
-// El parche: [FIBRAS de arriba, barajadas][FIBRAS_PARED x 4, intercaladas por
-// cara]. Cada fibra, un triangulo (3 vertices).
+// El parche: [FIBRAS de arriba, barajadas][FIBRAS_PARED de la pared -X] en
+// triangulos (3 vertices cada una), y detras la MISMA lista como hojas con
+// tramos (VTX_DET vertices cada una, ver primeroDetalle y construirIndices).
 // Donde empieza cada pared en el parche (en vertices). cara: 1..4.
 inline int primeroDePared(int cara) { (void)cara; return FIBRAS * 3; }   // una sola pared, girada en el shader
 
+// Los indices de las hojas con tramos: [3 tramos: arriba, pared][2 tramos:
+// arriba, pared]. Absolutos (apuntan a la seccion de detalle del parche).
+inline std::vector<uint16_t> construirIndices() {
+    std::vector<uint16_t> ix;
+    const int total = FIBRAS + FIBRAS_PARED;
+    ix.reserve((size_t)total * (indicesPorFibra(3) + indicesPorFibra(2)));
+    for (int seg = 3; seg >= 2; --seg) {
+        // Los niveles que usa: con 3 tramos, todos; con 2, la raiz y el ultimo.
+        int nv[NIVELES_DET]; int n = 0;
+        for (int j = 0; j < NIVELES_DET; ++j) if (seg >= 3 || j == 0 || j == NIVELES_DET - 1) nv[n++] = j;
+        for (int f = 0; f < total; ++f) {
+            const int b = primeroDetalle() + f * VTX_DET;
+            for (int k = 0; k + 1 < n; ++k) {
+                const int l0 = b + nv[k] * 2, r0 = l0 + 1, l1 = b + nv[k + 1] * 2, r1 = l1 + 1;
+                ix.push_back((uint16_t)l0); ix.push_back((uint16_t)r0); ix.push_back((uint16_t)l1);
+                ix.push_back((uint16_t)l1); ix.push_back((uint16_t)r0); ix.push_back((uint16_t)r1);
+            }
+            const int lu = b + nv[n - 1] * 2;
+            ix.push_back((uint16_t)lu); ix.push_back((uint16_t)(lu + 1)); ix.push_back((uint16_t)(b + VTX_DET - 1));
+        }
+    }
+    return ix;
+}
+
 inline std::vector<Vtx> construirParche(const Imagen& arriba = Imagen(), const Imagen& costado = Imagen()) {
-    std::vector<Vtx> v;
-    v.reserve((size_t)(FIBRAS + FIBRAS_PARED) * 3);
+    std::vector<Fibra> fs;
+    fs.reserve((size_t)(FIBRAS + FIBRAS_PARED));
+    auto fibra = [&fs](float x, float y, float z, float ax, float az, float dx, float dy, float dz,
+                       float tono, float r, float g, float b, float cara, float seca) {
+        // ⭐ PUNTAS SECAS (2026-12-15): `seca` > 0 amarillea la punta hacia la paja.
+        fs.push_back({ x, y, z, ax, az, dx, dy, dz, tono, r, g, b,
+                       r + (0.80f - r) * seca, g + (0.70f - g) * seca, b + (0.40f - b) * seca, cara });
+    };
     uint32_t s = 0xC35Du;
 
     // --- ARRIBA: rejilla estratificada con temblor; donde la textura no es
@@ -227,8 +337,12 @@ inline std::vector<Vtx> construirParche(const Imagen& arriba = Imagen(), const I
                               + (azar(s) - 0.5f) * 1.1f;
             const float lejos = lejosF * alto;
             const float tono  = azar(s);
-            fibra(v, p.x, 0.0f, p.z, std::cos(giro) * ancho, std::sin(giro) * ancho,
-                  std::cos(caida) * lejos, alto, std::sin(caida) * lejos, tono, cr, cg, cb, 0.0f);
+            // 2026-12-15: 1 de cada 6 (de las verdes) con la punta seca, como el
+            // pasto de verdad al sol; y una anchura algo mas variada (x0.8-1.25).
+            const float seca = (clase >= 0.29f && azar(s) < 0.17f) ? 0.35f + 0.40f * azar(s) : 0.0f;
+            ancho *= 0.8f + 0.45f * azar(s);
+            fibra(p.x, 0.0f, p.z, std::cos(giro) * ancho, std::sin(giro) * ancho,
+                  std::cos(caida) * lejos, alto, std::sin(caida) * lejos, tono, cr, cg, cb, 0.0f, seca);
         }
     }
 
@@ -271,10 +385,17 @@ inline std::vector<Vtx> construirParche(const Imagen& arriba = Imagen(), const I
             const float sube   = alto * (0.55f + 0.40f * azar(s));
             const float ladeo  = (azar(s) - 0.5f) * alto * 0.5f;
             // La raiz, medio centimetro DENTRO de la pared: plantada en la tierra.
-            fibra(v, x - nx * 0.006f, -vv, z - nz * 0.006f, tx * ancho, tz * ancho,
-                  nx * afuera + tx * ladeo, sube, nz * afuera + tz * ladeo, tono, r, g, b, (float)cara);
+            const float seca = azar(s) < 0.12f ? 0.30f + 0.40f * azar(s) : 0.0f;
+            fibra(x - nx * 0.006f, -vv, z - nz * 0.006f, tx * ancho, tz * ancho,
+                  nx * afuera + tx * ladeo, sube, nz * afuera + tz * ladeo, tono, r, g, b, (float)cara, seca);
         }
     }
+    // Primero los triangulos (los lee el horneado y los anillos lejanos), luego
+    // las mismas fibras como hojas con tramos (los anillos cercanos).
+    std::vector<Vtx> v;
+    v.reserve(fs.size() * (3 + VTX_DET));
+    for (const Fibra& f : fs) fibraSimple(v, f);
+    for (const Fibra& f : fs) fibraDetalle(v, f);
     return v;
 }
 
@@ -381,7 +502,7 @@ inline std::vector<uint8_t> hornearArriba(const std::vector<Vtx>& parche, const 
         const float x0 = raiz.x * N + ox, y0 = raiz.z * N + oy;
         const float x1 = x0 + punta.lx * N * 1.7f, y1 = y0 + punta.lz * N * 1.7f;
         const float alto = punta.ry / ALTO_MAX;                       // 0..1
-        const float ancho = std::sqrt(raiz.lx * raiz.lx + raiz.lz * raiz.lz);
+        const float ancho = std::sqrt(raiz.ax * raiz.ax + raiz.az * raiz.az);   // (2026-12-15: la anchura, en ax,az)
         const float r0 = 0.55f + ancho * N * 0.9f;
         const float tono = 0.88f + 0.24f * raiz.tono;
         const float c0[3] = { raiz.r * 0.55f * tono, raiz.g * 0.60f * tono, raiz.b * 0.50f * tono };
@@ -506,10 +627,11 @@ constexpr int LADO_XMENOS = 1, LADO_XMAS = 2, LADO_ZMENOS = 4, LADO_ZMAS = 8;
 // atributo constante por llamada: el mismo shader vale para los dos caminos).
 // ---------------------------------------------------------------------------
 inline const char* VERTEX_SHADER = R"(#version 130
-in vec3 aPos;              // posicion local en reposo
-in vec2 aDatos;            // x: altura en la fibra (0 raiz, 1 punta), y: tono propio
-in vec3 aLado;             // raiz: media anchura (x,z); punta: punta - raiz (x,z,y)
-in vec4 aColor;            // rgb: el pixel del que nace; a: la cara (0 arriba, 1..4 paredes)
+in vec3 aPos;              // la RAIZ de la fibra, local, en reposo (todos sus vertices)
+in vec2 aDatos;            // x: t a lo largo de la fibra (0 raiz, 1 punta), y: tono propio
+in vec3 aLado;             // punta - raiz en reposo (x,z,y)
+in vec4 aColor;            // rgb: el color en este nivel; a: la cara (0 arriba, 1..4 paredes)
+in vec3 aAncho;            // xy: media anchura en este nivel (afilada, con su lado); z: lado (-1, 0, +1)
 in vec4 aInst0;            // esquina del bloque (sobre su cara de arriba) y lados al aire
 in vec4 aInst1;            // color del pasto con la luz ya puesta
 uniform float uTiempo;
@@ -520,6 +642,7 @@ uniform vec4  uEmpuje[24];
 uniform vec4  uForma[24];  // caja: (medio ancho x, +-medio alto [signo del seno del giro], medio largo z, coseno del giro); x = 0: no es caja
 out vec3 vColor;
 out float vDist;          // distancia al ojo (la niebla)
+out float vLado;          // -1..1 a lo ancho de la hoja (el nervio, en el centro)
 
 float bit(float bits, float b) { return mod(floor(bits / b), 2.0); }
 // ⭐ PLANTADA, NO POSADA. PEDIDO (2026-12-06): "que el modelo de pasto este
@@ -535,12 +658,21 @@ void main() {
     float cara = aColor.a > 0.5 ? uCara : 0.0;
     vec3 pos = aPos;
     vec3 lado = aLado;
+    vec2 eje = aAncho.xy;
     if (cara > 1.5) {
-        if (cara < 2.5)      { pos.x = 1.0 - pos.x; lado.x = -lado.x; }                        // +X
-        else if (cara < 3.5) { pos.xz = pos.zx; lado.xy = lado.yx; }                           // -Z
-        else                 { pos.xz = vec2(pos.z, 1.0 - pos.x); lado.xy = vec2(lado.y, -lado.x); }   // +Z
+        if (cara < 2.5)      { pos.x = 1.0 - pos.x; lado.x = -lado.x; eje.x = -eje.x; }          // +X
+        else if (cara < 3.5) { pos.xz = pos.zx; lado.xy = lado.yx; eje = eje.yx; }               // -Z
+        else                 { pos.xz = vec2(pos.z, 1.0 - pos.x); lado.xy = vec2(lado.y, -lado.x);
+                               eje = vec2(eje.y, -eje.x); }                                       // +Z
     }
-    float bits = aInst0.w;
+    vLado = aAncho.z;
+    // ⭐ ANCLADA AL BLOQUE (2026-12-15). aInst0.w = lados (4 bits) + 16 x (8 - nivel).
+    float bits = mod(aInst0.w, 16.0);
+    float hBloque = (8.0 - floor(aInst0.w / 16.0)) / 8.0;
+    // La pared del parche recorre la pared ENTERA de un bloque; se encoge a la
+    // mitad de arriba de la pared del PROPIO bloque (su nivel). PEDIDO: fibras
+    // "ancladas al bloque y nivel", no colgando por la tierra del hueco.
+    if (cara > 0.5) pos.y *= 0.5 * hBloque;
     vec3 esquina = aInst0.xyz;
 
     // Una pared que NO da al aire no lleva fibras: el triangulo se va fuera
@@ -549,23 +681,24 @@ void main() {
         float b = cara < 1.5 ? 1.0 : (cara < 2.5 ? 2.0 : (cara < 3.5 ? 4.0 : 8.0));
         if (bit(bits, b) < 0.5) {
             gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
-            vColor = vec3(0.0); vDist = 0.0;
+            vColor = vec3(0.0); vDist = 0.0; vLado = 0.0;
             return;
         }
     }
 
     vec3 p;
-    if (h < 0.5) {
-        // La raiz no se mueve. De lejos, mas ancha.
-        p = esquina + pos + vec3(lado.x * uAncho, 0.0, lado.y * uAncho);
-        if (cara < 0.5) p.y -= HUNDE;   // plantada: la raiz entra en la tierra
+    vec3 raiz = esquina + pos;
+    if (cara < 0.5) raiz.y -= HUNDE;   // plantada: la raiz entra en la tierra
+    vec3 ancho = vec3(eje.x, 0.0, eje.y) * uAncho;   // de lejos, mas ancha
+    if (h < 0.01) {
+        // La raiz no se mueve: ni viento ni empujes (2 de los 3 vertices del
+        // triangulo, 2 de los 7 de la hoja con tramos).
+        p = raiz + ancho;
     } else {
         vec3 tip0 = vec3(lado.x, lado.z, lado.y);          // raiz -> punta en reposo
-        vec3 raiz = esquina + pos - tip0;
-        if (cara < 0.5) raiz.y -= HUNDE;
         // La zona de alto (altoZona): muy corto ... muy largo. Las de las paredes,
         // algo menos (cuelgan de una orilla, no crecen en llano).
-        tip0 *= cara < 0.5 ? aInst1.w : mix(1.0, aInst1.w, 0.5);
+        tip0 *= cara < 0.5 ? aInst1.w : 1.0;   // las de pared, sin estirar: pegadas a su bloque
         float alto = length(tip0);
 
         // Las ORILLAS al aire: la fibra de arriba a menos de 9 cm de un lado
@@ -573,7 +706,7 @@ void main() {
         float asoma = 0.0;
         vec2 fuera = vec2(0.0);
         if (cara < 0.5 && bits > 0.5) {
-            vec3 rl = pos - tip0;
+            vec3 rl = pos;   // la raiz, local al bloque
             float m = 0.09;
             float dxm = bit(bits, 1.0) * (1.0 - clamp(rl.x / m, 0.0, 1.0));
             float dxM = bit(bits, 2.0) * (1.0 - clamp((1.0 - rl.x) / m, 0.0, 1.0));
@@ -660,7 +793,10 @@ void main() {
                 o += dir * k * alto * 1.2;
             }
         }
-        o += fuera * asoma * alto * 0.55;   // cae pegada a la orilla (antes 1.4: volaba)
+        // ⭐ 2026-12-15: la orilla ya no saca la fibra al vacio. MEDIDO (captura): con
+        // alto hasta ~1 m, 0.55 x alto eran ~50 cm flotando sobre el hueco. Ahora se
+        // asoma 4 cm como mucho: se dobla sobre el canto, no vuela.
+        o += fuera * asoma * min(alto * 0.55, 0.04);
 
         // La fibra GIRA sobre su raiz: la punta se aparta y baja, sin estirarse.
         vec2 hz = tip0.xz + o;
@@ -678,12 +814,21 @@ void main() {
             vec2 m = hd + td * 1.5;
             hz = (dot(m, m) > 1e-6 ? normalize(m) : td) * sqrt(max(alto * alto - y * y, 0.0));
         }
-        y -= asoma * alto * 0.9;                  // la de la orilla cuelga por la pared
-        p = raiz + vec3(hz.x, y, hz.y);
+        y -= asoma * min(alto * 0.9, 0.05);       // se dobla sobre el canto, sin colgar al vacio
+        // ⭐ LA CURVA (2026-12-15). La punta queda donde siempre; los niveles del
+        // medio siguen una Bezier cuadratica con el control a la ALTURA de la
+        // punta pero solo al 30 % de su desvio: la hoja sube casi recta y se
+        // arquea hacia donde cae (viento, empuje, su propia caida). Con t = 1 es
+        // la punta exacta: el triangulo de los anillos lejanos no cambia.
+        vec3 punta = vec3(hz.x, y, hz.y);
+        vec3 control = vec3(hz.x * 0.30, y, hz.y * 0.30);
+        p = raiz + (2.0 * h * (1.0 - h)) * control + (h * h) * punta + ancho;
     }
-    vec4 ojo = gl_ModelViewMatrix * vec4(p, 1.0);
-    gl_Position = gl_ProjectionMatrix * ojo;
-    vDist = length(ojo.xyz);
+    // 2026-12-15: una sola matriz por vertice (la MVP ya multiplicada por el driver)
+    // y la distancia al ojo desde su posicion (la inversa de la vista, por llamada).
+    // La vista no escala: es la misma distancia que length(ojo.xyz).
+    gl_Position = gl_ModelViewProjectionMatrix * vec4(p, 1.0);
+    vDist = length(p - gl_ModelViewMatrixInverse[3].xyz);
     // El color de su pixel, con el tinte del bioma y la luz del bloque; oscura
     // en la raiz (la sombra de las demas), clara en la punta.
     // (Las manchas del campo ya vienen en aInst1: ver manchaCampo.)
@@ -694,6 +839,7 @@ void main() {
 inline const char* FRAGMENT_SHADER = R"(#version 130
 in vec3 vColor;
 in float vDist;
+in float vLado;
 // ⭐ LA MISMA NIEBLA QUE LOS BLOQUES (TerrenoGL.h), y con ella el filtro de
 // debajo del agua. PEDIDO (2026-12-06): "que el pasto visto desde dentro del
 // agua se le coloque el filtro como los demas bloques". Antes el pasto no
@@ -706,7 +852,12 @@ void main() {
     if (uNieblaModo == 0)      f = smoothstep(0.0, 1.0, (vDist - uNieblaIni) / max(uNieblaFin - uNieblaIni, 0.001));
     else if (uNieblaModo == 1) f = 1.0 - exp(-uNieblaDensidad * vDist);
     else if (uNieblaModo == 2) { float d = uNieblaDensidad * vDist; f = 1.0 - exp(-d * d); }
-    gl_FragColor = vec4(mix(min(vColor, vec3(1.0)), uNieblaColor, clamp(f, 0.0, 1.0)), 1.0);
+    // ⭐ EL NERVIO Y LAS DOS CARAS (2026-12-15). El centro de la hoja, algo mas
+    // claro (el nervio) y los bordes mas oscuros; el enves (la cara de atras)
+    // mas apagado que el haz: dos tonos por hoja. Dos productos por fragmento.
+    float nervio = 1.0 - abs(vLado);
+    vec3 c = vColor * (0.88 + 0.20 * nervio * nervio) * (gl_FrontFacing ? 1.0 : 0.82);
+    gl_FragColor = vec4(mix(min(c, vec3(1.0)), uNieblaColor, clamp(f, 0.0, 1.0)), 1.0);
 }
 )";
 

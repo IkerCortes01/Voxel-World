@@ -36,20 +36,96 @@ std::vector<uint8_t> costadoConFranja(int w, int h) {
 }
 }
 
-TEST_CASE("Cesped: 300 fibras arriba y 120 en cada pared, un triangulo cada una") {
-    // PEDIDO 2026-12-09: "simplifica el modelo 3D del pasto y no coma ram y fps".
+TEST_CASE("Cesped: 600 fibras arriba y 200 en cada pared, triangulo y hoja con tramos") {
+    // PEDIDO 2026-12-15: "quiero que mejores el detalle de las fibras y que sean mas
+    // detalladas pero en el sentido de mas". El doble de fibras; el parche trae
+    // cada fibra como triangulo (lejos) y como hoja de 3 tramos (cerca).
     // PEDIDO (2026-12-06): las paredes "igual de masivas" que arriba. El parche trae
     // UNA pared (la -X) y el shader la gira a las otras tres (uCara).
     const auto v = Cesped::construirParche();
-    CHECK(Cesped::FIBRAS == 300);
-    CHECK(Cesped::FIBRAS_PARED == 120);
-    REQUIRE(v.size() == (size_t)(300 + 120) * 3u);
-    CHECK(v.size() * sizeof(Cesped::Vtx) < 64 * 1024);   // el parche entero, menos de 64 KB
+    CHECK(Cesped::FIBRAS == 600);
+    CHECK(Cesped::FIBRAS_PARED == 200);
+    const size_t total = (size_t)(600 + 200);
+    REQUIRE(v.size() == total * 3u + total * (size_t)Cesped::VTX_DET);
+    REQUIRE(Cesped::primeroDetalle() == (int)total * 3);
+    CHECK(v.size() * sizeof(Cesped::Vtx) < 512 * 1024);   // el parche entero, menos de 512 KB
     int porCara[5] = {};
-    for (size_t i = 0; i < v.size(); i += 3) ++porCara[(int)v[i].cara];
-    CHECK(porCara[0] == 300);
-    CHECK(porCara[1] == 120);
+    for (size_t i = 0; i < total * 3; i += 3) ++porCara[(int)v[i].cara];
+    CHECK(porCara[0] == 600);
+    CHECK(porCara[1] == 200);
     for (int a = 0; a < Cesped::NUM_ANILLOS; ++a) CHECK(Cesped::ANILLOS[a].pared < Cesped::ANILLOS[a].fibras);
+}
+
+TEST_CASE("Cesped: la hoja con tramos es la MISMA fibra que el triangulo, afilada") {
+    const auto v = Cesped::construirParche();
+    const int total = Cesped::FIBRAS + Cesped::FIBRAS_PARED;
+    for (int f = 0; f < total; ++f) {
+        const Cesped::Vtx* t = &v[(size_t)f * 3];
+        const Cesped::Vtx* d = &v[(size_t)Cesped::primeroDetalle() + (size_t)f * Cesped::VTX_DET];
+        // Misma raiz, misma punta, mismo color de raiz y de punta, misma cara.
+        REQUIRE(d[0].x == t[0].x); REQUIRE(d[0].y == t[0].y); REQUIRE(d[0].z == t[0].z);
+        REQUIRE(d[6].lx == t[2].lx); REQUIRE(d[6].ry == t[2].ry); REQUIRE(d[6].lz == t[2].lz);
+        REQUIRE(d[6].h == 1.0f); REQUIRE(d[6].g == t[2].g); REQUIRE(d[0].g == t[0].g);
+        REQUIRE(d[0].cara == t[0].cara);
+        REQUIRE(d[0].ax == t[0].ax); REQUIRE(d[1].ax == t[1].ax);
+        // Se afila: cada nivel mas estrecho que el anterior, la punta sin anchura.
+        float antes = 1e9f;
+        for (int j = 0; j < Cesped::NIVELES_DET; ++j) {
+            const Cesped::Vtx& l = d[j * 2];
+            const Cesped::Vtx& r = d[j * 2 + 1];
+            REQUIRE(l.lado == -1.0f); REQUIRE(r.lado == 1.0f);
+            REQUIRE(l.ax == doctest::Approx(-r.ax)); REQUIRE(l.az == doctest::Approx(-r.az));
+            const float w = std::sqrt(r.ax * r.ax + r.az * r.az);
+            REQUIRE(w < antes + 1e-7f);
+            antes = w;
+            if (j > 0) REQUIRE(l.h > d[(j - 1) * 2].h);
+        }
+        REQUIRE(d[6].ax == 0.0f); REQUIRE(d[6].az == 0.0f); REQUIRE(d[6].lado == 0.0f);
+    }
+}
+
+TEST_CASE("Cesped: los indices de las hojas apuntan a su fibra y caben en 16 bits") {
+    const auto v = Cesped::construirParche();
+    const auto ix = Cesped::construirIndices();
+    const int total = Cesped::FIBRAS + Cesped::FIBRAS_PARED;
+    CHECK(Cesped::indicesPorFibra(1) == 3);
+    CHECK(Cesped::indicesPorFibra(2) == 9);
+    CHECK(Cesped::indicesPorFibra(3) == 15);
+    REQUIRE(ix.size() == (size_t)total * (15 + 9));
+    REQUIRE(v.size() < 65536);
+    for (int seg = 2; seg <= 3; ++seg)
+        for (int pared = 0; pared <= 1; ++pared) {
+            const int ini = Cesped::primerIndice(seg, pared != 0);
+            const int n = pared ? Cesped::FIBRAS_PARED : Cesped::FIBRAS;
+            const int k = Cesped::indicesPorFibra(seg);
+            REQUIRE(ini + n * k <= (int)ix.size());
+            for (int f = 0; f < n; ++f) {
+                const int fibra = (pared ? Cesped::FIBRAS : 0) + f;
+                const int b = Cesped::primeroDetalle() + fibra * Cesped::VTX_DET;
+                bool punta = false;
+                for (int i = 0; i < k; ++i) {
+                    const int vi = ix[(size_t)(ini + f * k + i)];
+                    REQUIRE(vi >= b); REQUIRE(vi < b + Cesped::VTX_DET);   // los de SU fibra
+                    punta |= vi == b + Cesped::VTX_DET - 1;
+                }
+                REQUIRE(punta);
+                REQUIRE((int)v[(size_t)b].cara == (pared ? 1 : 0));
+            }
+        }
+}
+
+TEST_CASE("Cesped: la calidad baja primero la forma de la hoja") {
+    CHECK(Cesped::segmentosConCalidad(3, 1.0f) == 3);
+    CHECK(Cesped::segmentosConCalidad(3, 0.6f) == 2);
+    CHECK(Cesped::segmentosConCalidad(2, 0.6f) == 2);
+    CHECK(Cesped::segmentosConCalidad(3, 0.4f) == 1);
+    CHECK(Cesped::segmentosConCalidad(1, 1.0f) == 1);
+    CHECK(Cesped::segmentosConCalidad(3, 1.0f, 1) == 1);   // VW_CESPED_SEG=1: como antes
+    CHECK(Cesped::segmentosConCalidad(3, 1.0f, 0) == 1);
+    for (int a = 0; a < Cesped::NUM_ANILLOS; ++a) {
+        CHECK(Cesped::ANILLOS[a].seg >= 1); CHECK(Cesped::ANILLOS[a].seg <= 3);
+        if (a > 0) CHECK(Cesped::ANILLOS[a].seg <= Cesped::ANILLOS[a - 1].seg);   // lejos, mas simple
+    }
 }
 
 TEST_CASE("Cesped: arriba nacen en la cara de arriba, dentro del bloque") {
@@ -63,9 +139,10 @@ TEST_CASE("Cesped: arriba nacen en la cara de arriba, dentro del bloque") {
         REQUIRE(v[i + 2].ry <= Cesped::ALTO_MAX + 1e-4f);
         REQUIRE(v[i].x >= 0.0f); REQUIRE(v[i].x <= 1.0f);
         REQUIRE(v[i].z >= 0.0f); REQUIRE(v[i].z <= 1.0f);
-        // La punta guarda donde esta su raiz (punta - raiz).
-        REQUIRE(v[i + 2].x - v[i + 2].lx == doctest::Approx(v[i].x));
-        REQUIRE(v[i + 2].y - v[i + 2].ry == doctest::Approx(0.0f));
+        // 2026-12-15: todos los vertices llevan la raiz y punta - raiz.
+        REQUIRE(v[i + 2].x == v[i].x);
+        REQUIRE(v[i + 2].y == 0.0f);
+        REQUIRE(v[i + 1].lx == v[i + 2].lx);
     }
 }
 
@@ -90,7 +167,7 @@ TEST_CASE("Cesped: las paredes salen de la franja verde del costado, hacia fuera
     const auto px = costadoConFranja(W, H);
     Cesped::Imagen arriba, costado; costado.w = W; costado.h = H; costado.pixels = px.data();
     const auto v = Cesped::construirParche(arriba, costado);
-    for (size_t i = (size_t)Cesped::FIBRAS * 3; i < v.size(); i += 3) {
+    for (size_t i = (size_t)Cesped::FIBRAS * 3; i < (size_t)Cesped::primeroDetalle(); i += 3) {
         const int cara = (int)v[i].cara;
         REQUIRE(cara >= 1); REQUIRE(cara <= 4);
         // Raiz en cualquier punto de la pared (la cubren entera).
@@ -132,8 +209,8 @@ TEST_CASE("Cesped: cubre todo el bloque, tambien con las fibras de cada anillo")
 }
 
 TEST_CASE("Cesped: los anillos bajan el detalle con la distancia y llegan a 24 m") {
-    CHECK(Cesped::hierbasPorDistancia(1.0f) == 300);
-    CHECK(Cesped::hierbasPorDistancia(2.0f) == 300);
+    CHECK(Cesped::hierbasPorDistancia(1.0f) == 600);
+    CHECK(Cesped::hierbasPorDistancia(2.0f) == 600);
     CHECK(Cesped::hierbasPorDistancia(20.0f) == 30);
     CHECK(Cesped::hierbasPorDistancia(30.0f) == 0);   // mas alla, el suelo horneado
     CHECK(Cesped::RADIO == 24.0f);

@@ -83,9 +83,12 @@ TEST_CASE("Follaje3D: cada celda es un modelo valido y suelta lo que se ve") {
                 Follaje3D::construir(c, q);
                 const auto bot = Follaje3D::botin(c);
                 // 2 cuadros por ramillete y 4 por ramita: lo que se suelta es lo que se dibuja.
-                CHECK((int)q.size() == bot.hojas * 2 + bot.palos * 4);
+                // (2026-12-13: la celda de DENTRO, con las seis caras tapadas, no se
+                // dibuja --no se ve--, pero sus ramilletes siguen en el arbol.)
+                if (Follaje3D::carasAlAire(c) == 0) CHECK(q.empty());
+                else CHECK((int)q.size() == bot.hojas * 2 + bot.palos * 4);
                 CHECK(bot.hojas >= 3);
-                CHECK(bot.hojas <= 10);
+                CHECK(bot.hojas <= 11);
                 for (const auto& k : q)
                     for (int i = 0; i < 4; ++i) {
                         CHECK(std::isfinite(k.p[i][1]));
@@ -223,7 +226,8 @@ TEST_CASE("Follaje3D: el juego la usa (mallador, shader, botin, item HOJAS y blo
 #endif
     std::ifstream f(r + "src/main.cpp", std::ios::binary);
     if (!f.good()) return;
-    const std::string m((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    std::string m((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    m.erase(std::remove(m.begin(), m.end(), '\r'), m.end());   // CRLF o LF: da igual
     CHECK(m.find("Follaje3D::construir(cel, piezasHoja);") != std::string::npos);
     CHECK(m.find("if (nivelMataChunk >= 2 && Follaje3D::especieDe(b) >= 0) return false;") != std::string::npos);
     CHECK(m.find("dropsF.push_back({BLOCK_HOJA_ARBOL, bt.hojas, 1.0f});") != std::string::npos);

@@ -33,7 +33,7 @@ constexpr int   SOBRE_EL_MAR = 2;       // el suelo, al menos tantos bloques por
 constexpr float MARGEN = 6.0f;          // y tierra firme tambien a esta distancia, todo alrededor
 constexpr int   RADIO_MAX = 12000;      // hasta donde se busca
 
-// ¿Es tierra firme esta columna? `G` es el generador de terreno
+// Â¿Es tierra firme esta columna? `G` es el generador de terreno
 // (TerrainGenerator, o cualquiera con GetColumnData y SEA_LEVEL).
 template <class G>
 bool columnaFirme(const G& g, float x, float z) {
@@ -51,6 +51,14 @@ bool sitioFirme(const G& g, float x, float z) {
         const float ang = (float)a * 0.7853982f;
         if (!columnaFirme(g, x + std::cos(ang) * MARGEN, z + std::sin(ang) * MARGEN)) return false;
     }
+    // ⭐ Y EL CUADRADO ENTERO, cada 2 bloques (2026-12-15). Con la tierra a ras del
+    // mar hundida (TerrainGenerator::HundirRasDelMar) la costa queda mas cerca y
+    // entre los 8 puntos del anillo se colaba agua. MEDIDO: semilla 174218, 2
+    // columnas mojadas a 4 bloques del sitio. Solo se paga en el candidato que
+    // ya paso el anillo (49 columnas).
+    for (int dx = -6; dx <= 6; dx += 2)
+        for (int dz = -6; dz <= 6; dz += 2)
+            if (!columnaFirme(g, x + (float)dx, z + (float)dz)) return false;
     return true;
 }
 

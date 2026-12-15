@@ -115,11 +115,194 @@ TEST_CASE("Flora3D: el peso del viento viaja en la U y el shader lo deshace igua
     const std::string sh = fuenteF("src/render/TerrenoGL.h");
     if (sh.empty()) return;
     CHECK(sh.find("uniform float uCapaFlora;") != std::string::npos);
+    // (El peso por vertice ya solo lo usa el follaje de los arboles.)
     CHECK(sh.find("pesoFlora = clamp((cod - 1.0) / 14.0, 0.0, 1.0);") != std::string::npos);
     const std::string m = fuenteF("src/main.cpp");
     CHECK(m.find("Flora3D::construirFlor(") != std::string::npos);
     CHECK(m.find("loadTexturePixels(Flora3D::NOMBRE_ATLAS") != std::string::npos);
     CHECK(m.find("g_progTerreno.uCapaFlora") != std::string::npos);
+}
+
+// ============================================================================
+// ⭐ 2026-12-15: LA FLOR SE DOBLA, NO SE DEFORMA
+// ============================================================================
+// PEDIDO: "que si reaccionen por el jugador y items etc, pero que su modelo no
+// se deforme y que solo reaccione". Se hace lo mismo que la GPU: se mete la
+// flor en el VBO (posicion en el mundo + U con el esqueleto), se deshace como
+// el shader y se dobla con `doblar` (el espejo de doblarFlor). Las distancias
+// entre los vertices de cada pieza (la cabeza, cada hoja) no cambian.
+namespace {
+float distancia(const float a[3], const float b[3]) {
+    const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2];
+    return std::sqrt(x * x + y * y + z * z);
+}
+// La flor, ya doblada, como la dibuja la GPU. `fuera` = posiciones en el mundo.
+void doblarComoLaGPU(const std::vector<Flora3D::Cuadro>& q, const float celda[3], float bx, float bz,
+                     std::vector<float>& antes, std::vector<float>& despues) {
+    antes.clear(); despues.clear();
+    for (const auto& c : q)
+        for (int i = 0; i < 4; ++i) {
+            const float p[3] = { celda[0] + c.p[i][0], celda[1] + c.p[i][1], celda[2] + c.p[i][2] };
+            const float uc = Flora3D::uFlora(c.uv[i][0], c.ancla[i], p[0], p[1], p[2], celda[0], celda[1], celda[2]);
+            float u, raiz[3], ancla;
+            Flora3D::desFlora(uc, p[0], p[1], p[2], u, raiz, ancla);
+            const float o[3] = { p[0] - raiz[0], p[1] - raiz[1], p[2] - raiz[2] };
+            float r[3];
+            Flora3D::doblar(o, ancla, bx, bz, r);
+            // (Respecto a la raiz: lo que se mide es la flexion, no el redondeo del
+            // float a x = 1234, que es el mismo para todo el mundo.)
+            for (int k = 0; k < 3; ++k) { antes.push_back(o[k]); despues.push_back(r[k]); }
+        }
+}
+} // namespace
+
+TEST_CASE("Flora3D: el esqueleto viaja en la U y el shader lo deshace igual (raiz, ancla y U limpia)") {
+    // Coordenadas grandes y negativas: el floor tiene que salir igual que en la GPU.
+    const float CELDAS[3][3] = { { 1234.0f, 70.0f, -567.0f }, { -8191.0f, 3.0f, 4095.0f }, { 0.0f, 120.0f, -1.0f } };
+    std::vector<Flora3D::Cuadro> q;
+    for (const auto& celda : CELDAS)
+        for (int e = 0; e < Flora3D::N_ESPECIES; ++e)
+            for (int abierta = 0; abierta < 2; ++abierta) {
+                Flora3D::construirFlor(e, abierta != 0, 1.3f, 2.5f, 31u * (uint32_t)e + 5u, 2, q);
+                for (const auto& c : q)
+                    for (int i = 0; i < 4; ++i) {
+                        const float p[3] = { celda[0] + c.p[i][0], celda[1] + c.p[i][1], celda[2] + c.p[i][2] };
+                        const float uc = Flora3D::uFlora(c.uv[i][0], c.ancla[i], p[0], p[1], p[2], celda[0], celda[1], celda[2]);
+                        float u, raiz[3], ancla;
+                        Flora3D::desFlora(uc, p[0], p[1], p[2], u, raiz, ancla);
+                        CHECK(u == doctest::Approx(c.uv[i][0]).epsilon(5e-4));
+                        CHECK(raiz[0] == celda[0] + 0.5f);
+                        CHECK(raiz[1] == celda[1]);
+                        CHECK(raiz[2] == celda[2] + 0.5f);
+                        CHECK(std::fabs(ancla - c.ancla[i]) <= Flora3D::PASO_ANCLA * 0.5f + 1e-4f);
+                    }
+            }
+}
+
+TEST_CASE("Flora3D: empujada, la flor se dobla como un cuerpo: cabeza y hojas RIGIDAS, el tallo sin estirarse") {
+    const float celda[3] = { 1234.0f, 70.0f, -567.0f };
+    const float FLEX[4][2] = { { 0.9f, 0.0f }, { -0.5f, 0.8f }, { 0.0f, -1.3f }, { 0.04f, 0.03f } };   // hasta el maximo
+    std::vector<Flora3D::Cuadro> q;
+    std::vector<float> antes, despues;
+    for (int e = 0; e < Flora3D::N_ESPECIES; ++e)
+        for (int abierta = 0; abierta < 2; ++abierta)
+            for (int det = 1; det <= 2; ++det)
+                for (const auto& b : FLEX) {
+                    Flora3D::construirFlor(e, abierta != 0, 1.0f + 0.1f * (float)e, 0.9f, 77u + (uint32_t)e, det, q);
+                    doblarComoLaGPU(q, celda, b[0], b[1], antes, despues);
+                    // Cada pieza (cabeza, cada hoja): TODAS las distancias entre sus vertices, iguales.
+                    float peor = 0.0f;
+                    for (size_t a = 0; a < q.size(); ++a) {
+                        if (q[a].parte == Flora3D::TALLO) continue;
+                        for (size_t c = a; c < q.size(); ++c) {
+                            if (q[c].pieza != q[a].pieza) continue;
+                            for (int i = 0; i < 4; ++i)
+                                for (int j = 0; j < 4; ++j) {
+                                    const size_t ia = (a * 4 + i) * 3, ic = (c * 4 + j) * 3;
+                                    const float d0 = distancia(&antes[ia], &antes[ic]);
+                                    const float d1 = distancia(&despues[ia], &despues[ic]);
+                                    peor = (std::max)(peor, std::fabs(d1 - d0));
+                                }
+                        }
+                    }
+                    CHECK(peor < 2e-5f);
+                    // El pie no se mueve; la cabeza, si (reacciona).
+                    float pieMax = 0.0f, cabeza = 0.0f;
+                    for (size_t k = 0; k < q.size(); ++k)
+                        for (int i = 0; i < 4; ++i) {
+                            const float mov = distancia(&antes[(k * 4 + i) * 3], &despues[(k * 4 + i) * 3]);
+                            if (q[k].p[i][1] < 1e-3f) pieMax = (std::max)(pieMax, mov);
+                            if (q[k].parte == Flora3D::CABEZA) cabeza = (std::max)(cabeza, mov);
+                        }
+                    CHECK(pieMax < 1e-3f);
+                    const float ang = std::sqrt(b[0] * b[0] + b[1] * b[1]);
+                    if (ang > 0.5f) CHECK(cabeza > 0.3f);
+                    // El tallo: cada anillo se lleva rigido con el eje (su distancia
+                    // al punto del eje de su ancla no cambia)...
+                    float peorT = 0.0f;
+                    for (size_t k = 0; k < q.size(); ++k) {
+                        if (q[k].parte != Flora3D::TALLO) continue;
+                        for (int i = 0; i < 4; ++i) {
+                            const float* o = &antes[(k * 4 + i) * 3];
+                            const float* r = &despues[(k * 4 + i) * 3];
+                            float an, rr[3], u;
+                            {
+                                const float p[3] = { celda[0] + q[k].p[i][0], celda[1] + q[k].p[i][1], celda[2] + q[k].p[i][2] };
+                                float raiz[3];
+                                Flora3D::desFlora(Flora3D::uFlora(q[k].uv[i][0], q[k].ancla[i], p[0], p[1], p[2], celda[0], celda[1], celda[2]),
+                                                  p[0], p[1], p[2], u, raiz, an);
+                            }
+                            const float eje0[3] = { 0.0f, an, 0.0f };
+                            Flora3D::doblar(eje0, an, b[0], b[1], rr);
+                            peorT = (std::max)(peorT, std::fabs(distancia(r, rr) - distancia(o, eje0)));
+                        }
+                    }
+                    CHECK(peorT < 2e-5f);
+                    // ...y el eje es un arco: su LARGO no cambia (se curva, no se estira).
+                    float largo = 0.0f, prev[3] = { 0.0f, 0.0f, 0.0f };
+                    for (int k = 1; k <= 600; ++k) {
+                        const float a = 1.2f * (float)k / 600.0f, e0[3] = { 0.0f, a, 0.0f };
+                        float r[3];
+                        Flora3D::doblar(e0, a, b[0], b[1], r);
+                        largo += distancia(prev, r);
+                        prev[0] = r[0]; prev[1] = r[1]; prev[2] = r[2];
+                    }
+                    CHECK(largo == doctest::Approx(1.2f).epsilon(1e-3));
+                }
+}
+
+TEST_CASE("Flora3D: la CAUSA de la deformacion vieja: el empuje por vertice estiraba la cabeza") {
+    // El shader de antes (el del pasto) para un vertice de flor: se aparta desde
+    // SU posicion, con un peso que sube con SU altura y se aplasta en Y.
+    auto viejo = [](const float p[3], float peso, const float e[4], float out[3]) {
+        out[0] = p[0]; out[1] = p[1]; out[2] = p[2];
+        const float dx = p[0] - e[0], dz = p[2] - e[2], dist = std::sqrt(dx * dx + dz * dz);
+        if (dist >= e[3]) return;
+        float k = 1.0f - dist / e[3];
+        k = k * k * (3.0f - 2.0f * k);
+        const float w2 = peso * peso;
+        out[0] += dx / dist * k * 0.42f * (0.35f * peso + 0.65f * w2);
+        out[2] += dz / dist * k * 0.42f * (0.35f * peso + 0.65f * w2);
+        out[1] -= k * 0.30f * w2;
+    };
+    std::vector<Flora3D::Cuadro> q;
+    Flora3D::construirFlor(Flora3D::COSMOS, true, 1.1f, 0.0f, 3u, 2, q);
+    const float e[4] = { 0.15f, 0.0f, 0.5f, 0.9f };          // un item al lado del tallo
+    float peor = 0.0f;
+    for (const auto& a : q)
+        for (const auto& c : q) {
+            if (a.parte != Flora3D::CABEZA || c.parte != Flora3D::CABEZA) continue;
+            float pa[3], pc[3];
+            viejo(a.p[0], a.peso[0], e, pa);
+            viejo(c.p[0], c.peso[0], e, pc);
+            peor = (std::max)(peor, std::fabs(distancia(pa, pc) - distancia(a.p[0], c.p[0])));
+        }
+    MESSAGE("con el empuje viejo la cabezuela se estiraba hasta " << peor << " bloques");
+    CHECK(peor > 0.02f);
+}
+
+TEST_CASE("Flora3D: cuantos cuadros cuesta cada flor (una cara; el mallador pone las dos)") {
+    std::vector<Flora3D::Cuadro> q;
+    const float ALTO[4] = { 0.80f, 1.30f, 1.10f, 1.00f };
+    for (int e = 0; e < Flora3D::N_ESPECIES; ++e) {
+        size_t n[2][2];
+        for (int abierta = 0; abierta < 2; ++abierta)
+            for (int det = 1; det <= 2; ++det) {
+                Flora3D::construirFlor(e, abierta != 0, ALTO[e], 0.7f, 1234u + (uint32_t)e, det, q);
+                n[abierta][det - 1] = q.size();
+            }
+        MESSAGE("especie " << e << ": abierta det2=" << n[1][1] << " det1=" << n[1][0] << " | boton det2=" << n[0][1] << " det1=" << n[0][0]);
+        CHECK(n[1][1] <= 200);           // el presupuesto de cerca
+        CHECK(n[1][0] <= 60);            // y de lejos (antes ~60)
+    }
+    // Y el shader hace lo mismo que `doblar` (las lineas que importan).
+    const std::string sh = fuenteF("src/render/TerrenoGL.h");
+    if (sh.empty()) return;
+    CHECK(sh.find("vec3 doblarFlor(vec3 o, float ancla, vec2 b)") != std::string::npos);
+    CHECK(sh.find("float cd = 2.0 * sh * sh / kap + resto * sp;") != std::string::npos);
+    CHECK(sh.find("p = raiz + doblarFlor(aPos - raiz, ancla, b);") != std::string::npos);
+    const std::string m = fuenteF("src/main.cpp");
+    CHECK(m.find("Flora3D::uFlora(") != std::string::npos);
 }
 
 // Con VW_RENDER_FLORES=<carpeta>: cada especie (abierta y en boton) a .bmp, de
@@ -129,16 +312,27 @@ TEST_CASE("Flora3D: dibujarlas a .bmp (solo con VW_RENDER_FLORES)") {
     if (!dir || !*dir) return;
     std::vector<unsigned char> tex;
     Flora3D::generarAtlas(tex);
-    const int lado = 260, W = lado * 4, H = lado * 3;
+    const int lado = 260, W = lado * 4, H = lado * 6;
     std::vector<float> zb((size_t)W * H, -1e9f);
     std::vector<unsigned char> img((size_t)W * H * 3);
     for (size_t i = 0; i < img.size(); i += 3) { img[i] = 150; img[i + 1] = 185; img[i + 2] = 215; }
     const float ALTO[4] = { 0.80f, 1.30f, 1.10f, 1.00f };
-    const float vistas[3][2] = { { 0.0f, 0.05f }, { 0.8f, 0.45f }, { 0.3f, 1.2f } };   // de lado, 3/4, casi desde arriba
+    // De lado, 3/4, casi desde arriba; y (2026-12-15) DOBLADA por un empuje de 1 rad
+    // (de lado y en 3/4: la cabeza y las hojas, rigidas), y el boton.
+    const float vistas[6][2] = { { 0.0f, 0.05f }, { 0.8f, 0.45f }, { 0.3f, 1.2f }, { 0.0f, 0.05f }, { 0.8f, 0.45f }, { 0.8f, 0.45f } };
+    const int det = std::getenv("VW_RENDER_DET") ? std::atoi(std::getenv("VW_RENDER_DET")) : 2;
     std::vector<Flora3D::Cuadro> q;
     for (int e = 0; e < 4; ++e)
-        for (int fila = 0; fila < 3; ++fila) {
-            Flora3D::construirFlor(e, fila != 2 || true, ALTO[e], 0.4f, 99u + (uint32_t)e, 2, q);
+        for (int fila = 0; fila < 6; ++fila) {
+            Flora3D::construirFlor(e, fila != 5, ALTO[e], 0.4f, 99u + (uint32_t)e, det, q);
+            if (fila == 3 || fila == 4)
+                for (auto& c : q)
+                    for (int i = 0; i < 4; ++i) {
+                        const float o[3] = { c.p[i][0] - 0.5f, c.p[i][1], c.p[i][2] - 0.5f };
+                        float r[3];
+                        Flora3D::doblar(o, c.ancla[i], 1.0f, 0.0f, r);
+                        c.p[i][0] = r[0] + 0.5f; c.p[i][1] = r[1]; c.p[i][2] = r[2] + 0.5f;
+                    }
             const float yaw = vistas[fila][0], pitch = vistas[fila][1];
             const float cyw = std::cos(yaw), syw = std::sin(yaw), cp = std::cos(pitch), sp = std::sin(pitch);
             const int ox = e * lado, oy = fila * lado;

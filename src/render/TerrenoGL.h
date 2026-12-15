@@ -159,6 +159,11 @@ out vec2 vMundo;        // donde cae el fragmento, para el grano de la espuma
 // VHFE: el oleaje del agua. x = la altura de la ola en bloques (0 = no es el
 // pase del agua), y = el tiempo.
 uniform vec2 uOla;
+// ⭐ EL OCEANO NUEVO (render/OceanoGL.h). uMareaOceano: lo que sube o baja el
+// mar (bloques). vMarTop = 1 en la lamina de mar a la cota (62-63): el
+// fragmento la descarta donde la malla del oceano dibuja su mar.
+uniform float uMareaOceano;
+out float vMarTop;
 
 // La mata de pasto que se mueve (ver main).
 uniform float uCapaMata;      // la capa de su textura en el array; -1 = no hay
@@ -168,6 +173,30 @@ uniform float uCapaFollaje;   // el de las hojas de los arboles (render/Follaje3
 uniform float uTiempoMata;
 uniform int   uNumEmpuje;
 uniform vec4  uEmpuje[16];    // quien la aparta: xyz y radio (radio < 0: esfera, el cuerpo hueso a hueso)
+
+// ⭐ LA FLOR SE DOBLA COMO UN CUERPO (2026-12-15, ver Flora3D.h). PEDIDO: "que
+// si reaccionen por el jugador y items etc, pero que su modelo no se deforme".
+// Espejo EXACTO de Flora3D::doblar (test_flora3d.cpp lo comprueba): el eje se
+// curva en arco hasta L0 y sigue recto; el vertice se lleva con el marco del
+// eje en su ANCLA (rotacion + traslacion): las piezas no se estiran.
+vec3 doblarFlor(vec3 o, float ancla, vec2 b) {
+    float ang = length(b);
+    vec2 d = ang > 1e-5 ? b / ang : vec2(1.0, 0.0);
+    float kap = max(ang, 1e-5) / 0.45;          // Flora3D::L0_DOBLEZ
+    float aa = min(ancla, 0.45);
+    float phi = kap * aa;
+    float sh = sin(0.5 * phi);
+    float sp = sin(phi), cp = cos(phi);
+    float resto = ancla - aa;
+    float cd = 2.0 * sh * sh / kap + resto * sp;
+    float cu = sp / kap + resto * cp;
+    vec3 r = vec3(o.x, o.y - ancla, o.z);
+    float od = dot(r.xz, d);
+    vec2 l = r.xz - d * od;
+    float od2 = od * cp + r.y * sp;
+    float oy2 = r.y * cp - od * sp;
+    return vec3(l.x + d.x * (cd + od2), cu + oy2, l.y + d.y * (cd + od2));
+}
 
 void main() {
     // Se usan las matrices de la tuberia fija: el resto del motor las sigue
@@ -194,12 +223,55 @@ void main() {
     // 2026-12-13: Y LAS FLORES 3D (Flora3D.h). Su UV es del atlas, asi que el
     // peso del viento (0 suelo .. 1 lo mas alto) viaja en la parte ENTERA de
     // la U (1..15) y se quita aqui, antes de muestrear.
+    // 2026-12-15: las flores ya NO van por aqui (se deformaban: cada vertice se
+    // apartaba por su cuenta). Ahora llevan su esqueleto (raiz + ancla) en la
+    // U y se doblan enteras, mas abajo. El peso por vertice queda para el follaje.
     float pesoFlora = -1.0;
-    if ((uCapaFlora >= 0.0 && abs(aCapa - uCapaFlora) < 0.5) ||
-        (uCapaFollaje >= 0.0 && abs(aCapa - uCapaFollaje) < 0.5)) {
+    if (uCapaFollaje >= 0.0 && abs(aCapa - uCapaFollaje) < 0.5) {
         float cod = floor(aUV.x);
         uv.x -= cod;
         pesoFlora = clamp((cod - 1.0) / 14.0, 0.0, 1.0);
+    }
+    if (uCapaFlora >= 0.0 && abs(aCapa - uCapaFlora) < 0.5) {
+        // El esqueleto (Flora3D::uFlora/desFlora): u + 1 + ancla + 64 * desp.
+        float cod = floor(aUV.x);
+        uv.x -= cod;
+        float c = cod - 1.0;
+        float desp = floor((c + 0.5) / 64.0);
+        float ancla = (c - desp * 64.0) * (1.0 / 32.0);
+        float oy = floor((desp + 0.5) / 9.0);
+        float r9 = desp - oy * 9.0;
+        float oz = floor((r9 + 0.5) / 3.0);
+        vec3 raiz = floor(aPos) - vec3(r9 - oz * 3.0, oy, oz) + vec3(1.5, 1.0, 1.5);
+        // UNA flexion para toda la planta, medida en SU eje (no en el vertice):
+        // el viento (rafagas que cruzan el campo + su temblor)...
+        vec2 dirViento = vec2(0.82, 0.57);
+        float rafaga = 0.5 + 0.5 * sin(dot(raiz.xz, dirViento) * 0.21 - uTiempoMata * 1.4);
+        rafaga = rafaga * rafaga;
+        float temblor = sin(uTiempoMata * 4.3 + raiz.x * 3.1 + raiz.z * 2.7);
+        vec2 b = dirViento * (0.03 + 0.08 * rafaga) + vec2(-dirViento.y, dirViento.x) * (temblor * 0.025);
+        // ...y quien la aparta: el punto del eje (0..1,1 bloques) mas cercano.
+        // El margen (0,22) es lo que abren hojas y petalos alrededor del tallo.
+        for (int i = 0; i < 16; ++i) {
+            if (i >= uNumEmpuje) break;
+            vec4 e = uEmpuje[i];
+            vec3 q = vec3(raiz.x, raiz.y + clamp(e.y - raiz.y, 0.0, 1.1), raiz.z);
+            vec2 dh = raiz.xz - e.xz;
+            float dist = e.w > 0.0 ? length(dh) : length(q - e.xyz);
+            float rad = abs(e.w) + 0.22;
+            float alto = raiz.y - e.y;
+            if (dist < rad && (e.w < 0.0 || (alto > -2.0 && alto < 2.2))) {
+                float k = 1.0 - dist / rad;
+                k = k * k * (3.0 - 2.0 * k);
+                float lh = length(dh);
+                // Justo encima (sin direccion): se tumba hacia un lado propio.
+                vec2 fuera = lh > 0.01 ? dh / lh : vec2(cos(raiz.x * 7.1 + raiz.z * 3.7), sin(raiz.x * 7.1 + raiz.z * 3.7));
+                b += fuera * (k * 1.25);
+            }
+        }
+        float lb = length(b);
+        if (lb > 1.30) b *= 1.30 / lb;             // Flora3D::DOBLEZ_MAX: casi tumbada, nunca dentro del suelo
+        p = raiz + doblarFlor(aPos - raiz, ancla, b);
     }
     bool esMata = (uCapaMata >= 0.0 && abs(aCapa - uCapaMata) < 0.5) ||
                   (uCapaHoja >= 0.0 && abs(aCapa - uCapaHoja) < 0.5) || pesoFlora >= 0.0;
@@ -276,6 +348,20 @@ void main() {
             vEspuma = max(vEspuma, 0.45 + 0.40 * max(-cos(frente), 0.0) + 0.15 * marea);
         }
     }
+    vMarTop = 0.0;
+    if (uOla.x > 0.0) {
+        // El tipo de agua va en la parte entera de la V (0-1 = mar; +32 = la que cae).
+        float tipoV = floor((aUV.y + 0.001) / 4.0);
+        // ⭐ 2026-12-15: solo la cara de ARRIBA (sus cuatro vertices en ~63). Con
+        // > 61.99 tambien se iban las caras de los lados (vertices en 62 y 63) y
+        // la de abajo: agujeros en el agua de bloques junto al mar nuevo.
+        if (tipoV < 1.5 && aPos.y > 62.5 && aPos.y < 63.6) {
+            vMarTop = 1.0;
+            // LA MAREA tambien en la lamina del mallador (fuera de la region del
+            // oceano se ve esta): sube y baja con la misma cota que la malla.
+            if (aPos.y > 62.5) p.y += uMareaOceano;
+        }
+    }
     vec4 ojo = gl_ModelViewMatrix * vec4(p, 1.0);
     gl_Position = gl_ProjectionMatrix * ojo;
     vUV    = uv;
@@ -313,6 +399,15 @@ uniform vec3  uLuzSol;
 // pasarSolMalla en main.cpp). 0,0 sin fijar: no corrige nada.
 uniform vec2  uSolMalla;
 uniform vec2  uOla;           // VHFE: x > 0 en el pase del agua
+// ⭐ EL OCEANO NUEVO: x, z = centro de la region, z = radio, w > 0.5 = activo.
+// La mascara (unidad 1) dice que columnas son mar (codigo >= 2).
+uniform vec4  uOceano;
+uniform sampler2D uMascaraOceano;
+in float vMarTop;
+// ⭐ >0.5: PREPASE DE PROFUNDIDAD DEL AGUA (ver pasadasAgua en main.cpp). Ahi el
+// color esta enmascarado y no hay recorte (uRecorte = 0): el fragmento solo
+// sirve por su profundidad, que la pone el rasterizador. Se sale en seco.
+uniform float uSoloProf;
 
 in vec2 vUV;
 in vec3 vColor;
@@ -324,6 +419,7 @@ in vec2 vMundo;
 out vec4 colorSalida;
 
 void main() {
+    if (uSoloProf > 0.5) { colorSalida = vec4(0.0); return; }
     // El repetido (GL_REPEAT) actua sobre s y t DENTRO de la capa, que es lo
     // que permite conservar el greedy meshing con UV de 0 a 7.
     // ⭐ EL AGUA QUE CAE (+32 en la V, el mallador): su textura corre hacia ABAJO,
@@ -360,6 +456,15 @@ void main() {
     // ⭐ SOLO EN EL PROGRAMA DE RECORTE (ver crearPrograma). Un `discard` en el
     // shader, aunque no se ejecute, apaga el early-Z en el driver de Intel.
 #ifdef RECORTE
+    // ⭐ EL OCEANO NUEVO DIBUJA AQUI SU MAR: la lamina plana del mallador se
+    // quita en las mismas columnas (misma prueba que render/OceanoGL.h).
+    if (uOceano.w > 0.5 && vMarTop > 0.98) {
+        vec2 celdaO = floor(vMundo);
+        vec2 relO = celdaO - uOceano.xy;
+        if (all(greaterThanEqual(relO, vec2(-uOceano.z))) && all(lessThan(relO, vec2(uOceano.z)))) {
+            if (texelFetch(uMascaraOceano, ivec2(mod(celdaO, 256.0)), 0).r * 255.0 > 1.5) discard;
+        }
+    }
     if (uRecorte > 0.5 && t.a <= 0.1) discard;
 #endif
 
@@ -463,6 +568,8 @@ struct ProgramaTerreno {
     GLint uBrillo = -1, uLuzMin = -1, uGamma = -1, uIntensidad = -1, uSaturacion = -1;
     GLint uSolOjo = -1, uResplandor = -1, uContraluz = -1, uLuzSol = -1;
     GLint uSolMalla = -1;
+    GLint uSoloProf = -1;      // el prepase del agua: solo profundidad
+    GLint uOceano = -1, uMareaOceano = -1, uMascaraOceano = -1;   // el oceano nuevo (OceanoGL.h)
 
     bool valido() const { return id != 0; }
 };
@@ -603,6 +710,13 @@ inline ProgramaTerreno crearPrograma(bool conRecorte = true) {
     p.uContraluz   = pglGetUniformLocation(prog, "uContraluz");
     p.uLuzSol      = pglGetUniformLocation(prog, "uLuzSol");
     p.uSolMalla    = pglGetUniformLocation(prog, "uSolMalla");
+    p.uSoloProf    = pglGetUniformLocation(prog, "uSoloProf");
+    p.uOceano      = pglGetUniformLocation(prog, "uOceano");
+    p.uMareaOceano = pglGetUniformLocation(prog, "uMareaOceano");
+    p.uMascaraOceano = pglGetUniformLocation(prog, "uMascaraOceano");
+    // La mascara del oceano va en la unidad 1: dos samplers de tipo distinto
+    // en la misma unidad (el array esta en la 0) es un error al dibujar.
+    if (p.uMascaraOceano >= 0) { pglUseProgram(prog); pglUniform1i(p.uMascaraOceano, 1); pglUseProgram(0); }
     return p;
 }
 

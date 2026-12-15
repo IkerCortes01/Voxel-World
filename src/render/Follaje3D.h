@@ -168,6 +168,49 @@ inline bool enElipse(float px, float py, float ax, float ay, float bx, float by,
 // Cuanto "es hoja" el texel (x, y) de la celda (coordenadas 0..1: x a lo
 // ancho, y a lo largo, la base del ramillete en y = 0). 0 = nada, 1 = lamina,
 // 2 = nervio o raquis (algo mas claro).
+inline int paresPinnada(int e) { return e == GUAYACAN ? 3 : 4; }
+
+// Cuantas hojas (foliolos, agujas) dibuja UNA tarjeta de esa especie: las de
+// mascara(), contadas una a una. Es lo que suma cada ramillete a las hojas
+// del arbol (hojasDelArbol en los tests).
+inline int hojasPorRamillete(int e) {
+    switch (formaDe(e)) {
+        case AGUJAS: case AGUJAS_COLGANTES: return 11;        // un fasciculo en abanico
+        case PEINE:   return 44;                               // 22 filas a los dos lados
+        case SIMPLE:  return 15;                               // 3 brotes de 5
+        case PLUMOSA: return 8 * 13;                           // 8 pinnas de 6 pares y la del final
+        default:      return 3 * (2 * paresPinnada(e) + 1);    // 3 hojas compuestas
+    }
+}
+
+// ⭐ 2026-12-13: UNA RAMITA CON SUS HOJAS. PEDIDO: "has con mas hojas los
+// arboles, que tengan minimo 10,000 hojas". Cada tarjeta ya no es una hoja
+// (o tres): es una RAMITA de 40-50 cm con todas las suyas, que es lo que de
+// verdad cuelga de una copa. El eje de (ax,ay) a (bx,by), `pares` pares de
+// hojas alternas a lo largo y una al final: 2*pares+1 hojas, contadas.
+// 2 = eje (mas claro), 1 = hoja, 0 = hueco.
+inline int ramitaConHojas(float x, float y, float ax, float ay, float bx, float by,
+                          int pares, float largoHoja, float anchoHoja) {
+    using namespace detalle;
+    if (aSegmento(x, y, ax, ay, bx, by) < 0.020f) return 2;
+    const float dx = bx - ax, dy = by - ay;
+    const float L = std::sqrt(dx * dx + dy * dy) + 1e-6f;
+    const float ux = dx / L, uy = dy / L;           // a lo largo
+    const float px = -uy, py = ux;                  // de lado
+    for (int k = 0; k < pares; ++k) {
+        const float t = 0.22f + 0.70f * (float)k / (float)pares;
+        const float cx = ax + dx * t, cy = ay + dy * t;
+        for (int lado = -1; lado <= 1; lado += 2) {
+            // Hacia fuera y algo hacia la punta (como sale una hoja).
+            const float ox = px * (float)lado * 0.80f + ux * 0.60f, oy = py * (float)lado * 0.80f + uy * 0.60f;
+            const float tx = cx + ox * largoHoja, ty = cy + oy * largoHoja;
+            if (enElipse(x, y, cx, cy, tx, ty, anchoHoja)) return 1;
+        }
+    }
+    if (enElipse(x, y, bx - ux * 0.02f, by - uy * 0.02f, bx + ux * largoHoja, by + uy * largoHoja, anchoHoja)) return 1;
+    return 0;
+}
+
 inline int mascara(int e, float x, float y) {
     using namespace detalle;
     const float cx = 0.5f;
@@ -194,24 +237,26 @@ inline int mascara(int e, float x, float y) {
             return 0;
         }
         case SIMPLE: {
-            // Un ramillete de encino: el peciolo y tres hojas oblongas onduladas.
-            if (aSegmento(x, y, cx, 0.0f, cx, 0.40f) < 0.028f) return 2;
-            if (enElipse(x, y, cx, 0.30f, cx, 0.98f, 0.20f, 0.18f)) return std::fabs(x - cx) < 0.02f ? 2 : 1;
-            if (enElipse(x, y, cx, 0.22f, cx - 0.36f, 0.78f, 0.15f, 0.18f)) return 1;
-            if (enElipse(x, y, cx, 0.18f, cx + 0.36f, 0.72f, 0.15f, 0.18f)) return 1;
-            return 0;
+            // Una ramita de encino: el eje y tres brotes de 5 hojas (15).
+            if (aSegmento(x, y, cx, 0.0f, cx, 0.30f) < 0.024f) return 2;
+            int m = ramitaConHojas(x, y, cx, 0.28f, cx, 0.80f, 2, 0.17f, 0.055f);
+            if (m) return m;
+            m = ramitaConHojas(x, y, cx, 0.22f, 0.16f, 0.58f, 2, 0.15f, 0.050f);
+            if (m) return m;
+            return ramitaConHojas(x, y, cx, 0.30f, 0.84f, 0.64f, 2, 0.15f, 0.050f);
         }
         case PLUMOSA: {
             // Bipinnada: un raquis y pinnas con foliolos diminutos (se ven como pluma).
             if (std::fabs(x - cx) < 0.025f && y < 0.98f) return 2;
+            // (2026-12-13: los foliolos, CONTADOS: 6 pares por pinna, 96 en la
+            // tarjeta. Antes eran motitas de ruido: no se podian contar.)
             for (int p = 0; p < 4; ++p) {
-                const float y0 = 0.18f + 0.20f * (float)p;
+                const float y0 = 0.16f + 0.20f * (float)p;
                 for (int lado = -1; lado <= 1; lado += 2) {
-                    const float bx = cx + (float)lado * 0.40f, by = y0 + 0.16f;
-                    if (aSegmento(x, y, cx, y0, bx, by) < 0.016f) return 2;
-                    // los foliolos: motitas a lo largo de la pinna
-                    const float d = aSegmento(x, y, cx, y0, bx, by);
-                    if (d < 0.07f && ruido((int)(x * 64.0f), (int)(y * 64.0f), (uint32_t)(e * 13 + p)) > 0.45f) return 1;
+                    const float bx = cx + (float)lado * 0.42f, by = y0 + 0.16f;
+                    const int m = ramitaConHojas(x, y, cx, y0, bx, by, 6, 0.045f, 0.022f);
+                    if (m == 2) return 2;
+                    if (m == 1) return 1;
                 }
             }
             return 0;
@@ -219,17 +264,15 @@ inline int mascara(int e, float x, float y) {
         default: {
             // Pinnada: raquis con pares de foliolos ovalados (y uno al final).
             if (std::fabs(x - cx) < 0.025f && y < 0.90f) return 2;
-            const int pares = e == GUAYACAN ? 3 : (e == CAMPECHE ? 4 : 5);
-            const float tam = e == GUAYACAN ? 0.15f : (e == CAMPECHE ? 0.17f : 0.13f);
-            for (int p = 0; p < pares; ++p) {
-                const float y0 = 0.15f + 0.72f * (float)p / (float)pares;
-                for (int lado = -1; lado <= 1; lado += 2) {
-                    const float bx = cx + (float)lado * (0.12f + 2.0f * tam), by = y0 + tam * 0.9f;
-                    if (enElipse(x, y, cx + (float)lado * 0.02f, y0, bx, by, tam * 0.55f)) return 1;
-                }
-            }
-            if (enElipse(x, y, cx, 0.82f, cx, 0.99f, tam * 0.55f)) return 1;
-            return 0;
+            // (2026-12-13: una ramita con TRES hojas compuestas, cada una con
+            // sus foliolos: 3 x (2*pares+1), contados en hojasPorRamillete.)
+            const int pares = paresPinnada(e);
+            const float tam = e == GUAYACAN ? 0.11f : (e == CAMPECHE ? 0.10f : 0.085f);
+            int m = ramitaConHojas(x, y, cx, 0.10f, cx, 0.86f, pares, tam, tam * 0.42f);
+            if (m) return m;
+            m = ramitaConHojas(x, y, cx, 0.18f, 0.14f, 0.62f, pares, tam * 0.9f, tam * 0.40f);
+            if (m) return m;
+            return ramitaConHojas(x, y, cx, 0.26f, 0.86f, 0.70f, pares, tam * 0.9f, tam * 0.40f);
         }
     }
 }
@@ -291,7 +334,9 @@ inline uint32_t hashCelda(int x, int y, int z) {
 inline int ramilletes(int x, int y, int z, int caras) {
     const uint32_t h = hashCelda(x, y, z);
     if (caras <= 0) return 3;
-    return 6 + (int)(h % 3u) + (caras >= 3 ? 1 : 0);       // 6..9 (medido en el juego: con menos, la copa se transparentaba)
+    // 7..10 (2026-12-13, PEDIDO: "mas hojas"; antes 6..9). Lo que se gasta de
+    // mas aqui lo devuelven las celdas de DENTRO, que ya no se dibujan.
+    return 7 + (int)(h % 3u) + (caras >= 3 ? 1 : 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -343,6 +388,12 @@ inline void nudo(int x, int y, int z, float& nx, float& ny, float& nz) {
 inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
     using namespace detalle;
     out.clear();
+    // ⭐ SOLO LO QUE SE VE. PEDIDO: "pero solo se renderizen las que esten a la
+    // vista". Una celda con sus seis caras tapadas (hoja o madera alrededor)
+    // no se ve desde ningun sitio: sus ramilletes siguen en el arbol (cuentan
+    // en sus hojas y en lo que suelta al romperla), pero no se mandan a la GPU.
+    // En una copa real es un tercio de las celdas.
+    if (carasAlAire(cel) == 0) return;
     uint32_t s = hashCelda(cel.x, cel.y, cel.z) ^ 0xA5A5A5A5u;
     V3 centro;
     nudo(cel.x, cel.y, cel.z, centro.x, centro.y, centro.z);
@@ -397,7 +448,16 @@ inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
         if (forma == AGUJAS_COLGANTES) d = unit(mas(d, V3{ 0.0f, -0.6f, 0.0f }));
         const float L = L0 * (0.75f + 0.5f * azar(s));
         const float W = L * W0 * (0.8f + 0.4f * azar(s));
-        const V3 base = mas(centro, por(d, 0.02f + 0.08f * azar(s)));
+        // ⭐ EN PROFUNDIDAD (2026-12-13, PEDIDO: "haz mas profundo las hojas").
+        // Dos capas: la de fuera nace cerca de la cara al aire; la de dentro,
+        // hundida hacia la madre y mas oscura (le llega menos luz). Cada
+        // ramillete, ademas, corrido de lado: la copa tiene grosor, no es una
+        // piel de tarjetas en el mismo punto.
+        const bool dentro = (k & 1) != 0;
+        const float hondo = dentro ? -(0.10f + 0.22f * azar(s)) : (0.12f + 0.22f * azar(s));
+        V3 base = mas(centro, por(unit(fuera), hondo));
+        base = mas(base, V3{ (azar(s) - 0.5f) * 0.36f, (azar(s) - 0.5f) * 0.30f, (azar(s) - 0.5f) * 0.36f });
+        base = mas(base, por(d, 0.02f + 0.06f * azar(s)));
         // El lado de la tarjeta: casi horizontal (las hojas miran al cielo) con un giro propio.
         V3 lado = unit(cruz(d, V3{ 0.0f, 1.0f, 0.0f }));
         if (std::fabs(d.y) > 0.92f) lado = unit(V3{ azar(s) - 0.5f, 0.0f, azar(s) - 0.5f });
@@ -417,7 +477,7 @@ inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
         const float TI[4][2] = { { 0.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { 0.0f, 1.0f } };
         const float TD[4][2] = { { -1.0f, 0.0f }, { 0.0f, 0.0f }, { 0.0f, 1.0f }, { -1.0f, 1.0f } };
         const float PI_[4] = { Pb, Pb, Pt, Pt };
-        const float br = 0.82f + 0.18f * (0.5f + 0.5f * d.y);          // las de arriba, mas claras
+        const float br = (0.82f + 0.18f * (0.5f + 0.5f * d.y)) * (dentro ? 0.80f : 1.0f);   // arriba, claras; dentro, en sombra
         cuadro(base, bI, pI, punta, cel.especie, TI, PI_, br);
         cuadro(bD, base, punta, pD, cel.especie, TD, PI_, br * 0.92f);
     }

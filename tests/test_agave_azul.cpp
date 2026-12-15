@@ -600,7 +600,8 @@ TEST_CASE("BLOCK_TYPE_MAX cubre hasta el ultimo bloque del enum") {
     // item Penca de Nopal).
     // Hoy (2026-12-06) el ultimo son los PALOS CAIDOS en el suelo.
     // Hoy (2026-12-13) el ultimo es la HOJA DE ARBOL (item: lo que suelta la copa 3D).
-    CHECK((int)BLOCK_TYPE_MAX == (int)BLOCK_HOJA_ARBOL);
+    // Hoy (2026-12-13, mas tarde) el ultimo es el GRANIZO de nivel 7.
+    CHECK((int)BLOCK_TYPE_MAX == (int)BLOCK_GRANIZO_L7);
     CHECK((int)BLOCK_AGAVE_AZUL_PUESTO <= (int)BLOCK_TYPE_MAX);
 
     // Y las dos orientaciones del techo caben bajo el tope: si alguna se

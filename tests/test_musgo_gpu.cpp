@@ -59,3 +59,49 @@ TEST_CASE("MusgoGPU: la mitad ya crecido al empezar, el resto nace despues") {
     CHECK(antes > n * 2 / 5); CHECK(antes < n * 3 / 5);
 }
 
+
+// ⭐ PEDIDO: "y el musgo y enredaderas se propaguen" (MusgoGPU::propagado).
+TEST_CASE("Musgo y enredadera: se propagan por la pared desde sus semillas, con retraso") {
+    int conSemilla = 0, heredadas = 0, limpiasAntes = 0;
+    for (int x = -40; x <= 40; ++x)
+        for (int y = 60; y <= 80; ++y) {
+            const int cara = 1 + ((x + y) & 3);
+            const Musgo::Cubierta antes = Musgo::queLleva(x, y, x * 3, cara, true);
+            const MusgoGPU::Propagado p = MusgoGPU::propagado(x, y, x * 3, cara, true);
+            if (antes.musgo) {
+                // Con semilla propia: exactamente como antes.
+                ++conSemilla;
+                CHECK(p.musgo);
+                CHECK(p.distMusgo == 0);
+                CHECK(p.naceMusgo == MusgoGPU::naceSemilla(x, y, x * 3, cara, 0));
+            } else {
+                ++limpiasAntes;
+                if (p.musgo) {
+                    ++heredadas;
+                    CHECK(p.distMusgo >= 1);
+                    CHECK(p.distMusgo <= MusgoGPU::ALCANCE_MUSGO);
+                    // Nace despues de que su semilla cubrio lo suyo (3 dias).
+                    CHECK(p.naceMusgo >= -6.0f + 3.0f);
+                }
+            }
+            if (antes.enredadera) { CHECK(p.enredadera); CHECK(p.distEnredadera == 0); }
+        }
+    CHECK(conSemilla > 0);
+    // Con los dias, la mayor parte de la pared limpia se acaba cubriendo.
+    CHECK(heredadas * 2 > limpiasAntes);
+    // Mas lejos, mas tarde: en una fila de la pared, la cara a 3 de su semilla
+    // nace despues que la de 1.
+    int ordenadas = 0, pares = 0;
+    for (int x = -200; x <= 200; ++x) {
+        const MusgoGPU::Propagado a = MusgoGPU::propagado(x, 70, 0, 4, false);
+        if (!a.musgo || a.distMusgo != 1) continue;
+        for (int dx = -3; dx <= 3; ++dx) {
+            const MusgoGPU::Propagado b = MusgoGPU::propagado(x + dx, 70, 0, 4, false);
+            if (!b.musgo || b.distMusgo != 3) continue;
+            ++pares;
+            if (b.naceMusgo > a.naceMusgo - 2.5f) ++ordenadas;
+        }
+    }
+    CHECK(pares > 0);
+    CHECK(ordenadas * 10 >= pares * 8);
+}

@@ -491,6 +491,24 @@ public:
     // ========================================================================
     // ALTURA FINAL (incluye bioma) - punto de entrada para el muestreo
     // ========================================================================
+    // ⭐ SIN ISLOTES A RAS DEL MAR (2026-12-15). PEDIDO: "en islas pequenas no
+    // pase este error y que el agua lo cubra por completo por que no esta a un
+    // nivel superior del agua, solo pueden haber islas si estan a 2 o mas
+    // bloques a nivel del mar".
+    // MEDIDO (captura del usuario): una franja de arena seca a cota 62-63 en
+    // pleno mar. El relleno de mar solo pone agua si la superficie < SEA_LEVEL,
+    // asi que una columna a 62 queda seca, su capa parcial queda POR DEBAJO de
+    // la lamina vecina (63) y el agua de al lado dibuja una pared vertical.
+    // Regla: la tierra que no sube al menos 2 bloques sobre el mar se hunde
+    // bajo el. Es continua por debajo (no hace escalones en el fondo) y nunca
+    // sube una columna; de 64 para arriba no se toca nada.
+    static float HundirRasDelMar(float h) {
+        const float corte = (float)SEA_LEVEL + 2.0f;
+        if (h >= corte) return h;
+        const float hundida = (float)SEA_LEVEL - 1.0f - (corte - h) * 0.5f;
+        return hundida < h ? hundida : h;
+    }
+
     float GetFinalHeight(float x, float z) const {
         const ClimateData c = climate.GetClimateData(x, z);
         const float base = GetTerrainHeight(x, z, c);
@@ -499,8 +517,9 @@ public:
         ApplyCoast(x, z, h);
         // El cauce debe verse tambien aqui: esta funcion alimenta el calculo
         // de pendiente, y sin el rio las orillas parecerian planas.
-        ApplyRiver(RiverStrengthAt(x, z, c), c, h);
-        ApplyLake(x, z, h);
+        const int rio = ApplyRiver(RiverStrengthAt(x, z, c), c, h);
+        const int lago = ApplyLake(x, z, h);
+        if (rio < 0 && lago < 0) h = HundirRasDelMar(h);
         return h;
     }
 
@@ -586,6 +605,9 @@ public:
         // Se reutiliza el clima YA calculado en los 4 puntos vecinos, que
         // es una aproximacion valida porque los campos climaticos varian en
         // escalas de cientos de bloques y aqui D=2.
+        // (Rios y lagos tienen su propia lamina: no se tocan.)
+        if (!col.isRiverBed) h = HundirRasDelMar(h);
+
         constexpr float D = 2.0f; // distancia de muestreo
         const float hxm = GetTerrainHeight(x - D, z, col.climate);
         const float hxp = GetTerrainHeight(x + D, z, col.climate);

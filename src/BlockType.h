@@ -1044,7 +1044,15 @@ enum BlockType {
     // la copa 3D (render/Follaje3D.h) es una de estas al romperla. Es un item:
     // NO se coloca (si fuera el bloque de hojas, romper uno daria siete y se
     // podrian multiplicar).
-    BLOCK_HOJA_ARBOL                 // 327
+    BLOCK_HOJA_ARBOL,                // 327
+    // ⭐ 2026-12-13: EL GRANIZO EN EL SUELO. PEDIDO: "que en el granizo, el
+    // granizo pueda acumularse en el suelo o zonas, pero cuando deja de
+    // llover, poco a poco se derrita en 10 minutos, y tengan colision". Una
+    // capa con niveles (como la nieve: colision, se pisa, se apila) que pone
+    // y quita World::granizoEnSuelo. La ultima familia del hueco reservado.
+    BLOCK_GRANIZO,                   // 328 (entero)
+    BLOCK_GRANIZO_L1, BLOCK_GRANIZO_L2, BLOCK_GRANIZO_L3, BLOCK_GRANIZO_L4,
+    BLOCK_GRANIZO_L5, BLOCK_GRANIZO_L6, BLOCK_GRANIZO_L7      // 329-335
 };
 
 // ============================================================================
@@ -1747,6 +1755,9 @@ inline const FamiliaNivel* tablaNiveles(int& n) {
         // el ID de nivel es lo que la guarda. Al final de la tabla, como todo
         // lo nuevo: el indice viaja dentro de cada celda mixta ya guardada.
         { BLOCK_TECHO_SUELO,    BLOCK_TECHO_SUELO_L1 },
+
+        // ⭐ EL GRANIZO (2026-12-13) -- INDICE 23, el ultimo del hueco de 24.
+        { BLOCK_GRANIZO,        BLOCK_GRANIZO_L1 },
     };
     n = (int)(sizeof(TABLA) / sizeof(TABLA[0]));
     return TABLA;
@@ -2349,6 +2360,10 @@ inline const BlockType* tablaPila(int& n) {
         BLOCK_WOOD_OCOTE, BLOCK_WOOD_OCOTE_CHINO, BLOCK_WOOD_PATULA,   // 24-26
         BLOCK_WOOD_PINONERO, BLOCK_WOOD_ALTURAS,                       // 27-28
         BLOCK_WOOD_PSEUDOSTROBUS,                                      // 29
+        // ⭐ 2026-12-14: el GRANIZO, para posarse ENCIMA de un nivel de pasto
+        // o de piedra en la misma celda (el terreno es casi todo niveles).
+        // Al final: no mueve ningun indice guardado.
+        BLOCK_GRANIZO,                                                 // 30
     };
     n = (int)(sizeof(TABLA) / sizeof(TABLA[0]));
     return TABLA;
@@ -3922,7 +3937,7 @@ inline int desgasteHerramienta(BlockType herramienta, BlockType bloque) {
 // ve hasta que alguien recarga un mundo. Por eso hay un test que ata este
 // valor al ultimo del enum (test_agave_azul.cpp), para que la proxima vez que
 // se olvide falle el build de tests en vez de salir a produccion.
-constexpr int BLOCK_TYPE_MAX = BLOCK_HOJA_ARBOL;
+constexpr int BLOCK_TYPE_MAX = BLOCK_GRANIZO_L7;
 
 // ============================================================================
 //  CARAS OCULTAS Y VISION DEL INTERIOR

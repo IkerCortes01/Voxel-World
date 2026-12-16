@@ -101,7 +101,12 @@ public:
         // continua (no es un impulso puntual).
         if (state.isInWater && !state.isFlying) {
             if (input.jump) {
-                state.velocity.y = cfg->waterJumpSpeed;
+                // ⭐ SALIR POR LA ORILLA: contra una pared, con la cabeza
+                // fuera y empujando hacia ella, el salto es un impulso que lo
+                // sube a la orilla (si no, a 3,2 b/s no saca las piernas).
+                const bool orilla = state.hitWall && !state.isSubmerged &&
+                                    (input.moveForward > 0.1f || fabsf(input.moveRight) > 0.1f);
+                state.velocity.y = orilla ? cfg->waterExitSpeed : cfg->waterJumpSpeed;
                 return true;
             }
             return false;

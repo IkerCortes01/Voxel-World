@@ -561,3 +561,59 @@ TEST_CASE("Lagos: los hay, son grandes, hondos, de lamina plana y no se salen") 
     CHECK(lagos > 40);
     CHECK(hondos * 2 > lagos);          // "mas profundos la mayoria"
 }
+
+// PEDIDO (2026-12-15): "que la animacion apunte hacia abajo y la espuma tambien"
+// y "corregir que cuando cae de gran altura, toma esta figura". MEDIDO (las dos
+// capturas): la espuma del chorro salia en ESCALERA (seis columnas por casilla
+// con la fase corrida 0,37 y corte seco) y las tapas en DAMERO. El shader lo
+// dice en el codigo: el chorro va en coordenadas del mundo y los hilos de
+// espuma no tienen orden entre columnas vecinas.
+TEST_CASE("Agua: el chorro se texturiza con el mundo y su espuma baja en hilos, sin escalera") {
+    const std::string raiz = raizOlas();
+    REQUIRE_FALSE(raiz.empty());
+    const std::string g = leerOlas(raiz + "src/render/TerrenoGL.h");
+    REQUIRE_FALSE(g.empty());
+    // La escalera de antes ya no esta.
+    CHECK(g.find("floor(fract(vUV.x) * 6.0) * 0.37") == std::string::npos);
+    // El vertice pasa su altura y el fragmento arma la posicion en el mundo.
+    CHECK(g.find("vAlto = aPos.y;") != std::string::npos);
+    CHECK(g.find("vec3 pm = vec3(vMundo.x, vAlto, vMundo.y);") != std::string::npos);
+    // Paredes: U = x + z, V = y; tapas: x y z. Y la V corre hacia abajo.
+    CHECK(g.find("uvCae = mix(vec2(pm.x + pm.z, pm.y), pm.xz, tapaCae);") != std::string::npos);
+    CHECK(g.find("uvT = mix(uvT, uvCae + vec2(0.0, uOla.y * 1.8 * (1.0 - tapaCae)), caeAgua);") != std::string::npos);
+    // Un hilo por columna de pixel, con fase y velocidad de un hash.
+    CHECK(g.find("float colE = mod(floor(uvCae.x * 16.0), 512.0);") != std::string::npos);
+    CHECK(g.find("float s = fract(filaE * (0.30 + 0.25 * h1) + uOla.y * (1.1 + 0.8 * h2) + h1 * 7.0);") != std::string::npos);
+}
+
+// El hilo de espuma, copiado del shader: con el tiempo baja (la misma fase, mas
+// abajo), y dos columnas vecinas no van en escalera (la diferencia de fase entre
+// vecinas no es siempre la misma).
+TEST_CASE("Agua: los hilos de espuma del chorro bajan y no forman escalera") {
+    auto fractf = [](double v) { return v - std::floor(v); };
+    auto h1De = [&](double col) { return fractf(std::sin(col * 12.9898 + 4.1) * 43758.5453); };
+    auto h2De = [&](double col) { return fractf(std::sin(col * 78.233 + 1.7) * 24634.6345); };
+    auto fase = [&](double col, double y, double t) {
+        const double h1 = h1De(col), h2 = h2De(col);
+        return fractf(std::floor(y * 16.0) / 16.0 * (0.30 + 0.25 * h1) + t * (1.1 + 0.8 * h2) + h1 * 7.0);
+    };
+    // Baja: lo que a t esta a la altura y, a t + dt esta mas abajo (misma fase).
+    for (int col = 0; col < 32; ++col) {
+        const double h1 = h1De(col), h2 = h2De(col);
+        const double k = 0.30 + 0.25 * h1, v = 1.1 + 0.8 * h2;
+        CHECK(v / k > 1.9);                                     // de 2 a 6,5 bloques por segundo
+        CHECK(v / k < 7.0);
+        const double y = 3.0, t = 0.5, dt = 0.05;
+        const double yLuego = y - v * dt / k;
+        CHECK(yLuego < y);
+        CHECK(std::fabs(fractf(y * k + t * v) - fractf(yLuego * k + (t + dt) * v)) < 1e-6);
+    }
+    // Sin escalera: entre columnas vecinas la fase salta distinto cada vez.
+    double minSalto = 1.0, maxSalto = 0.0;
+    for (int col = 0; col < 64; ++col) {
+        const double salto = fractf(fase(col + 1, 2.0, 0.0) - fase(col, 2.0, 0.0));
+        minSalto = (std::min)(minSalto, salto);
+        maxSalto = (std::max)(maxSalto, salto);
+    }
+    CHECK(maxSalto - minSalto > 0.5);
+}

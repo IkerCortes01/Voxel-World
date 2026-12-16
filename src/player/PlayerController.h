@@ -141,8 +141,8 @@ public:
     const char* getStateName() const {
         if (state.isFlying)     return "VOLANDO";
         if (state.isOnLadder)   return "ESCALERA";
-        if (state.isSubmerged)  return "SUMERGIDO";
-        if (state.isInWater)    return "EN AGUA";
+        if (state.isSubmerged)  return state.isSwimming ? "BUCEANDO" : "SUMERGIDO";
+        if (state.isInWater)    return state.isSwimming ? "NADANDO" : "A FLOTE";
         if (!state.onGround)    return state.velocity.y > 0.0f ? "SALTANDO" : "CAYENDO";
         if (state.isProne)      return "TUMBADO";
         if (state.isCrouching)  return "AGACHADO";

@@ -5,6 +5,7 @@
 // rejilla pequena, sin mundo ni OpenGL.
 #include "doctest/doctest.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
@@ -481,4 +482,101 @@ TEST_CASE("VHFE: el juego da pasos seguidos mientras haya tiempo, no uno cada 50
     CHECK(m.find("vhfeDespiertaDesde = -1.0;") != std::string::npos);
     CHECK(m.find("if (waterUpdateTimer >= 0.05) {") == std::string::npos);
 #endif
+}
+
+// ---------------------------------------------------------------------------
+// ⭐ LA CAIDA ALTA (2026-12-15). PEDIDO: "correguir que cuando cae de gran
+// altura, toma esta figura, y no debe ser asi" (la captura: el agua de un pozo
+// hondo se abria en ESCALERA).
+// MEDIDO con este mismo escenario (un acantilado de 40 con un embalse arriba que
+// se repone y vierte a un pozo de 18 x 3): al pie del chorro el agua se
+// amontonaba 4,6 capas de media (5,5 en el peor momento) por encima del resto
+// del estanque, en escalones que subian por la pared. Con el apoyo de 7/8
+// (VHFE::apoyada): 2,8 de media y 3,8 en el peor.
+namespace {
+struct Pozo {
+    static constexpr int H = 40, X = 24;
+    Rejilla r{ X, H + 4, 5 };
+    VHFE::Motor m;
+    Pozo() {
+        for (int x = 0; x < X; ++x) for (int y = 0; y < H + 4; ++y) { r.muro(x, y, 0); r.muro(x, y, 4); }
+        for (int x = 0; x < X; ++x) for (int z = 0; z < 5; ++z) r.muro(x, 0, z);
+        for (int x = 0; x <= 4; ++x) for (int y = 0; y < H; ++y) for (int z = 0; z < 5; ++z) r.muro(x, y, z);   // el acantilado
+        for (int y = 0; y < H + 4; ++y) for (int z = 0; z < 5; ++z) r.muro(X - 1, y, z);
+    }
+    // El embalse de arriba (x de 0 a 4, dos de hondo) se repone hasta `nivel`.
+    long long reponer(int nivel) {
+        long long echado = 0;
+        for (int x = 0; x <= 4; ++x) for (int z = 1; z <= 3; ++z) for (int y = H; y <= H + 1; ++y)
+            if (r.volumen(x, y, z) < nivel) { echado += nivel - r.volumen(x, y, z); r.poner(x, y, z, nivel); m.despertar(x, y, z); }
+        return echado;
+    }
+    void ola() { bool acabada = false; do { m.tanda(r, 1 << 20, acabada); } while (!acabada); }
+    // La cota del agua que sube del fondo sin cortes (la del estanque, no la del chorro).
+    double cota(int x, int z) const {
+        double h = -1.0;
+        for (int y = 1; y < r.Y; ++y) { const int v = r.volumen(x, y, z); if (v <= 0) break; h = y + v / 256.0; }
+        return h;
+    }
+};
+}
+
+static void caidaAlta(int nivel, double mediaMax, double peorMax) {
+    Pozo p;
+    long long echado = 0;
+    long long fueraDelChorro = 0;
+    double sumaMonton = 0.0, peorMonton = 0.0;
+    int n = 0;
+    for (int paso = 1; paso <= 600; ++paso) {
+        echado += p.reponer(nivel);
+        p.ola();
+        CHECK(p.r.total() == echado);                   // ni se crea ni se pierde
+        if (paso < 150) continue;
+        double alto = -1.0, lejos = 0.0;
+        for (int x = 6; x <= 9; ++x) for (int z = 1; z <= 3; ++z) alto = (std::max)(alto, p.cota(x, z));
+        for (int x = 15; x <= 22; ++x) for (int z = 1; z <= 3; ++z) lejos += p.cota(x, z);
+        lejos /= 24.0;
+        if (lejos > Pozo::H - 6) break;                 // casi lleno: ya no es una caida alta
+        // El chorro baja PEGADO a la pared (x = 5): 5 capas por encima del estanque
+        // no hay agua fuera de el (x >= 7). La escalera de la captura si la tenia
+        // (MEDIDO antes: 1580 celdas-paso con el embalse lleno, 231 a medias).
+        const int techo = (int)lejos + 5;
+        for (int y = techo; y < Pozo::H; ++y)
+            for (int x = 7; x < Pozo::X - 1; ++x)
+                for (int z = 1; z <= 3; ++z)
+                    if (p.r.volumen(x, y, z) != 0) ++fueraDelChorro;
+        const double monton = alto - lejos;
+        sumaMonton += monton;
+        if (monton > peorMonton) peorMonton = monton;
+        ++n;
+    }
+    REQUIRE(n > 100);
+    CHECK(fueraDelChorro == 0);
+    MESSAGE("embalse a " << nivel << ": monton al pie del chorro, media " << sumaMonton / n << ", peor " << peorMonton);
+    CHECK(sumaMonton / n < mediaMax);
+    CHECK(peorMonton < peorMax);
+}
+
+TEST_CASE("VHFE: la caida alta es una columna vertical y el estanque de abajo no se amontona en escalera") {
+    caidaAlta(128, 3.5, 4.6);       // antes: media 4,6 y peor 5,5; ahora 2,8 y 3,8
+    caidaAlta(256, 4.0, 5.5);       // antes: media 6,1 y peor 7,4; ahora 3,3 y 4,6
+}
+
+// PEDIDO: "se expande super lento el agua, cada 3 segundos, debe ser cada
+// milisegundo". El juego da una ola cada VHFE_TICK_S (1/120 s): aqui, en olas.
+TEST_CASE("VHFE: un cubo de agua se extiende por el suelo en una decima de segundo") {
+    Rejilla r(41, 8, 41);
+    for (int x = 0; x < 41; ++x) for (int z = 0; z < 41; ++z) r.muro(x, 0, z);
+    VHFE::Motor m;
+    for (int x = -1; x <= 1; ++x) for (int z = -1; z <= 1; ++z) for (int y = 1; y <= 3; ++y) { r.poner(20 + x, y, 20 + z, 256); m.despertar(20 + x, y, 20 + z); }
+    auto alcance = [&]() {
+        int R = 0;
+        for (int x = 0; x < 41; ++x) for (int z = 0; z < 41; ++z)
+            if (r.volumen(x, 1, z) > 0) R = (std::max)(R, (std::max)(std::abs(x - 20), std::abs(z - 20)));
+        return R;
+    };
+    for (int ola = 0; ola < 12; ++ola) { bool acabada = false; do { m.tanda(r, 1 << 20, acabada); } while (!acabada); }
+    // 12 olas = 0,1 s de juego: el frente ya va por 6 bloques o mas (60 bloques/s).
+    CHECK(alcance() >= 6);
+    CHECK(r.total() == 27LL * 256);
 }

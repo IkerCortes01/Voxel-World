@@ -384,11 +384,34 @@ private:
         return s > 0 ? s : 0;
     }
 
+    // ⭐ EL APOYO: SOBRE AGUA CASI LLENA YA SE ESTA APOYADO (2026-12-15). PEDIDO:
+    // "correguir que cuando cae de gran altura, toma esta figura, y no debe ser
+    // asi" (la captura: el agua de un pozo hondo, en ESCALERA). MEDIDO (prueba
+    // "la caida alta" de tests/test_vhfe.cpp, el mismo motor): con el apoyo solo
+    // sobre agua LLENA (256), al pie del chorro el estanque crecia en escalones.
+    // La capa de arriba no podia extenderse hasta que la de debajo estuviera
+    // llena del todo, y la de debajo nunca lo estaba (reparte lo que le llega
+    // hacia los lados): el agua se apilaba 4,6 capas de media sobre el resto del
+    // estanque, en una escalera pegada a la pared. Con 7/8 lo que falta abajo lo
+    // rellena la gravedad en el mismo paso (va antes que el reparto lateral) y la
+    // capa corre: 2,8 capas de media (3,3 con un chorro el doble de grande,
+    // antes 6,1), y por encima del estanque ya no queda agua fuera del chorro.
+    // (Pedir ademas que el de debajo este apoyado a su vez lo empeoraba: 5,0.)
+    static constexpr int CASI_LLENA = LLENO - LLENO / 8;
+    // (Una lamina, en cambio, solo se queda quieta sobre agua LLENA del todo: si
+    // debajo de la vecina falta algo, se vierte ahi. Sin esto, gotas de 5 a 10 se
+    // quedaban dormidas encima de un recipiente con huecos de 3 debajo: MEDIDO en
+    // "VHFE 1", desnivel 0,055 en vez de 0,027; con esto 0,031.)
+    template <class M>
+    static bool sobreLleno(M& m, int x, int y, int z) {
+        return y <= 0 || !m.pasa(x, y - 1, z) || m.manantial(x, y - 1, z) || m.volumen(x, y - 1, z) >= LLENO;
+    }
     template <class M>
     static bool apoyada(M& m, int x, int y, int z) {
         if (y <= 0) return true;
         if (!m.pasa(x, y - 1, z)) return true;
-        return m.manantial(x, y - 1, z) || m.volumen(x, y - 1, z) >= LLENO;
+        if (m.manantial(x, y - 1, z)) return true;
+        return m.volumen(x, y - 1, z) >= CASI_LLENA;
     }
 
     // El caudal que cruza una cara. Cada celda guarda el de sus caras +X y +Z
@@ -510,7 +533,7 @@ private:
             // gota la una a la otra sin fin: el agua no se dormia nunca y el chunk
             // se remallaba una y otra vez (se veia parpadear la superficie).
             if (!haciaCaida && parada && apoyo && apoyoA && dif < 5 && dif > -5) f = 0;
-            if (!haciaCaida && f > 0 && va == 0 && v <= (int)L.pelicula && apoyoA) f = 0;    // una lamina no se extiende
+            if (!haciaCaida && f > 0 && va == 0 && v <= (int)L.pelicula && apoyoA && sobreLleno(m, ax, y, az)) f = 0;    // una lamina no se extiende
             if (f < 0 && v == 0 && va <= (int)L.pelicula) f = 0;
             if (f < 0 && !apoyoA) f = 0;
             if (f > 0) {

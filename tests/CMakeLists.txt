@@ -125,6 +125,7 @@ add_executable(voxel_tests
     test_musica.cpp
     test_corazon_temperatura.cpp
     test_barras.cpp
+    test_nado.cpp
     test_items_tirados.cpp
     test_maguey_espadin.cpp
     test_magueyes_roseta.cpp

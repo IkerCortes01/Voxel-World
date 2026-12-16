@@ -4,6 +4,12 @@
 #include <GL/gl.h>
 #include <string>
 #include <iostream>
+#include <fstream>
+#include <vector>
+#include <filesystem>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 
 // ============================================================================
 // EL CAMINO MODERNO PARA DIBUJAR EL TERRENO: ARRAY DE TEXTURAS + SHADER
@@ -98,10 +104,16 @@ typedef void (APIENTRY *PFN_glDisableVertexAttribArray)(GLuint);
 // lo demas de este header. Si la GPU no lo trae, se queda en nullptr y el motor
 // sigue como siempre -- sin mipmaps, pero funcionando.
 typedef void (APIENTRY *PFN_glGenerateMipmap)(GLenum);
+typedef void (APIENTRY *PFN_glGetProgramBinary)(GLuint, GLsizei, GLsizei*, GLenum*, void*);
+typedef void (APIENTRY *PFN_glProgramBinary)(GLuint, GLenum, const void*, GLsizei);
+typedef void (APIENTRY *PFN_glProgramParameteri)(GLuint, GLenum, GLint);
 
 inline PFN_glTexImage3D              pglTexImage3D = nullptr;
 inline PFN_glTexSubImage3D           pglTexSubImage3D = nullptr;
 inline PFN_glGenerateMipmap          pglGenerateMipmap = nullptr;
+inline PFN_glGetProgramBinary        pglGetProgramBinary = nullptr;     // opcionales: la cache de programas
+inline PFN_glProgramBinary           pglProgramBinary = nullptr;
+inline PFN_glProgramParameteri       pglProgramParameteri = nullptr;
 inline PFN_glActiveTexture           pglActiveTexture = nullptr;
 inline PFN_glCreateShader            pglCreateShader = nullptr;
 inline PFN_glShaderSource            pglShaderSource = nullptr;
@@ -155,6 +167,7 @@ flat out float vCapa;
 out vec3 vOjo;
 out float vEspuma;      // la espuma de la cresta de la ola (0 = nada)
 out vec2 vMundo;        // donde cae el fragmento, para el grano de la espuma
+out float vAlto;        // y su altura: el agua que cae se texturiza con la posicion (ver main)
 
 // VHFE: el oleaje del agua. x = la altura de la ola en bloques (0 = no es el
 // pase del agua), y = el tiempo.
@@ -209,6 +222,7 @@ void main() {
     vec2 uv = aUV;
     vEspuma = 0.0;
     vMundo = aPos.xz;
+    vAlto = aPos.y;
 
     // ⭐ LA MATA DE PASTO SE MUEVE (render/MataPasto.h). PEDIDO: "un modelo 3D
     // de hierba que reacciona al movimiento con el jugador, entidades [...] e
@@ -415,6 +429,7 @@ flat in float vCapa;
 in vec3 vOjo;
 in float vEspuma;
 in vec2 vMundo;
+in float vAlto;
 
 out vec4 colorSalida;
 
@@ -425,12 +440,28 @@ void main() {
     // ⭐ EL AGUA QUE CAE (+32 en la V, el mallador): su textura corre hacia ABAJO,
     // deprisa, y no con el deslizar lento de la superficie.
     float caeAgua = 0.0;
-    vec2 desliz = uScroll;
+    vec2 uvT = vUV + uScroll;
+    // ⭐ EL AGUA QUE CAE, EN COORDENADAS DEL MUNDO (2026-12-15). PEDIDO: "que la
+    // animacion apunte hacia abajo y la espuma tambien". MEDIDO (capturas del
+    // usuario y foto del banco 'P'): la UV de las caras del chorro va de 0 a 1 por
+    // casilla, pero un paquete que tapa su hueco (huecoChorro) estira esa misma UV
+    // hasta 7 bloques, y las tapas (arriba y abajo) la llevan en horizontal: la
+    // textura salia estirada a franjas y las tapas en damero. Ahora el chorro se
+    // texturiza con la posicion: en las paredes, U = x + z y V = y (un texel mide
+    // lo mismo en todas las casillas y se cosen sin costura); en las tapas, x y z.
+    // La V corre hacia abajo con el tiempo. (Solo en el pase del agua: uOla es
+    // uniforme, asi que las derivadas no caen en una rama por fragmento.)
+    vec2 uvCae = vec2(0.0);
+    float tapaCae = 0.0;
     if (uOla.x > 0.0) {
         caeAgua = step(7.5, floor((vUV.y + 0.001) / 4.0));
-        desliz = mix(uScroll, vec2(0.0, uOla.y * 1.8), caeAgua);
+        vec3 pm = vec3(vMundo.x, vAlto, vMundo.y);
+        vec3 nm = cross(dFdx(pm), dFdy(pm));
+        tapaCae = step(max(abs(nm.x), abs(nm.z)), abs(nm.y));
+        uvCae = mix(vec2(pm.x + pm.z, pm.y), pm.xz, tapaCae);
+        uvT = mix(uvT, uvCae + vec2(0.0, uOla.y * 1.8 * (1.0 - tapaCae)), caeAgua);
     }
-    vec4 t = texture(uTexturas, vec3(vUV + desliz, vCapa));
+    vec4 t = texture(uTexturas, vec3(uvT, vCapa));
 
     // ⭐ EL TIPO DE AGUA (render/AguaTipo.h): viaja en la parte entera de la V.
     // Fuera del mar se le quita el azul a la textura (se queda su luminancia)
@@ -538,8 +569,21 @@ void main() {
         // bloque que cambian un par de veces por segundo (burbujas, no pintura).
         // La cascada: rayas de espuma que bajan con ella (agua aireada).
         if (caeAgua > 0.5) {
-            float raya = fract(vUV.y * 1.5 + uOla.y * 2.4 + floor(fract(vUV.x) * 6.0) * 0.37);
-            float blancoC = 0.30 + 0.45 * step(0.55, raya);
+            // ⭐ LA ESPUMA DEL CHORRO, EN HILOS QUE BAJAN (2026-12-15). MEDIDO (las dos
+            // capturas): la raya de antes iba a escalones -- seis columnas por casilla
+            // con la fase corrida 0,37 cada una y corte seco (step) --: franjas en
+            // ESCALERA en las paredes y DAMERO en las tapas. Ahora cada columna de
+            // pixel (16 por bloque, como la textura) lleva su hilo de espuma con fase,
+            // largo y velocidad propios (un hash de la columna, sin orden entre
+            // vecinas: no hay escalera posible). Los hilos bajan a 2-6 bloques/s con
+            // el borde suave; las tapas llevan solo el blanco de fondo.
+            float colE = mod(floor(uvCae.x * 16.0), 512.0);
+            float h1 = fract(sin(colE * 12.9898 + 4.1) * 43758.5453);
+            float h2 = fract(sin(colE * 78.233 + 1.7) * 24634.6345);
+            float filaE = floor(uvCae.y * 16.0) / 16.0;
+            float s = fract(filaE * (0.30 + 0.25 * h1) + uOla.y * (1.1 + 0.8 * h2) + h1 * 7.0);
+            float hilo = smoothstep(0.0, 0.10, s) * (1.0 - smoothstep(0.30, 0.55, s));
+            float blancoC = 0.26 + (1.0 - tapaCae) * 0.46 * hilo * (0.6 + 0.4 * h2) + tapaCae * 0.14;
             c = mix(c, min(luz * uBrillo, vec3(1.0)) * 0.97, blancoC);
             alfa = max(alfa, 0.72 + 0.2 * blancoC);
         }
@@ -584,6 +628,10 @@ inline bool cargarFunciones() {
     // requisito. Sin ellos el motor dibuja igual (con centelleo en las
     // texturas grandes), asi que no puede tumbar el camino del shader.
     pglGenerateMipmap = (PFN_glGenerateMipmap)get("glGenerateMipmap");
+    // Tampoco entran: sin ellas no hay cache de programas y se compila como siempre.
+    pglGetProgramBinary  = (PFN_glGetProgramBinary)get("glGetProgramBinary");
+    pglProgramBinary     = (PFN_glProgramBinary)get("glProgramBinary");
+    pglProgramParameteri = (PFN_glProgramParameteri)get("glProgramParameteri");
     pglActiveTexture = (PFN_glActiveTexture)get("glActiveTexture");
     pglCreateShader  = (PFN_glCreateShader)get("glCreateShader");
     pglShaderSource  = (PFN_glShaderSource)get("glShaderSource");
@@ -645,43 +693,162 @@ inline GLuint compilar(GLenum tipo, const char* fuente, const char* nombre) {
 // muchos otros) apague la prueba de profundidad temprana: la GPU pinta tambien
 // todas las capas tapadas -- cuevas, caras enterradas --, y mirando abajo hay
 // muchas. El macizo se compila SIN la linea del discard.
-inline ProgramaTerreno crearPrograma(bool conRecorte = true) {
-    ProgramaTerreno p;
-    GLuint vs = compilar(GL_VERTEX_SHADER, VERTEX_SHADER, "vertices");
-    if (!vs) return p;
-    std::string fuenteF = FRAGMENT_SHADER;
-    if (conRecorte) {
-        const size_t nl = fuenteF.find('\n');
-        fuenteF.insert(nl + 1, "#define RECORTE 1\n");
-    }
-    GLuint fs = compilar(GL_FRAGMENT_SHADER, fuenteF.c_str(),
-                         conRecorte ? "fragmentos (recorte)" : "fragmentos (macizo)");
-    if (!fs) { pglDeleteShader(vs); return p; }
+// ============================================================================
+// ⭐ CACHE DE PROGRAMAS YA ENLAZADOS (glGetProgramBinary / glProgramBinary)
+// ============================================================================
+// PEDIDO: "que mejore ... el tiempo de carga en microsegundos".
+// MEDIDO ([CARGA] en log.txt, banco, UHD 620): compilar y enlazar los dos
+// programas del terreno costaba 0,80-1,78 s en CADA arranque, lo mas caro
+// antes del menu (la ventana entera, 0,13 s). El driver no guarda nada entre
+// arranques; esto si: la primera vez se compila como siempre y se pide al
+// driver el programa ya enlazado; las siguientes se le devuelve tal cual.
+//
+// La clave es un hash de las FUENTES y del driver (GL_RENDERER, GL_VERSION,
+// GL_VENDOR): si cambia el shader o se actualiza el driver, la clave es otra
+// y se compila de nuevo. Si el driver rechaza el binario (pasa tras algunas
+// actualizaciones), se compila de nuevo y se reescribe. Va a
+// %LOCALAPPDATA%\VoxelWorld\shaders (no a la carpeta del juego), unos 100 KB.
+// VW_SIN_CACHE_SHADERS=1 la apaga (para medir A/B en el mismo .exe).
+namespace CacheProgramas {
+constexpr GLenum PROGRAM_BINARY_RETRIEVABLE_HINT = 0x8257;
+constexpr GLenum PROGRAM_BINARY_LENGTH = 0x8741;
 
+inline bool activa() {
+    static const bool si = !std::getenv("VW_SIN_CACHE_SHADERS");
+    return si && pglGetProgramBinary && pglProgramBinary && pglProgramParameteri;
+}
+
+inline std::string ruta(const std::string& vs, const std::string& fs, const char* nombre = "") {
+    const char* base = std::getenv("LOCALAPPDATA");
+    if (!base || !*base) return {};
+    uint64_t h = 1469598103934665603ull;                   // FNV-1a de 64 bits
+    auto mezclar = [&](const char* s) {
+        for (; s && *s; ++s) { h ^= (unsigned char)*s; h *= 1099511628211ull; }
+        h ^= 0xFF; h *= 1099511628211ull;                    // separador
+    };
+    mezclar((const char*)glGetString(GL_RENDERER));
+    mezclar((const char*)glGetString(GL_VERSION));
+    mezclar((const char*)glGetString(GL_VENDOR));
+    mezclar(vs.c_str());
+    mezclar(fs.c_str());
+    mezclar(nombre);                                        // mismo codigo, otros atributos
+    char hex[40];
+    snprintf(hex, sizeof(hex), "%016llx.bin", (unsigned long long)h);
+    return std::string(base) + "\\VoxelWorld\\shaders\\" + hex;
+}
+
+// Devuelve un programa ENLAZADO a partir de la cache, o 0 si no hay o no vale.
+inline GLuint cargar(const std::string& archivo) {
+    if (archivo.empty()) return 0;
+    std::ifstream f(archivo, std::ios::binary);
+    if (!f) return 0;
+    uint32_t cab[3] = {};                                   // magia, formato, largo
+    if (!f.read((char*)cab, sizeof(cab)) || cab[0] != 0x42535756u /*VWSB*/ ||
+        cab[2] == 0 || cab[2] > (64u << 20)) return 0;
+    std::vector<char> datos(cab[2]);
+    if (!f.read(datos.data(), (std::streamsize)datos.size())) return 0;
     GLuint prog = pglCreateProgram();
-    if (!prog) { pglDeleteShader(vs); pglDeleteShader(fs); return p; }
+    if (!prog) return 0;
+    pglProgramBinary(prog, (GLenum)cab[1], datos.data(), (GLsizei)datos.size());
+    GLint ok = 0;
+    pglGetProgramiv(prog, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        // El driver ya no lo acepta: se borra el programa (y se recompila).
+        typedef void (APIENTRY *PFN_Borrar)(GLuint);
+        if (auto borrar = (PFN_Borrar)wglGetProcAddress("glDeleteProgram")) borrar(prog);
+        return 0;
+    }
+    return prog;
+}
+
+inline void guardar(const std::string& archivo, GLuint prog) {
+    if (archivo.empty()) return;
+    GLint largo = 0;
+    pglGetProgramiv(prog, PROGRAM_BINARY_LENGTH, &largo);
+    if (largo <= 0) return;
+    std::vector<char> datos((size_t)largo);
+    GLenum formato = 0;
+    GLsizei escrito = 0;
+    pglGetProgramBinary(prog, largo, &escrito, &formato, datos.data());
+    if (escrito <= 0) return;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(archivo).parent_path(), ec);
+    std::ofstream f(archivo + ".tmp", std::ios::binary | std::ios::trunc);
+    if (!f) return;
+    const uint32_t cab[3] = { 0x42535756u, (uint32_t)formato, (uint32_t)escrito };
+    f.write((const char*)cab, sizeof(cab));
+    f.write(datos.data(), escrito);
+    f.close();
+    if (!f) return;
+    std::filesystem::rename(archivo + ".tmp", archivo, ec);  // entero o nada
+}
+} // namespace CacheProgramas
+
+// ⭐ COMPILAR Y ENLAZAR UN PROGRAMA, O SACARLO DE LA CACHE. Para todos los
+// shaders del juego, no solo el del terreno: el cesped, el musgo, el cuerpo,
+// las nubes y la saturacion se compilaban en su PRIMER uso, o sea, en el
+// primer cuadro dentro del mundo. MEDIDO (banco): ese primer cuadro costaba
+// 1,1-2,4 s ("pasto=" en la primera linea [GPU]), casi todo compilando.
+// `antesDeEnlazar(prog)` es donde cada uno fija sus glBindAttribLocation.
+// Devuelve 0 si algo falla (y lo explica en el log, como antes).
+template <class F>
+inline GLuint programaConCache(const char* vsFuente, const char* fsFuente, const char* nombre,
+                               F antesDeEnlazar) {
+    const bool conCache = CacheProgramas::activa();
+    const std::string archivo = conCache ? CacheProgramas::ruta(vsFuente, fsFuente, nombre) : std::string();
+    if (conCache) {
+        if (GLuint p = CacheProgramas::cargar(archivo)) {
+            std::cout << "[" << nombre << "] programa desde la cache de shaders" << std::endl;
+            return p;
+        }
+    }
+    const std::string nv = std::string(nombre) + " (vertices)";
+    const std::string nf = std::string(nombre) + " (fragmentos)";
+    const GLuint vs = compilar(GL_VERTEX_SHADER, vsFuente, nv.c_str());
+    if (!vs) return 0;
+    const GLuint fs = compilar(GL_FRAGMENT_SHADER, fsFuente, nf.c_str());
+    if (!fs) { pglDeleteShader(vs); return 0; }
+    const GLuint prog = pglCreateProgram();
+    if (!prog) { pglDeleteShader(vs); pglDeleteShader(fs); return 0; }
     pglAttachShader(prog, vs);
     pglAttachShader(prog, fs);
-
-    // Los indices se fijan ANTES de enlazar, que es la forma que funciona en
-    // GLSL 130 (los `layout(location=)` son de 330 en adelante).
-    pglBindAttribLocation(prog, ATRIB_POS,   "aPos");
-    pglBindAttribLocation(prog, ATRIB_UV,    "aUV");
-    pglBindAttribLocation(prog, ATRIB_COLOR, "aColor");
-    pglBindAttribLocation(prog, ATRIB_CAPA,  "aCapa");
-
+    antesDeEnlazar(prog);
+    if (conCache) pglProgramParameteri(prog, CacheProgramas::PROGRAM_BINARY_RETRIEVABLE_HINT, GL_TRUE);
     pglLinkProgram(prog);
     pglDeleteShader(vs);
     pglDeleteShader(fs);
-
     GLint ok = 0;
     pglGetProgramiv(prog, GL_LINK_STATUS, &ok);
     if (!ok) {
         char log[2048] = {0};
         if (pglGetProgramInfoLog) pglGetProgramInfoLog(prog, sizeof(log) - 1, nullptr, log);
-        std::cout << "[TERRENO] No enlaza el programa: " << log << std::endl;
-        return p;
+        std::cout << "[" << nombre << "] No enlaza el programa: " << log << std::endl;
+        return 0;
     }
+    if (conCache) CacheProgramas::guardar(archivo, prog);
+    return prog;
+}
+
+inline ProgramaTerreno crearPrograma(bool conRecorte = true) {
+    ProgramaTerreno p;
+    std::string fuenteF = FRAGMENT_SHADER;
+    if (conRecorte) {
+        const size_t nl = fuenteF.find('\n');
+        fuenteF.insert(nl + 1, "#define RECORTE 1\n");
+    }
+
+    // ⭐ Compilar y enlazar, o sacarlo de la cache (ver programaConCache).
+    const GLuint prog = programaConCache(VERTEX_SHADER, fuenteF.c_str(),
+                                         conRecorte ? "TERRENO recorte" : "TERRENO macizo",
+                                         [](GLuint pr) {
+        // Los indices se fijan ANTES de enlazar, que es la forma que funciona en
+        // GLSL 130 (los `layout(location=)` son de 330 en adelante).
+        pglBindAttribLocation(pr, ATRIB_POS,   "aPos");
+        pglBindAttribLocation(pr, ATRIB_UV,    "aUV");
+        pglBindAttribLocation(pr, ATRIB_COLOR, "aColor");
+        pglBindAttribLocation(pr, ATRIB_CAPA,  "aCapa");
+    });
+    if (!prog) return p;
 
     p.id           = prog;
     p.uTexturas    = pglGetUniformLocation(prog, "uTexturas");

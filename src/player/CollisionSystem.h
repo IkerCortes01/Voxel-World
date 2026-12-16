@@ -360,6 +360,32 @@ public:
         return f < 0.0f ? 0.0f : (f > 1.0f ? 1.0f : f);
     }
 
+    // ⭐ CUANTA AGUA HAY EN LA COLUMNA DONDE ESTA (bloques, de la superficie al
+    // fondo). PEDIDO: nadar "solo se activara cuando este el jugador en agua de
+    // 2 bloques minimo, no 1". Solo hace falta saber si llega a 2: se mira de 3
+    // casillas por encima de la cabeza a 4 por debajo de los pies, y lo que
+    // pase de ahi cuenta como hondo (HONDO). Unas 6-10 consultas, y solo con
+    // el agua por encima del charco (ver PhysicsSystem).
+    static constexpr float HONDO = 99.0f;
+    float profundidad(const MoveVec3& pos, float height) const {
+        const int x = floorToInt(pos.x), z = floorToInt(pos.z);
+        const int y0 = floorToInt(pos.y), y1 = floorToInt(pos.y + height);
+        // La superficie: la casilla con liquido mas alta, de la cabeza (+3) a
+        // los pies (-1, por si flota justo encima).
+        int arriba = y1 + 3;
+        if (world->liquidLevel(x, arriba, z) > 0.0f) return HONDO;   // muy por debajo de la superficie
+        int ys = arriba - 1;
+        while (ys >= y0 - 1 && world->liquidLevel(x, ys, z) <= 0.0f) --ys;
+        if (ys < y0 - 1) return 0.0f;
+        const float superficie = (float)ys + world->liquidLevel(x, ys, z);
+        // El fondo: bajando mientras siga habiendo liquido (hasta 4 bajo los pies).
+        int yf = ys;
+        while (world->liquidLevel(x, yf - 1, z) > 0.0f) {
+            if (--yf < y0 - 4) return HONDO;
+        }
+        return superficie - (float)yf;
+    }
+
     // La corriente del liquido que le cubre (la de la casilla mas alta que la tenga).
     bool corriente(const MoveVec3& pos, float height, float& vx, float& vz) const {
         const int x = floorToInt(pos.x), z = floorToInt(pos.z);

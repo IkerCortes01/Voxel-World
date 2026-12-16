@@ -108,7 +108,8 @@ struct MovementConfig {
     float proneSpeed   = 0.75f;  // Tumbado: se arrastra
     float sigiloSpeed  = 1.90f;  // CTRL una vez y W: andar despacio
     float inspeccionSpeed = 1.15f; // ...y SHIFT: medio agachado, inspeccionando
-    float swimSpeed    = 2.20f;  // Nadando
+    float swimSpeed    = 2.20f;  // Nadando (doble toque de W en agua honda)
+    float paddleSpeed  = 1.15f;  // En agua honda sin nadar: chapotea, a flote
     float flySpeed     = 10.0f;  // Vuelo creativo
     float flySprintSpeed = 21.0f;// Vuelo rapido
     float ladderSpeed  = 2.35f;  // Subir/bajar escalera
@@ -160,6 +161,28 @@ struct MovementConfig {
     float wadeJumpLoss     = 0.45f;  // lo que pierde de salto, igual
     float wadeMin          = 0.08f;  // menos inmersion que esto no se nota (un charco)
     float currentPush      = 0.85f;  // cuanta de la velocidad de la corriente se lleva el cuerpo
+
+    // ---- ⭐ NADAR Y SUMERGIRSE ----
+    // PEDIDO: "has nuevas funciones al jugador, que seran nadar,sumerguirse
+    // etc, al meterse a nadar en el agua, pero solo se activara cuando este el
+    // jugador en agua de 2 bloques minimo, no 1".
+    // PEDIDO: "cambia que para nadar tienes presionar 2 veces W como correr y
+    // empieza a nadar".
+    //   - Se esta en el agua (flota, chapotea, bucea) solo si la columna de
+    //     agua donde esta tiene 2 bloques o casi (1,75: una de 2 con la de
+    //     arriba sin llenar del todo). Con menos, aunque le cubra agachado o
+    //     tumbado, hace pie y vadea.
+    //   - En ella, sin mas, chapotea: a flote y despacio (paddleSpeed). El
+    //     doble toque de W (el mismo que hace correr en tierra: cmd.sprint)
+    //     lo pone a NADAR, a swimSpeed; soltar W o salir de lo hondo lo acaba.
+    //   - SHIFT lo hunde y el salto lo sube, como siempre. Ya debajo, al
+    //     avanzar va hacia donde mira (bucear libre); mirando al frente
+    //     mantiene la profundidad.
+    //   - Contra la orilla, saltando, se impulsa para salir (waterExitSpeed).
+    float swimDepth        = 1.75f;  // bloques de agua para empezar a estar en el agua...
+    float swimDepthExit    = 1.60f;  // ...y por debajo de los que se vuelve a hacer pie
+    float waterExitSpeed   = 7.0f;   // impulso al saltar contra la orilla (bloques/s)
+    float diveMinPitch     = 8.0f;   // grados: mirando casi al frente, bucea recto
 
     // ---- ESCALONES ----
     // Era 1.05, para subir bloques completos andando. Ya no: los bloques
@@ -224,7 +247,9 @@ struct MovementState {
     bool isSigilo      = false;  // andando despacio (ver Postura.h)
     bool isInspeccion  = false;  // medio agachado; implica isSigilo
     bool isFlying      = false;
-    bool isInWater     = false;  // nadando: el agua le pasa del pecho
+    bool isInWater     = false;  // en el agua honda (2 bloques): flota, chapotea, nada o bucea
+    bool isSwimming    = false;  // nadando de verdad: doble toque de W en agua honda
+    float profundidad  = 0.0f;   // bloques de agua de la columna donde esta (0 si no la hay)
     bool vadeando      = false;  // con agua, pero haciendo pie
     float inmersion    = 0.0f;   // que parte del cuerpo esta bajo el agua (0..1)
     float corrienteX   = 0.0f;   // la corriente del agua donde esta (bloques/s)

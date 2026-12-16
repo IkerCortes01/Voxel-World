@@ -81,6 +81,35 @@ TEST_CASE("Agua ligera: limpiar la paleta no cambia ni una celda") {
             for (int x = 0; x < 16; ++x) REQUIRE(otra.getBlock(x, y, z) == espejo[(size_t)(y * 256 + z * 16 + x)]);
 }
 
+// PEDIDO (2026-12-15): "que lo haga super rapido y fluido" (el agua al caer).
+// MEDIDO: un chorro que baja por un subchunk deja ahi solo unas pocas celdas de
+// agua y cambia sus volumenes en cada paso. La paleta se compactaba cada ~18
+// escrituras y los indices iban y venian entre 4 y 8 bits (rehacer los 4096
+// cada vez): 8 a 9 us por escritura, el 28% del tiempo del agua en el banco
+// 'P'. Ahora el ancho de los indices no baila (antes: 145 cambios en esta
+// prueba).
+TEST_CASE("Agua ligera: un chorro que cambia de volumen no hace bailar el ancho de los indices") {
+    PalettedSubChunk sub(BLOCK_AIR);
+    for (int x = 0; x < 16; ++x)
+        for (int z = 0; z < 16; ++z) sub.setBlock(x, 0, z, BLOCK_STONE);
+    std::mt19937 azar(7u);
+    std::vector<BlockType> espejo(16, BLOCK_AIR);
+    int cambios = 0;
+    bool ancho8 = sub.getMemoryUsage() >= 4096;
+    for (int n = 0; n < 20000; ++n) {
+        const int y = 1 + (int)(azar() % 15u);
+        const BlockType b = Compuesto::Agua::conVolumen(BLOCK_AIR, 1 + (int)(azar() % 256u));
+        sub.setBlock(5, y, 5, b);
+        espejo[(size_t)y] = b;
+        const bool ahora8 = sub.getMemoryUsage() >= 4096;
+        if (ahora8 != ancho8) ++cambios;
+        ancho8 = ahora8;
+    }
+    CHECK(cambios <= 2);
+    for (int y = 1; y < 16; ++y) CHECK(sub.getBlock(5, y, 5) == espejo[(size_t)y]);
+    CHECK(sub.getPaletteSize() <= 258);                 // y la paleta sigue sin crecer sin fin
+}
+
 // ----------------------------------------------------------------------------
 // 2. SIN CASCADAS DEL TAMANO DE UNA MONTANA
 // ----------------------------------------------------------------------------

@@ -45,19 +45,9 @@ struct PaseSaturacion {
             "    float g = dot(c, vec3(0.299, 0.587, 0.114));\n"
             "    gl_FragColor = vec4(clamp(mix(vec3(g), c, uSat), 0.0, 1.0), 1.0);\n"
             "}\n";
-        const GLuint vs = compilar(GL_VERTEX_SHADER, VS, "saturacion/vertices");
-        if (!vs) return false;
-        const GLuint fs = compilar(GL_FRAGMENT_SHADER, FS, "saturacion/fragmentos");
-        if (!fs) { pglDeleteShader(vs); return false; }
-        prog = pglCreateProgram();
-        pglAttachShader(prog, vs);
-        pglAttachShader(prog, fs);
-        pglLinkProgram(prog);
-        pglDeleteShader(vs);
-        pglDeleteShader(fs);
-        GLint enlazado = 0;
-        pglGetProgramiv(prog, GL_LINK_STATUS, &enlazado);
-        if (!enlazado) { prog = 0; return false; }
+        // Con la cache de programas (ver Render::programaConCache).
+        prog = programaConCache(VS, FS, "saturacion", [](GLuint) {});
+        if (!prog) return false;
         uImg = pglGetUniformLocation(prog, "uImg");
         uSat = pglGetUniformLocation(prog, "uSat");
         glGenTextures(1, &tex);

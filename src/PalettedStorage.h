@@ -150,7 +150,20 @@ private:
         }
         if (nueva.size() == palette.size()) return;         // todas en uso: no hay nada que tirar
         palette.swap(nueva);
-        bitsPerIndex = calculateBitsPerIndex(palette.size());
+        // ⭐ SIN VAIVEN DE BITS (2026-12-15). PEDIDO: "que lo haga super rapido y
+        // fluido". MEDIDO (perfil del banco 'P', la cascada del pozo): compactar +
+        // repack eran el 28% del tiempo del agua, y una prueba aparte lo explica:
+        // un chorro que baja por un subchunk deja ahi solo ~15 celdas de agua, con
+        // volumenes que cambian en cada paso. Cada ~18 escrituras la paleta
+        // llegaba al tope, se compactaba a menos de 16 (4 bits: rehacer los 4096
+        // indices) y la siguiente escritura volvia a 8 bits (rehacerlos otra vez):
+        // 8 a 9 us por escritura. Ahora la compactacion solo estrecha los indices si
+        // lo que queda cabe holgado (la mitad) en el ancho menor; si no, se quedan
+        // como estaban.
+        {
+            const uint8_t nuevos = calculateBitsPerIndex(palette.size());
+            if (nuevos >= bitsPerIndex || palette.size() * 2 <= ((size_t)1 << nuevos)) bitsPerIndex = nuevos;
+        }
         indices.assign(calculateIndicesSize(bitsPerIndex), 0);
         for (int i = 0; i < TOTAL_BLOCKS; i++) setPackedIndex(i, nuevoDe[viejos[(size_t)i]]);
     }
@@ -159,7 +172,7 @@ private:
     void repack() {
         uint8_t newBitsPerIndex = calculateBitsPerIndex(palette.size());
 
-        if (newBitsPerIndex == bitsPerIndex) return; // No hay cambio
+        if (newBitsPerIndex <= bitsPerIndex) return; // No hay cambio (y nunca estrecha: ver compactar)
 
         // Guardar índices antiguos
         std::vector<uint16_t> oldIndices;
@@ -241,7 +254,13 @@ public:
             if (palette.size() >= limpiarEn) {
                 compactar();
                 const size_t doble = palette.size() * 2;
-                limpiarEn = (uint16_t)(doble < LIMPIAR_DESDE ? LIMPIAR_DESDE : (doble > 60000 ? 60000 : doble));
+                // (Y no se vuelve a compactar hasta llenar la mitad del ancho que ya
+                // tienen los indices: con 8 bits, a las 128 entradas. MEDIDO con el
+                // chorro: de 8,2-9,5 a 0,5-1,0 us por escritura. Con el ancho entero
+                // 0,25, pero la paleta guardaria hasta 256 volumenes viejos.)
+                const size_t ancho = bitsPerIndex <= 8 ? ((size_t)1 << bitsPerIndex) / 2 : 0;
+                const size_t tope = doble > ancho ? doble : ancho;
+                limpiarEn = (uint16_t)(tope < LIMPIAR_DESDE ? LIMPIAR_DESDE : (tope > 60000 ? 60000 : tope));
             }
             // Agregar nuevo bloque a la paleta
             paletteIdx = (uint16_t)palette.size();

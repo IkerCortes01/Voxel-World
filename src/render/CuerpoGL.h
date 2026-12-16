@@ -3,7 +3,12 @@
 #include "TerrenoGL.h"
 #include "../player/MallaImportada.h"
 #include <cstring>
+#include <cstdlib>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <string>
 #include <vector>
 
 // ============================================================================
@@ -193,29 +198,17 @@ inline bool iniciar() {
     if (!r.genBuffers || !r.bindBuffer || !r.bufferData || !r.uniform4fv || !r.uniform3fv) return false;
     const char* ext = (const char*)glGetString(GL_EXTENSIONS);
     r.dxt1 = ext && std::strstr(ext, "GL_EXT_texture_compression_s3tc");
-    const GLuint vs = compilar(GL_VERTEX_SHADER, VS, "cuerpo (vertices)");
-    const GLuint fs = compilar(GL_FRAGMENT_SHADER, FS, "cuerpo (fragmentos)");
-    if (!vs || !fs) return false;
-    r.prog = pglCreateProgram();
-    pglAttachShader(r.prog, vs);
-    pglAttachShader(r.prog, fs);
-    pglBindAttribLocation(r.prog, A_POS, "aPos");
-    pglBindAttribLocation(r.prog, A_NOR, "aNor");
-    pglBindAttribLocation(r.prog, A_UV, "aUV");
-    pglBindAttribLocation(r.prog, A_TAN, "aTan");
-    pglBindAttribLocation(r.prog, A_HUESO, "aHueso");
-    pglBindAttribLocation(r.prog, A_PESO, "aPeso");
-    pglLinkProgram(r.prog);
-    GLint ok = 0;
-    pglGetProgramiv(r.prog, GL_LINK_STATUS, &ok);
-    pglDeleteShader(vs);
-    pglDeleteShader(fs);
-    if (!ok) {
-        char log[2048] = {};
-        if (pglGetProgramInfoLog) pglGetProgramInfoLog(r.prog, sizeof(log) - 1, nullptr, log);
-        std::cout << "[CUERPO] No enlaza el shader: " << log << std::endl;
-        return false;
-    }
+    // Compilado una vez y guardado en la cache de programas (ver
+    // Render::programaConCache): antes se compilaba en el primer cuadro.
+    r.prog = programaConCache(VS, FS, "CUERPO", [](GLuint pr) {
+        pglBindAttribLocation(pr, A_POS, "aPos");
+        pglBindAttribLocation(pr, A_NOR, "aNor");
+        pglBindAttribLocation(pr, A_UV, "aUV");
+        pglBindAttribLocation(pr, A_TAN, "aTan");
+        pglBindAttribLocation(pr, A_HUESO, "aHueso");
+        pglBindAttribLocation(pr, A_PESO, "aPeso");
+    });
+    if (!r.prog) return false;
     auto U = [&](const char* n) { return pglGetUniformLocation(r.prog, n); };
     r.uHueso = U("uDQ"); r.uRecorteCerca = U("uRecorteCerca"); r.uBase = U("uBase"); r.uAlto = U("uAlto");
     r.uColor = U("uColor"); r.uNormal = U("uNormal"); r.uMascara = U("uMascara"); r.uRugosidad = U("uRugosidad"); r.uTinte = U("uTinte"); r.uMezcla = U("uMezcla");
@@ -249,6 +242,154 @@ inline void subirTextura(Textura cual, int w, int h, int canales, const unsigned
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
     glBindTexture(GL_TEXTURE_2D, 0);
+}
+
+// ============================================================================
+// ⭐ LAS TEXTURAS DEL CUERPO, YA COMPRIMIDAS, DESDE LA CACHE
+// ============================================================================
+// PEDIDO: "que mejore ... el tiempo de carga en microsegundos".
+// MEDIDO ([CARGA] "cuerpo del jugador en la GPU", banco, UHD 620): subir las
+// 4 texturas costaba 6-9 s en el PRIMER cuadro dentro del mundo (la pantalla
+// se queda congelada justo al entrar). Casi todo es el driver comprimiendo a
+// DXT1 las de 2048x2048 (color y normales) y sus mipmaps en la CPU.
+// El resultado es siempre el mismo para el mismo archivo y el mismo driver:
+// la primera vez se pide de vuelta (glGetCompressedTexImage, nivel a nivel) y
+// se guarda en %LOCALAPPDATA%\VoxelWorld\texturas; las siguientes se sube tal
+// cual (glCompressedTexImage2D), sin decodificar el PNG/JPG ni comprimir.
+// La clave: ruta, tamano y fecha del archivo, y el driver. Si algo no cuadra
+// (archivo roto, otro tamano), se hace como siempre y se reescribe.
+// VW_SIN_CACHE_TEXTURAS=1 la apaga (para medir A/B en el mismo .exe).
+namespace CacheTexturas {
+typedef void (APIENTRY *PFN_CompTexImage2D)(GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const void*);
+typedef void (APIENTRY *PFN_GetCompTexImage)(GLenum, GLint, void*);
+constexpr GLenum TAM_COMPRIMIDO = 0x86A0;      // GL_TEXTURE_COMPRESSED_IMAGE_SIZE
+constexpr uint32_t MAGIA = 0x58445756u;         // "VWDX"
+
+inline std::string ruta(const std::string& archivo) {
+    const char* base = std::getenv("LOCALAPPDATA");
+    if (!base || !*base || std::getenv("VW_SIN_CACHE_TEXTURAS")) return {};
+    std::error_code ec;
+    const auto tam = std::filesystem::file_size(archivo, ec);
+    if (ec) return {};
+    const auto fecha = std::filesystem::last_write_time(archivo, ec).time_since_epoch().count();
+    if (ec) return {};
+    uint64_t h = 1469598103934665603ull;
+    auto mezclar = [&](const void* p, size_t n) {
+        const unsigned char* s = (const unsigned char*)p;
+        for (size_t i = 0; i < n; ++i) { h ^= s[i]; h *= 1099511628211ull; }
+    };
+    auto mezclarTexto = [&](const char* s) { if (s) mezclar(s, std::strlen(s) + 1); };
+    mezclarTexto(archivo.c_str());
+    mezclar(&tam, sizeof(tam));
+    mezclar(&fecha, sizeof(fecha));
+    mezclarTexto((const char*)glGetString(GL_RENDERER));
+    mezclarTexto((const char*)glGetString(GL_VERSION));
+    char hex[40];
+    snprintf(hex, sizeof(hex), "%016llx.dxt", (unsigned long long)h);
+    return std::string(base) + "\\VoxelWorld\\texturas\\" + hex;
+}
+
+inline void filtros(bool conMipmaps) {
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, conMipmaps ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+}
+
+// La textura ya ligada (GL_TEXTURE_2D) desde la cache. false si no hay o no vale.
+inline bool cargar(const std::string& cache) {
+    static const auto subir = (PFN_CompTexImage2D)wglGetProcAddress("glCompressedTexImage2D");
+    if (cache.empty() || !subir) return false;
+    std::ifstream f(cache, std::ios::binary);
+    if (!f) return false;
+    uint32_t cab[3] = {};                                  // magia, formato, niveles
+    if (!f.read((char*)cab, sizeof(cab)) || cab[0] != MAGIA || cab[2] == 0 || cab[2] > 16) return false;
+    struct Nivel { uint32_t w, h, n; std::vector<char> datos; };
+    std::vector<Nivel> niveles(cab[2]);
+    for (Nivel& nv : niveles) {
+        uint32_t d[3] = {};
+        if (!f.read((char*)d, sizeof(d)) || d[0] == 0 || d[1] == 0 || d[0] > 16384 || d[1] > 16384 ||
+            d[2] == 0 || d[2] > (64u << 20)) return false;
+        nv.w = d[0]; nv.h = d[1]; nv.n = d[2];
+        nv.datos.resize(nv.n);
+        if (!f.read(nv.datos.data(), nv.n)) return false;
+    }
+    char sobra;
+    if (f.read(&sobra, 1)) return false;                    // basura al final: no vale
+    for (uint32_t l = 0; l < cab[2]; ++l)
+        subir(GL_TEXTURE_2D, (GLint)l, (GLenum)cab[1], (GLsizei)niveles[l].w, (GLsizei)niveles[l].h, 0,
+              (GLsizei)niveles[l].n, niveles[l].datos.data());
+    glTexParameteri(GL_TEXTURE_2D, 0x813D /*GL_TEXTURE_MAX_LEVEL*/, (GLint)cab[2] - 1);
+    filtros(cab[2] > 1);
+    return glGetError() == GL_NO_ERROR;
+}
+
+// Guarda la textura ya ligada (comprimida, con todos sus niveles).
+inline void guardar(const std::string& cache, int w, int h) {
+    static const auto leer = (PFN_GetCompTexImage)wglGetProcAddress("glGetCompressedTexImage");
+    if (cache.empty() || !leer) return;
+    GLint formato = 0;
+    glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_INTERNAL_FORMAT, &formato);
+    if ((GLenum)formato != DXT1) return;
+    std::string bytes;
+    uint32_t niveles = 0;
+    for (int l = 0; l < 16; ++l) {
+        const int lw = w >> l, lh = h >> l;
+        if (lw < 1 && lh < 1) break;
+        GLint n = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, l, TAM_COMPRIMIDO, &n);
+        if (n <= 0) break;
+        std::vector<char> datos((size_t)n);
+        leer(GL_TEXTURE_2D, l, datos.data());
+        const uint32_t d[3] = { (uint32_t)(lw < 1 ? 1 : lw), (uint32_t)(lh < 1 ? 1 : lh), (uint32_t)n };
+        bytes.append((const char*)d, sizeof(d));
+        bytes.append(datos.data(), datos.size());
+        ++niveles;
+        if (lw <= 1 && lh <= 1) break;
+    }
+    if (niveles == 0 || glGetError() != GL_NO_ERROR) return;
+    std::error_code ec;
+    std::filesystem::create_directories(std::filesystem::path(cache).parent_path(), ec);
+    std::ofstream o(cache + ".tmp", std::ios::binary | std::ios::trunc);
+    if (!o) return;
+    const uint32_t cab[3] = { MAGIA, (uint32_t)formato, niveles };
+    o.write((const char*)cab, sizeof(cab));
+    o.write(bytes.data(), (std::streamsize)bytes.size());
+    o.close();
+    if (!o) return;
+    std::filesystem::rename(cache + ".tmp", cache, ec);    // entero o nada
+}
+} // namespace CacheTexturas
+
+// Sube la textura del archivo `archivo`: de la cache si ya esta comprimida, si
+// no con `decodificar(w, h)` (devuelve los pixeles, que libera `liberar`), y
+// la guarda comprimida para la proxima vez. false si el archivo no se puede leer.
+template <class Decodificar, class Liberar>
+inline bool subirTexturaArchivo(Textura cual, const std::string& archivo, int canales, bool comprimir,
+                                Decodificar decodificar, Liberar liberar) {
+    Recursos& r = R();
+    if (!r.listo) return false;
+    const bool enDXT1 = comprimir && r.dxt1 && canales == 3;
+    const std::string cache = enDXT1 ? CacheTexturas::ruta(archivo) : std::string();
+    if (!cache.empty()) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glBindTexture(GL_TEXTURE_2D, r.tex[cual]);
+        const bool ok = CacheTexturas::cargar(cache);
+        glBindTexture(GL_TEXTURE_2D, 0);
+        if (ok) return true;
+    }
+    int w = 0, h = 0;
+    unsigned char* px = decodificar(w, h);
+    if (!px) return false;
+    subirTextura(cual, w, h, canales, px, comprimir);
+    liberar(px);
+    if (!cache.empty()) {
+        while (glGetError() != GL_NO_ERROR) {}
+        glBindTexture(GL_TEXTURE_2D, r.tex[cual]);
+        CacheTexturas::guardar(cache, w, h);
+        glBindTexture(GL_TEXTURE_2D, 0);
+    }
+    return true;
 }
 
 // Sube la malla (o la vuelve a subir si el avatar cambio su forma).

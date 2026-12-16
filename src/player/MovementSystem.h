@@ -48,7 +48,8 @@ private:
     // Velocidad objetivo segun el estado actual.
     float getTargetSpeed(const MovementState& s) const {
         if (s.isFlying)   return s.isSprinting ? cfg->flySprintSpeed : cfg->flySpeed;
-        if (s.isInWater)  return cfg->swimSpeed;
+        // En agua honda: nadando (doble toque de W) o chapoteando a flote.
+        if (s.isInWater)  return s.isSwimming ? cfg->swimSpeed : cfg->paddleSpeed;
         // VADEAR: el agua frena, mas cuanto mas cubre (hasta el pecho).
         if (s.vadeando) {
             const float cubre = MathUtil::clamp(s.inmersion / cfg->swimEnter, 0.0f, 1.0f);
@@ -77,6 +78,15 @@ private:
         if (s.isFlying)  return cfg->groundFriction;
         if (s.isInWater) return cfg->waterFriction;
         return s.onGround ? cfg->groundFriction : cfg->airFriction;
+    }
+
+    // Bucea con la vista: en el agua, entero debajo, avanzando sin SHIFT ni salto.
+    static bool buceaConLaVista(const MovementState& s, const InputCommand& in) {
+        return s.isInWater && !s.isFlying && !in.crouch && !in.jump &&
+               in.moveForward > 0.1f && s.inmersion >= 0.999f;
+    }
+    float pitchDeBuceo(const MovementState& s) const {
+        return fabsf(s.pitch) < cfg->diveMinPitch ? 0.0f : s.pitch;
     }
 
 public:
@@ -160,7 +170,10 @@ public:
         }
 
         const bool hasInput = (wishLen > 1e-4f);
-        const float targetSpeed = getTargetSpeed(state);
+        float targetSpeed = getTargetSpeed(state);
+        // Buceando hacia donde mira (ver AGUA, abajo): lo que va hacia arriba
+        // o hacia abajo no va hacia delante.
+        if (buceaConLaVista(state, input)) targetSpeed *= cosf(pitchDeBuceo(state) * MathUtil::DEG2RAD);
 
         state.lastMoveDirection = wish;
 
@@ -227,10 +240,19 @@ public:
 
         // ---- AGUA ----
         // Nado tridimensional: hundirse con agacharse.
+        // ⭐ BUCEAR HACIA DONDE SE MIRA: ya entero bajo el agua (no en la
+        // superficie, donde mirar abajo no debe hundirlo), al avanzar sube o
+        // baja segun la vista; casi al frente (diveMinPitch) mantiene la
+        // profundidad: control fino. Lo horizontal se reparte con lo vertical
+        // (mirando abajo del todo no se avanza).
         if (state.isInWater) {
             if (input.crouch) {
                 state.velocity.y = MathUtil::damp(state.velocity.y,
                                                   -cfg->swimSpeed, cfg->waterAccel, dt);
+            } else if (buceaConLaVista(state, input)) {
+                const float r = pitchDeBuceo(state) * MathUtil::DEG2RAD;
+                const float v = getTargetSpeed(state) * input.moveForward;
+                state.velocity.y = MathUtil::damp(state.velocity.y, sinf(r) * v, cfg->waterAccel, dt);
             }
         }
     }

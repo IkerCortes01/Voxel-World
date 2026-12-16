@@ -127,19 +127,9 @@ struct DibujoNubes {
             "    c = mix(c, uHorizonte, vDatos.y * 0.75);\n"
             "    gl_FragColor = vec4(clamp(c, 0.0, 1.0), a);\n"
             "}\n";
-        const GLuint vs = compilar(GL_VERTEX_SHADER, VS, "nubes/vertices");
-        if (!vs) return false;
-        const GLuint fs = compilar(GL_FRAGMENT_SHADER, FS, "nubes/fragmentos");
-        if (!fs) { pglDeleteShader(vs); return false; }
-        prog = pglCreateProgram();
-        pglAttachShader(prog, vs);
-        pglAttachShader(prog, fs);
-        pglLinkProgram(prog);
-        pglDeleteShader(vs);
-        pglDeleteShader(fs);
-        GLint enlazado = 0;
-        pglGetProgramiv(prog, GL_LINK_STATUS, &enlazado);
-        if (!enlazado) { prog = 0; return false; }
+        // Con la cache de programas (ver Render::programaConCache).
+        prog = programaConCache(VS, FS, "nubes", [](GLuint) {});
+        if (!prog) return false;
         uSol = pglGetUniformLocation(prog, "uSol");
         uArriba = pglGetUniformLocation(prog, "uArriba");
         uLuz = pglGetUniformLocation(prog, "uLuz");

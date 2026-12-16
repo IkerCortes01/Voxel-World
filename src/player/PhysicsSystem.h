@@ -163,8 +163,13 @@ public:
         // "EL AGUA, COMO AGUA"). Con histeresis: el oleaje no lo saca y lo
         // mete de nadar a cada ola.
         state.inmersion = collision.inmersion(state.position, curHeight);
-        state.isInWater = state.isInWater ? state.inmersion > cfg->swimExit
-                                          : state.inmersion >= cfg->swimEnter;
+        // Y solo en agua honda (2 bloques): con 1, aunque le cubra agachado o
+        // tumbado, hace pie (ver "NADAR Y SUMERGIRSE" en MovementConfig).
+        state.profundidad = state.inmersion > cfg->wadeMin
+                          ? collision.profundidad(state.position, curHeight) : 0.0f;
+        const bool hondo = state.profundidad >= (state.isInWater ? cfg->swimDepthExit : cfg->swimDepth);
+        state.isInWater = hondo && (state.isInWater ? state.inmersion > cfg->swimExit
+                                                    : state.inmersion >= cfg->swimEnter);
         state.vadeando = !state.isInWater && state.inmersion > cfg->wadeMin;
         state.corrienteX = state.corrienteZ = 0.0f;
         if (state.inmersion > cfg->wadeMin)
@@ -204,6 +209,12 @@ public:
         // Y con energia: agotado (la barra de energia a cero) no corre.
         state.isSprinting = input.sprint && input.moveForward > 0.1f && !state.isCrouching &&
                             !state.isSigilo && !state.sinEnergia;
+        // NADAR: el mismo doble toque de W (cmd.sprint), en agua honda. Aqui
+        // agacharse es hundirse, asi que no lo impide (se nada buceando).
+        // PEDIDO: "para nadar tienes presionar 2 veces W como correr".
+        state.isSwimming = state.isInWater && !state.isFlying && input.sprint &&
+                           input.moveForward > 0.1f && !state.sinEnergia;
+        if (state.isInWater) state.isSprinting = state.isSwimming;
 
         // ---- 4. Timers de salto ----
         jump.updateTimers(state, input, dt);

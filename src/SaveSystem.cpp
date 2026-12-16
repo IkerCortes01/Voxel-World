@@ -158,6 +158,221 @@ public:
     }
 };
 
+// ============================================================================
+// ⭐ CODEC v5: PALETA + RUNS POR CAPAS O POR COLUMNAS
+// ============================================================================
+// PEDIDO: "que regule cuanto espacio tomara VoxelWorld para que no sea para
+// nada pesado".
+//
+// El RLE de arriba trabaja BYTE a BYTE, pero un chunk es un array de
+// BlockType, que es un enum: 4 bytes por bloque. La piedra (ID 3) en disco es
+// 03 00 00 00 03 00 00 00 ... y ahi no hay ningun run de 4 bytes iguales:
+// cada bloque de piedra costaba 4 bytes literales. Solo el aire (00 00 00 00)
+// se comprimia. Encima el array va [x][y][z], asi que los runs se cortan cada
+// 16 bloques aunque la capa entera sea igual.
+//
+// Este codec:
+//   1. Lee VALORES enteros (4, 2 o 1 bytes, segun lo que divida el tamano),
+//      no bytes sueltos.
+//   2. Si el tamano es 16 x alto x 16, prueba dos recorridos y se queda el
+//      que de menos bytes: POR CAPAS (y, x, z), donde una capa entera de
+//      piedra o todo el cielo es UN run, y POR COLUMNAS (x, z, y), donde cada
+//      columna es piedra-tierra-pasto-aire en cuatro runs.
+//   3. Guarda una PALETA de los valores distintos y cada run como un solo
+//      varint: (largo-1) * tamPaleta + indice. Un run corto de un material de
+//      la paleta cuesta 1 byte.
+//
+// MEDIDO (copias de los mundos "Survival" y "Nuevo Mundo", 38 chunks reales,
+// releidos y reescritos): chunk medio 80.515 B (v4) -> 6.973 B (v5), 11,5x;
+// regions/ de Survival 3.748 KB -> 465 KB. Leer los 38: 1.228 us -> 897 us.
+// Escribir: 1.549 us -> 1.777 us (algo mas caro: prueba dos ordenes; solo los chunks modificados).
+//
+// Formato del flujo (lo cubre el CRC de la cabecera):
+//   [codec=1][ancho 1|2|4][orden 0 lineal|1 capas|2 columnas][varint P]
+//   [P valores de `ancho` bytes][tokens varint hasta cubrir el chunk]
+// codec=0 es el RLE de bytes de siempre, por si algun dato raro (ruido puro)
+// sale mas pequeno asi.
+class CodecPaleta {
+public:
+    enum : uint8_t { CODEC_RLE_BYTES = 0, CODEC_PALETA = 1 };
+    enum : uint8_t { ORDEN_LINEAL = 0, ORDEN_CAPAS = 1, ORDEN_COLUMNAS = 2 };
+
+    static void ponerVarint(std::vector<uint8_t>& o, uint64_t v) {
+        while (v >= 0x80) { o.push_back((uint8_t)(v | 0x80)); v >>= 7; }
+        o.push_back((uint8_t)v);
+    }
+    static bool leerVarint(const uint8_t* s, size_t n, size_t& i, uint64_t& v) {
+        v = 0;
+        for (int sh = 0; sh < 64; sh += 7) {
+            if (i >= n) return false;
+            const uint8_t b = s[i++];
+            v |= (uint64_t)(b & 0x7F) << sh;
+            if (!(b & 0x80)) return true;
+        }
+        return false;   // varint de mas de 10 bytes: corrupto
+    }
+
+    static uint32_t leerValor(const uint8_t* p, uint8_t ancho) {
+        uint32_t v = 0;
+        memcpy(&v, p, ancho);   // little-endian en x86/x64
+        return v;
+    }
+
+    // Los valores del array [x][y][z] (16 x alto x 16) en el orden del
+    // recorrido. Copiar primero a un array contiguo y despues buscar runs es
+    // mucho mas rapido que calcular la posicion de cada valor al vuelo.
+    // A = ancho en bytes, como constante: asi cada copia es un solo mov y no
+    // una llamada a memcpy por bloque (MEDIDO: leer un chunk bajaba solo de
+    // 1,9 a 1,8 ms con el ancho variable; ver el informe).
+    template <int A>
+    static void aSecuenciaT(const uint8_t* src, uint8_t orden, size_t alto, size_t cuenta, uint32_t* seq) {
+        size_t k = 0;
+        auto leer = [&](size_t i) { uint32_t v = 0; memcpy(&v, src + i * A, A); return v; };
+        if (orden == ORDEN_CAPAS) {
+            for (size_t y = 0; y < alto; ++y)
+                for (size_t x = 0; x < 16; ++x) {
+                    const size_t base = (x * alto + y) << 4;
+                    for (size_t z = 0; z < 16; ++z) seq[k++] = leer(base + z);
+                }
+        } else if (orden == ORDEN_COLUMNAS) {
+            for (size_t x = 0; x < 16; ++x)
+                for (size_t z = 0; z < 16; ++z)
+                    for (size_t y = 0; y < alto; ++y) seq[k++] = leer(((x * alto + y) << 4) + z);
+        } else {
+            for (; k < cuenta; ++k) seq[k] = leer(k);
+        }
+    }
+    template <int A>
+    static void deSecuenciaT(const uint32_t* seq, size_t cuenta, uint8_t orden, size_t alto, uint8_t* dst) {
+        size_t k = 0;
+        auto poner = [&](size_t i, uint32_t v) { memcpy(dst + i * A, &v, A); };
+        if (orden == ORDEN_CAPAS) {
+            for (size_t y = 0; y < alto; ++y)
+                for (size_t x = 0; x < 16; ++x) {
+                    const size_t base = (x * alto + y) << 4;
+                    for (size_t z = 0; z < 16; ++z) poner(base + z, seq[k++]);
+                }
+        } else if (orden == ORDEN_COLUMNAS) {
+            for (size_t x = 0; x < 16; ++x)
+                for (size_t z = 0; z < 16; ++z)
+                    for (size_t y = 0; y < alto; ++y) poner(((x * alto + y) << 4) + z, seq[k++]);
+        } else {
+            for (; k < cuenta; ++k) poner(k, seq[k]);
+        }
+    }
+    // Los valores del array [x][y][z] (16 x alto x 16) en el orden del
+    // recorrido. Copiar primero a un array contiguo y despues buscar runs es
+    // mucho mas rapido que calcular la posicion de cada valor al vuelo.
+    static void aSecuencia(const uint8_t* src, uint8_t ancho, uint8_t orden, size_t alto,
+                           size_t cuenta, std::vector<uint32_t>& seq) {
+        seq.resize(cuenta);
+        if (cuenta == 0) return;
+        if (ancho == 4)      aSecuenciaT<4>(src, orden, alto, cuenta, seq.data());
+        else if (ancho == 2) aSecuenciaT<2>(src, orden, alto, cuenta, seq.data());
+        else                 aSecuenciaT<1>(src, orden, alto, cuenta, seq.data());
+    }
+    static void deSecuencia(const std::vector<uint32_t>& seq, uint8_t ancho, uint8_t orden,
+                            size_t alto, uint8_t* dst) {
+        if (seq.empty()) return;
+        if (ancho == 4)      deSecuenciaT<4>(seq.data(), seq.size(), orden, alto, dst);
+        else if (ancho == 2) deSecuenciaT<2>(seq.data(), seq.size(), orden, alto, dst);
+        else                 deSecuenciaT<1>(seq.data(), seq.size(), orden, alto, dst);
+    }
+
+    static std::vector<uint8_t> codificar(const std::vector<uint32_t>& seq, uint8_t ancho, uint8_t orden) {
+        // Paleta: busqueda lineal con el ultimo acierto primero. Un chunk
+        // tiene decenas de materiales y solo se consulta una vez por RUN, no
+        // por bloque, asi que es mas rapido que un hash.
+        std::vector<uint32_t> paleta;
+        std::vector<std::pair<uint32_t, uint32_t>> runs;   // (indice, largo)
+        runs.reserve(2048);
+        uint32_t ultimoIdx = 0;
+        const size_t cuenta = seq.size();
+        size_t k = 0;
+        while (k < cuenta) {
+            const uint32_t v = seq[k];
+            size_t fin = k + 1;
+            while (fin < cuenta && seq[fin] == v) ++fin;
+            uint32_t idx = ultimoIdx;
+            if (idx >= paleta.size() || paleta[idx] != v) {
+                idx = (uint32_t)(std::find(paleta.begin(), paleta.end(), v) - paleta.begin());
+                if (idx == paleta.size()) paleta.push_back(v);
+                ultimoIdx = idx;
+            }
+            runs.push_back({idx, (uint32_t)(fin - k)});
+            k = fin;
+        }
+
+        std::vector<uint8_t> out;
+        out.reserve(16 + paleta.size() * ancho + runs.size() * 2);
+        out.push_back(CODEC_PALETA);
+        out.push_back(ancho);
+        out.push_back(orden);
+        ponerVarint(out, paleta.size());
+        for (uint32_t v : paleta) {
+            const uint8_t* b = (const uint8_t*)&v;
+            out.insert(out.end(), b, b + ancho);
+        }
+        const uint64_t P = paleta.size();
+        for (const auto& r : runs) ponerVarint(out, (uint64_t)(r.second - 1) * P + r.first);
+        return out;
+    }
+
+    static std::vector<uint8_t> comprimir(const uint8_t* src, size_t n) {
+        const uint8_t ancho = (n % 4 == 0) ? 4 : (n % 2 == 0) ? 2 : 1;
+        const size_t cuenta = n / ancho;
+        const size_t alto = cuenta / 256;
+        std::vector<uint32_t> seq;
+        if (cuenta == 0 || cuenta % 256 != 0) {
+            aSecuencia(src, ancho, ORDEN_LINEAL, 0, cuenta, seq);
+            return codificar(seq, ancho, ORDEN_LINEAL);
+        }
+        aSecuencia(src, ancho, ORDEN_CAPAS, alto, cuenta, seq);
+        std::vector<uint8_t> mejor = codificar(seq, ancho, ORDEN_CAPAS);
+        aSecuencia(src, ancho, ORDEN_COLUMNAS, alto, cuenta, seq);
+        std::vector<uint8_t> otra = codificar(seq, ancho, ORDEN_COLUMNAS);
+        return (otra.size() < mejor.size()) ? otra : mejor;
+    }
+
+    // Devuelve vacio si el flujo esta malformado (y dstSize > 0).
+    static std::vector<uint8_t> descomprimir(const uint8_t* src, size_t sn, size_t dstSize) {
+        if (sn < 1) return {};
+        if (src[0] == CODEC_RLE_BYTES) {
+            return SimpleLZ4::decompress(src + 1, sn - 1, dstSize);
+        }
+        if (src[0] != CODEC_PALETA || sn < 4) return {};
+        const uint8_t ancho = src[1], orden = src[2];
+        if (ancho != 1 && ancho != 2 && ancho != 4) return {};
+        if (dstSize % ancho != 0 || orden > ORDEN_COLUMNAS) return {};
+        const size_t cuenta = dstSize / ancho;
+        if (orden != ORDEN_LINEAL && (cuenta == 0 || cuenta % 256 != 0)) return {};
+        const size_t alto = cuenta / 256;
+
+        size_t i = 3;
+        uint64_t P = 0;
+        if (!leerVarint(src, sn, i, P)) return {};
+        if (P > cuenta || (P == 0 && cuenta > 0)) return {};
+        if (P * ancho > sn - i) return {};
+        std::vector<uint32_t> paleta((size_t)P);
+        for (auto& v : paleta) { v = leerValor(src + i, ancho); i += ancho; }
+
+        std::vector<uint32_t> seq(cuenta);
+        size_t k = 0;
+        while (k < cuenta) {
+            uint64_t t = 0;
+            if (!leerVarint(src, sn, i, t)) return {};
+            const uint64_t largo = t / P + 1;
+            if (largo > cuenta - k) return {};
+            std::fill_n(seq.begin() + (ptrdiff_t)k, (size_t)largo, paleta[(size_t)(t % P)]);
+            k += (size_t)largo;
+        }
+        if (i != sn) return {};   // basura al final: no es un flujo nuestro
+        std::vector<uint8_t> out(dstSize);
+        deSecuencia(seq, ancho, orden, alto, out.data());
+        return out;
+    }
+};
+
 CompressionSystem::CompressionSystem(Algorithm algo, int level)
     : algorithm(algo), compressionLevel(level) {}
 
@@ -356,6 +571,10 @@ bool RegionFile::open() {
             return false;
         }
 
+        // Lo que la tabla no usa (chunks reescritos en sesiones anteriores)
+        // queda libre para los proximos guardados.
+        calcularHuecos();
+
     } else {
         // Create new file
         file.open(filePath, std::ios::in | std::ios::out | std::ios::binary | std::ios::trunc);
@@ -377,9 +596,53 @@ bool RegionFile::open() {
         }
 
         file.flush();
+        finArchivo = (uint32_t)(sizeof(RegionHeader) + 2 * 1024 * sizeof(uint32_t));
     }
 
     return true;
+}
+
+static uint32_t alinearAlGranulo(uint32_t n) {
+    return (n + (uint32_t)GRANULO_REGION - 1) & ~((uint32_t)GRANULO_REGION - 1);
+}
+
+// Fin del ultimo byte al que apunta la tabla (o el inicio de los datos si la
+// region esta vacia). Requiere fileMutex.
+uint32_t RegionFile::finUsado() const {
+    uint32_t fin = (uint32_t)(sizeof(RegionHeader) + 2 * 1024 * sizeof(uint32_t));
+    for (int i = 0; i < 1024; i++) {
+        if (chunkOffsets[i] == 0 || chunkSizes[i] == 0 || chunkSizes[i] > (uint32_t)MAX_CHUNK_SIZE) continue;
+        fin = (std::max)(fin, chunkOffsets[i] + alinearAlGranulo(chunkSizes[i]));
+    }
+    return fin;
+}
+
+// ⭐ Reconstruye los huecos a partir de la tabla, que es la verdad del disco:
+// todo lo que ningun chunk usa se puede reescribir. Requiere fileMutex.
+void RegionFile::calcularHuecos() {
+    const uint32_t inicioDatos = (uint32_t)(sizeof(RegionHeader) + 2 * 1024 * sizeof(uint32_t));
+    std::vector<std::pair<uint32_t, uint32_t>> usados;
+    for (int i = 0; i < 1024; i++) {
+        if (chunkOffsets[i] < inicioDatos || chunkSizes[i] == 0 ||
+            chunkSizes[i] > (uint32_t)MAX_CHUNK_SIZE) continue;
+        usados.push_back({chunkOffsets[i], chunkOffsets[i] + alinearAlGranulo(chunkSizes[i])});
+    }
+    std::sort(usados.begin(), usados.end());
+
+    file.clear();
+    file.seekg(0, std::ios::end);
+    const uint32_t tam = (uint32_t)file.tellg();
+    file.clear();
+
+    huecosLibres.clear();
+    huecosPendientes.clear();
+    uint32_t cursor = inicioDatos;
+    for (const auto& u : usados) {
+        if (u.first > cursor) huecosLibres.push_back({cursor, u.first});
+        cursor = (std::max)(cursor, u.second);
+    }
+    if (tam > cursor) huecosLibres.push_back({cursor, tam});
+    finArchivo = (std::max)(cursor, tam);
 }
 
 void RegionFile::close() {
@@ -389,6 +652,13 @@ void RegionFile::close() {
         // verdad: se espera al disco.
         flushLocked(true);
         file.close();
+
+        // ⭐ Y SE RECORTA LA COLA QUE YA NO SE USA. Es seguro: la tabla que
+        // acaba de bajar al disco no apunta mas alla de finUsado().
+        std::error_code ec;
+        const uint32_t fin = finUsado();
+        const auto tam = fs::file_size(filePath, ec);
+        if (!ec && tam > fin) fs::resize_file(filePath, fin, ec);
     }
 }
 
@@ -405,20 +675,34 @@ bool RegionFile::saveChunk(int localX, int localZ, const std::vector<uint8_t>& d
         return false;
     }
 
-    // Calculate sector count needed
-    uint32_t sectorCount = (dataSize + SECTOR_SIZE - 1) / SECTOR_SIZE;
+    // ⭐ DONDE VA: EL PRIMER HUECO LIBRE QUE QUEPA, O AL FINAL.
+    //
+    // Antes iba SIEMPRE al final y el sitio viejo del chunk quedaba muerto:
+    // cada vez que el jugador volvia a tocar un chunk ya guardado, la region
+    // crecia otros 4 KB+ y no encogia nunca. Ahora el sitio viejo pasa a
+    // huecosPendientes y, tras el siguiente volcado al disco, se reutiliza.
+    //
+    // La garantia frente a cortes de luz se mantiene: NUNCA se escribe
+    // encima de datos a los que apunte la tabla del disco. Un hueco solo es
+    // libre cuando la tabla que ya no lo usa esta grabada de verdad.
+    const uint32_t necesario = alinearAlGranulo(dataSize);
+    size_t hueco = huecosLibres.size();
+    for (size_t h = 0; h < huecosLibres.size(); ++h) {
+        if (huecosLibres[h].second - huecosLibres[h].first >= necesario) { hueco = h; break; }
+    }
+    const bool alFinal = (hueco == huecosLibres.size());
+    const uint32_t offset = alFinal ? finArchivo : huecosLibres[hueco].first;
 
-    // Find free space at end of file
-    file.seekp(0, std::ios::end);
-    uint32_t offset = (uint32_t)file.tellp();
-
-    // Write chunk data
+    file.clear();
+    file.seekp(offset);
     file.write((const char*)data.data(), dataSize);
 
-    // Pad to sector boundary
-    uint32_t padding = (sectorCount * SECTOR_SIZE) - dataSize;
-    std::vector<uint8_t> paddingData(padding, 0);
-    file.write((const char*)paddingData.data(), padding);
+    // Al final se rellena hasta el granulo, para que el archivo acabe donde
+    // dice finArchivo. Dentro de un hueco no hace falta.
+    if (alFinal && necesario > dataSize) {
+        static const uint8_t ceros[GRANULO_REGION] = {};
+        file.write((const char*)ceros, necesario - dataSize);
+    }
 
     if (!file.good()) {
         // Escritura fallida: NO actualizar tablas — la entrada anterior (si
@@ -428,11 +712,25 @@ bool RegionFile::saveChunk(int localX, int localZ, const std::vector<uint8_t>& d
         return false;
     }
 
+    if (alFinal) {
+        finArchivo = offset + necesario;
+    } else {
+        huecosLibres[hueco].first += necesario;
+        if (huecosLibres[hueco].first >= huecosLibres[hueco].second)
+            huecosLibres.erase(huecosLibres.begin() + (ptrdiff_t)hueco);
+    }
+
     // Update tables (los datos ya están completos en disco: si crasheamos
     // antes del flush, la tabla vieja sigue apuntando al chunk anterior íntegro)
     bool wasNew = (chunkOffsets[index] == 0);
+    if (!wasNew && chunkSizes[index] > 0 && chunkSizes[index] <= (uint32_t)MAX_CHUNK_SIZE &&
+        chunkOffsets[index] >= (uint32_t)(sizeof(RegionHeader) + 2 * 1024 * sizeof(uint32_t))) {
+        huecosPendientes.push_back({chunkOffsets[index],
+                                    chunkOffsets[index] + alinearAlGranulo(chunkSizes[index])});
+    }
     chunkOffsets[index] = offset;
     chunkSizes[index] = dataSize;
+    sinVolcarAlDisco = true;
 
     // Solo contar chunks nuevos, no sobreescrituras
     if (wasNew) {
@@ -510,7 +808,18 @@ void RegionFile::flush() {
 }
 
 void RegionFile::flushLocked(bool bajarAlDisco) {
-    if (!isDirty) return;
+    // ⭐ CORREGIDO: antes era `if (!isDirty) return;` y saveChunk llama a
+    // flushLocked(false), que deja isDirty en false. Resultado: el
+    // flushLocked(true) de close()/flush() se salia sin llamar NUNCA a
+    // FlushFileBuffers. Ahora se recuerda aparte lo que falta bajar al disco.
+    if (!isDirty) {
+        if (bajarAlDisco && sinVolcarAlDisco) {
+            sincronizarConElDisco(filePath);
+            sinVolcarAlDisco = false;
+            liberarHuecosPendientes();
+        }
+        return;
+    }
 
     // Write header
     file.seekp(0);
@@ -539,9 +848,31 @@ void RegionFile::flushLocked(bool bajarAlDisco) {
     // Sin este volcado ese orden no valía de nada: Windows puede escribir la
     // tabla nueva ANTES que los datos a los que apunta, y entonces la tabla
     // dice "el chunk está en el byte 40960" donde solo hay ceros.
-    if (bajarAlDisco) sincronizarConElDisco(filePath);
+    if (bajarAlDisco) {
+        sincronizarConElDisco(filePath);
+        sinVolcarAlDisco = false;
+        // La tabla del disco ya no apunta a los sitios viejos: son libres.
+        liberarHuecosPendientes();
+    }
 
     isDirty = false;
+}
+
+// Pasa los huecos pendientes a libres y junta los contiguos. Solo se llama
+// justo despues de un volcado al disco. Requiere fileMutex.
+void RegionFile::liberarHuecosPendientes() {
+    if (huecosPendientes.empty()) return;
+    huecosLibres.insert(huecosLibres.end(), huecosPendientes.begin(), huecosPendientes.end());
+    huecosPendientes.clear();
+    std::sort(huecosLibres.begin(), huecosLibres.end());
+    std::vector<std::pair<uint32_t, uint32_t>> juntos;
+    for (const auto& h : huecosLibres) {
+        if (!juntos.empty() && h.first <= juntos.back().second)
+            juntos.back().second = (std::max)(juntos.back().second, h.second);
+        else
+            juntos.push_back(h);
+    }
+    huecosLibres.swap(juntos);
 }
 
 // ============================================================================
@@ -558,8 +889,19 @@ std::vector<uint8_t> ChunkSerializer::serialize(
 {
     std::vector<uint8_t> result;
 
-    // Compress block data
-    std::vector<uint8_t> compressed = compression.compress((const uint8_t*)blockData, blockDataSize);
+    // ⭐ v5: paleta + runs por capas (ver CodecPaleta). Si el resultado no
+    // baja de la mitad del original (datos sin estructura), se prueba
+    // tambien el RLE de bytes y se queda el menor.
+    const uint8_t* src = (const uint8_t*)blockData;
+    std::vector<uint8_t> compressed = CodecPaleta::comprimir(src, blockDataSize);
+    if (compressed.size() > blockDataSize / 2) {
+        std::vector<uint8_t> rle = SimpleLZ4::compress(src, blockDataSize);
+        if (rle.size() + 1 < compressed.size()) {
+            compressed.clear();
+            compressed.push_back(CodecPaleta::CODEC_RLE_BYTES);
+            compressed.insert(compressed.end(), rle.begin(), rle.end());
+        }
+    }
 
     // Build header
     ChunkSaveHeader header;
@@ -631,9 +973,15 @@ bool ChunkSerializer::deserialize(
     }
 
     // Decompress (decodificador según versión del archivo)
-    std::vector<uint8_t> decompressed = (header.version >= 2)
-        ? SimpleLZ4::decompress(compressedData, header.compressedSize, header.uncompressedSize)
-        : SimpleLZ4::decompressLegacyV1(compressedData, header.compressedSize, header.uncompressedSize);
+    // v5+: CodecPaleta (primer byte = codec). v2-v4: RLE de bytes. v1: RLE
+    // sin escape. Los mundos viejos se siguen leyendo; al volver a guardar un
+    // chunk se escribe ya en v5.
+    std::vector<uint8_t> decompressed =
+        (header.version >= (uint32_t)SAVE_VERSION_CODEC_PALETA)
+            ? CodecPaleta::descomprimir(compressedData, header.compressedSize, header.uncompressedSize)
+        : (header.version >= 2)
+            ? SimpleLZ4::decompress(compressedData, header.compressedSize, header.uncompressedSize)
+            : SimpleLZ4::decompressLegacyV1(compressedData, header.compressedSize, header.uncompressedSize);
 
     if (decompressed.size() != blockDataSize) {
         std::cerr << "[ChunkSerializer] Size mismatch!" << std::endl;
@@ -988,7 +1336,37 @@ RegionFile* WorldSaveManager::getOrCreateRegion(int regionX, int regionZ) {
 
     RegionFile* ptr = region.get();
     regionCache[key] = std::move(region);
+    regionesInexistentes.erase(key);
     return ptr;
+}
+
+// ⭐ BUSCAR UNA REGION SOLO PARA LEER: SI NO EXISTE, NO SE CREA.
+//
+// loadChunk y chunkExists usaban getOrCreateRegion, asi que cada chunk que
+// el juego intentaba cargar en una region sin nada guardado CREABA su archivo
+// (12 KB de cabecera y tablas vacias) y lo dejaba abierto. MEDIDO: el mundo
+// "Survival" tenia 5 regiones .vxr vacias de 12.292 bytes y "Nuevo Mundo" 2
+// (sin un solo chunk dentro). Ahora solo se crea al GUARDAR.
+// El "no existe" se recuerda para no preguntar al disco en cada chunk.
+RegionFile* WorldSaveManager::getRegionIfExists(int regionX, int regionZ) {
+    const auto key = std::make_pair(regionX, regionZ);
+    {
+        std::lock_guard<std::mutex> lock(regionCacheMutex);
+        auto it = regionCache.find(key);
+        if (it != regionCache.end()) return it->second.get();
+        if (regionesInexistentes.count(key)) return nullptr;
+    }
+    std::stringstream ss;
+    ss << worldPath << "/regions/r." << regionX << "." << regionZ << ".vxr";
+    std::error_code ec;
+    if (!fs::exists(ss.str(), ec)) {
+        std::lock_guard<std::mutex> lock(regionCacheMutex);
+        // Puede haberse creado entre medias (un guardado de otro hilo).
+        if (regionCache.find(key) == regionCache.end()) regionesInexistentes[key] = true;
+        auto it = regionCache.find(key);
+        return (it != regionCache.end()) ? it->second.get() : nullptr;
+    }
+    return getOrCreateRegion(regionX, regionZ);   // existe: se abre (no se crea)
 }
 
 void WorldSaveManager::saveThreadWorker() {
@@ -1081,8 +1459,8 @@ bool WorldSaveManager::loadChunk(int chunkX, int chunkZ, void* blockDataOut, siz
     int localX = chunkX & 31;
     int localZ = chunkZ & 31;
 
-    // Get region
-    RegionFile* region = getOrCreateRegion(regionX, regionZ);
+    // Get region (sin crearla: leer no debe dejar archivos vacios)
+    RegionFile* region = getRegionIfExists(regionX, regionZ);
     if (!region) return false;
 
     // Load chunk data
@@ -1108,7 +1486,7 @@ bool WorldSaveManager::chunkExists(int chunkX, int chunkZ) {
     int localX = chunkX & 31;
     int localZ = chunkZ & 31;
 
-    RegionFile* region = getOrCreateRegion(regionX, regionZ);
+    RegionFile* region = getRegionIfExists(regionX, regionZ);
     if (!region) return false;
 
     return region->hasChunk(localX, localZ);

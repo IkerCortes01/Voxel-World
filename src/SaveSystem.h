@@ -47,12 +47,25 @@ namespace SaveSystem {
 //            mixto guardado con v3 se traduce al cargar con
 //            BlockCompat::mixtoAlturaRelleno(). Sin eso, cada celda mixta de
 //            un mundo viejo se leeria como otro par de materiales.
-constexpr int SAVE_VERSION = 4;                    // Current save format version
+// Version 5: ⭐ los datos del chunk van con CodecPaleta (paleta de valores +
+//            runs recorridos por capas) en vez del RLE de bytes. Solo cambia
+//            la COMPRESION: los IDs y el layout son los de la v4. Se decide
+//            por la version de la CABECERA DEL CHUNK, asi que una region
+//            puede mezclar chunks v4 (de antes) y v5 (reescritos).
+//            MEDIDO: ver CodecPaleta en SaveSystem.cpp.
+constexpr int SAVE_VERSION = 5;                    // Current save format version
 constexpr int SAVE_VERSION_LEGACY_IDS = 2;         // <= esta version usa IDs viejos
 constexpr int SAVE_VERSION_MIXTO_SIN_ALTURA = 3;   // <= esta usa el mixto viejo
+constexpr int SAVE_VERSION_CODEC_PALETA = 5;       // >= esta usa CodecPaleta
 constexpr int REGION_SIZE = 32;                    // 32x32 chunks per region file
 constexpr int CHUNK_HEADER_SIZE = 8;               // Chunk header: 4 bytes offset + 4 bytes size
 constexpr int SECTOR_SIZE = 4096;                  // 4KB sectors (standard disk block)
+// ⭐ Granulo con que se reparte el espacio de la region. Era SECTOR_SIZE:
+// con el codec v5 un chunk ocupa cientos de bytes y redondearlo a 4 KB era
+// pagar 10-20 veces su tamano en relleno. Las tablas guardan el offset y el
+// tamano en BYTES, asi que el granulo no forma parte del formato: los
+// archivos viejos (rellenos a 4 KB) se leen igual.
+constexpr int GRANULO_REGION = 256;
 constexpr int MAX_CHUNK_SIZE = 1024 * 1024;        // 1MB max chunk size
 constexpr int COMPRESSION_LEVEL = 3;               // LZ4 compression level
 constexpr int SAVE_THREAD_COUNT = 2;               // Number of async save threads
@@ -177,6 +190,21 @@ private:
     std::vector<uint32_t> chunkSizes;       // Size table (1024 entries)
     mutable std::mutex fileMutex;
     bool isDirty;
+
+    // ⭐ REUSO DEL ESPACIO LIBRE (ver saveChunk). Antes cada guardado de un
+    // chunk se anadia AL FINAL del archivo y el hueco viejo se quedaba
+    // muerto para siempre: la region solo podia crecer.
+    //   huecosLibres:     [inicio, fin) que ya se pueden reescribir.
+    //   huecosPendientes: liberados desde el ultimo volcado al disco; la
+    //                     tabla que hay EN EL DISCO aun podria apuntarles,
+    //                     asi que no se tocan hasta el proximo volcado.
+    std::vector<std::pair<uint32_t, uint32_t>> huecosLibres;
+    std::vector<std::pair<uint32_t, uint32_t>> huecosPendientes;
+    uint32_t finArchivo = 0;          // donde se anade si no cabe en un hueco
+    bool sinVolcarAlDisco = false;    // hay escrituras que no han pasado por FlushFileBuffers
+    void calcularHuecos();
+    void liberarHuecosPendientes();
+    uint32_t finUsado() const;        // fin del ultimo byte que la tabla usa
 
     // flush interno (requiere fileMutex tomado).
     // bajarAlDisco: true espera a que el disco confirme la escritura
@@ -325,6 +353,9 @@ private:
     // Helper functions
     std::pair<int, int> getRegionCoords(int chunkX, int chunkZ);
     RegionFile* getOrCreateRegion(int regionX, int regionZ);
+    // ⭐ Para LEER: no crea el archivo si no existe (ver loadChunk).
+    RegionFile* getRegionIfExists(int regionX, int regionZ);
+    std::map<std::pair<int, int>, bool> regionesInexistentes;   // cache negativo (regionCacheMutex)
     void saveThreadWorker();
     uint64_t packChunkCoords(int x, int z) const {
         return ((uint64_t)(uint32_t)x << 32) | (uint32_t)z;

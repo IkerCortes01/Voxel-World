@@ -1427,6 +1427,41 @@ void guardarEstadisticas(const std::string& mundo) {
         fclose(f);
     }
 }
+// ⭐ LO ENTRENADO (la resistencia y lo que lleva corrido y nadado, ver
+// player/Barras.h): saves/<mundo>/entrenamiento.txt. Se lee al entrar al mundo
+// y se escribe al guardarlo, como las estadisticas. Las barras en si (vida,
+// energia) no se guardan: se entra con ellas llenas.
+// PEDIDO: "has que la resistencia al principio este en 0": un mundo recien
+// creado empieza en 0; uno de antes de esto, sin el archivo, con la
+// resistencia que da el maximo de energia de 100 que tenia
+// (RESISTENCIA_MUNDO_VIEJO).
+std::string g_barrasMundo;           // de que mundo es lo entrenado que hay en memoria
+std::string g_mundoRecienCreado;     // el que acaba de crear createNewWorld
+void cargarEntrenamiento(const std::string& mundo) {
+    g_barrasMundo = mundo;
+    std::string s;
+    if (FILE* f = fopen(("saves/" + mundo + "/entrenamiento.txt").c_str(), "rb")) {
+        char buf[1024];
+        size_t n;
+        while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && s.size() < 65536) s.append(buf, n);
+        fclose(f);
+    }
+    if (!s.empty()) {
+        g_barras.empezar(0.0f);
+        g_barras.leer(s);
+        g_barras.energia = g_barras.energiaMax();
+    } else {
+        g_barras.empezar(mundo == g_mundoRecienCreado ? 0.0f : BarrasJugador::RESISTENCIA_MUNDO_VIEJO);
+    }
+}
+void guardarEntrenamiento(const std::string& mundo) {
+    if (mundo.empty() || mundo != g_barrasMundo) return;    // nunca lo de otro mundo
+    if (FILE* f = fopen(("saves/" + mundo + "/entrenamiento.txt").c_str(), "wb")) {
+        const std::string s = g_barras.texto();
+        fwrite(s.data(), 1, s.size(), f);
+        fclose(f);
+    }
+}
 // ⭐ AVATAR, GUARDADO PERO SIN USAR. PEDIDO: "elimina la modificacion de
 // Avatar, pero solo guardalo para no usarlo". El editor y su codigo siguen
 // aqui; con esto en false no se entra a el (ni desde el menu principal ni
@@ -1550,16 +1585,47 @@ private:
 // ⭐ EL MODELO REALISTA DEL JUGADOR (ver player/MallaImportada.h). Si existe
 // resourcepacks/Modelos/jugador.vwm se usa en vez del cuerpo procedural; si
 // no, queda el de siempre. Se carga una vez.
+//
+// ⭐ PRECARGA EN UN HILO. PEDIDO: "que mejore ... el tiempo de carga".
+// MEDIDO ([CARGA] "modelo del jugador leido", banco): leer jugador.vwm y atar
+// la malla al esqueleto cuesta 0,6-1,4 s de CPU, y se hacia en el PRIMER
+// cuadro dentro del mundo. Ahora empieza en un hilo al empezar la carga del
+// mundo (precargarModeloImportado) y el primer uso solo espera a que acabe.
+// La carga no toca nada global (solo el archivo y su propia malla); el hilo
+// principal no la mira hasta el join.
+static void marcaDeArranque(const char* paso);   // el cronometro del arranque (mas abajo)
+struct ModeloImportadoConHilo {
+    ModeloJugador::MallaImportada m;
+    std::thread hilo;
+    bool intentado = false;                         // solo desde el hilo principal
+    // Si se sale antes de usarlo, se espera al hilo (si no, std::terminate);
+    // el cuerpo del destructor va antes de destruir la malla.
+    ~ModeloImportadoConHilo() { if (hilo.joinable()) hilo.join(); }
+};
+static ModeloImportadoConHilo& estadoModeloImportado() {
+    static ModeloImportadoConHilo e;
+    return e;
+}
+static void cargarModeloImportado() {
+    estadoModeloImportado().m.cargar(gamePath("resourcepacks/Modelos/jugador.vwm"));
+}
+void precargarModeloImportado() {
+    ModeloImportadoConHilo& e = estadoModeloImportado();   // construido aqui, no en el hilo
+    if (e.intentado || e.hilo.joinable()) return;
+    e.hilo = std::thread(cargarModeloImportado);
+}
 ModeloJugador::MallaImportada& modeloImportado() {
-    static ModeloJugador::MallaImportada m;
-    static bool intentado = false;
-    if (!intentado) {
-        intentado = true;
-        if (m.cargar(gamePath("resourcepacks/Modelos/jugador.vwm")))
-            std::cout << "[JUGADOR] Modelo importado: " << m.base.size() << " vertices, "
-                      << m.indices.size() / 3 << " triangulos" << std::endl;
+    ModeloImportadoConHilo& e = estadoModeloImportado();
+    if (!e.intentado) {
+        e.intentado = true;
+        if (e.hilo.joinable()) e.hilo.join();
+        else cargarModeloImportado();
+        if (e.m.cargada)
+            std::cout << "[JUGADOR] Modelo importado: " << e.m.base.size() << " vertices, "
+                      << e.m.indices.size() / 3 << " triangulos" << std::endl;
+        marcaDeArranque("  modelo del jugador listo (jugador.vwm)");
     }
-    return m;
+    return e.m;
 }
 
 // Las proporciones del esqueleto con el modelo importado: las que encajan
@@ -1590,17 +1656,24 @@ bool prepararCuerpoGPU() {
         { CuerpoGL::T_RUGOSIDAD, "jugador_rugosidad.jpg", 3, true },
     };
     for (const auto& x : T) {
-        int w = 0, h = 0, c = 0;
-        // Sin voltear: las uv del modelo (glTF) tienen el origen arriba, como
-        // la imagen. El motor deja el volteo puesto; se vuelve a dejar asi.
-        stbi_set_flip_vertically_on_load(false);
-        unsigned char* px = stbi_load(gamePath(std::string("resourcepacks/Modelos/") + x.archivo).c_str(), &w, &h, &c, x.canales);
-        stbi_set_flip_vertically_on_load(true);
-        if (!px) { std::cout << "[CUERPO] Falta " << x.archivo << std::endl; return false; }
-        CuerpoGL::subirTextura(x.t, w, h, x.canales, px, x.comprimir);
-        stbi_image_free(px);
+        // ⭐ Con la cache de texturas comprimidas (ver CuerpoGL::CacheTexturas):
+        // solo se decodifica (y el driver comprime) si no esta en la cache.
+        const std::string archivo = gamePath(std::string("resourcepacks/Modelos/") + x.archivo);
+        const bool ok = CuerpoGL::subirTexturaArchivo(x.t, archivo, x.canales, x.comprimir,
+            [&](int& w, int& h) {
+                int c = 0;
+                // Sin voltear: las uv del modelo (glTF) tienen el origen arriba, como
+                // la imagen. El motor deja el volteo puesto; se vuelve a dejar asi.
+                stbi_set_flip_vertically_on_load(false);
+                unsigned char* px = stbi_load(archivo.c_str(), &w, &h, &c, x.canales);
+                stbi_set_flip_vertically_on_load(true);
+                return px;
+            },
+            [](unsigned char* px) { stbi_image_free(px); });
+        if (!ok) { std::cout << "[CUERPO] Falta " << x.archivo << std::endl; return false; }
     }
     estado = 1;
+    marcaDeArranque("  cuerpo del jugador en la GPU (shader y 4 texturas)");
     return true;
 }
 
@@ -14489,25 +14562,18 @@ public:
             if (!e.dibujarIdx) e.dibujarIdx = (PFN_DrawElemInst)get("glDrawElementsInstancedARB");
             e.attrib4f = (PFN_Attrib4f)get("glVertexAttrib4f");
             if (!e.attrib4f) return;
-            const GLuint vs = Render::compilar(GL_VERTEX_SHADER, Cesped::VERTEX_SHADER, "cesped (vertices)");
-            const GLuint fs = vs ? Render::compilar(GL_FRAGMENT_SHADER, Cesped::FRAGMENT_SHADER, "cesped (fragmentos)") : 0;
-            if (!vs || !fs) return;
-            e.prog = Render::pglCreateProgram();
-            Render::pglAttachShader(e.prog, vs);
-            Render::pglAttachShader(e.prog, fs);
-            Render::pglBindAttribLocation(e.prog, A_POS,   "aPos");
-            Render::pglBindAttribLocation(e.prog, A_DATOS, "aDatos");
-            Render::pglBindAttribLocation(e.prog, A_LADO,  "aLado");
-            Render::pglBindAttribLocation(e.prog, A_COLOR, "aColor");
-            Render::pglBindAttribLocation(e.prog, A_INST0, "aInst0");
-            Render::pglBindAttribLocation(e.prog, A_INST1, "aInst1");
-            Render::pglBindAttribLocation(e.prog, A_ANCHO, "aAncho");
-            Render::pglLinkProgram(e.prog);
-            Render::pglDeleteShader(vs);
-            Render::pglDeleteShader(fs);
-            GLint ok = 0;
-            Render::pglGetProgramiv(e.prog, GL_LINK_STATUS, &ok);
-            if (!ok) { std::cout << "[CESPED] No enlaza el programa" << std::endl; return; }
+            // Con la cache de programas (ver Render::programaConCache): antes se
+            // compilaba aqui, en el primer cuadro dentro del mundo.
+            e.prog = Render::programaConCache(Cesped::VERTEX_SHADER, Cesped::FRAGMENT_SHADER, "CESPED", [](GLuint pr) {
+                Render::pglBindAttribLocation(pr, A_POS,   "aPos");
+                Render::pglBindAttribLocation(pr, A_DATOS, "aDatos");
+                Render::pglBindAttribLocation(pr, A_LADO,  "aLado");
+                Render::pglBindAttribLocation(pr, A_COLOR, "aColor");
+                Render::pglBindAttribLocation(pr, A_INST0, "aInst0");
+                Render::pglBindAttribLocation(pr, A_INST1, "aInst1");
+                Render::pglBindAttribLocation(pr, A_ANCHO, "aAncho");
+            });
+            if (!e.prog) return;
             e.niebla.cargar(e.prog);
             e.uTiempo = Render::pglGetUniformLocation(e.prog, "uTiempo");
             e.uAncho  = Render::pglGetUniformLocation(e.prog, "uAncho");
@@ -14595,6 +14661,7 @@ public:
                       << (int)(verdeCostado * 100) << "%; parche en " << (int)msParche << " ms, "
                       << ((e.dibujar && e.divisor) ? "con instancing" : "SIN instancing (una llamada por bloque)")
                       << std::endl;
+            marcaDeArranque("  cesped 3D listo (shader, suelo horneado, parche)");
         }
 
         // ---- Las instancias de este cuadro, repartidas por anillo ----
@@ -14869,23 +14936,15 @@ public:
             e.divisor = (PFN_Divisor)get("glVertexAttribDivisor");
             if (!e.divisor) e.divisor = (PFN_Divisor)get("glVertexAttribDivisorARB");
             if (!e.dibujar || !e.divisor) { std::cout << "[MUSGO] Sin instancing: se queda el musgo del mallador" << std::endl; return; }
-            const GLuint vs = Render::compilar(GL_VERTEX_SHADER, MusgoGPU::VERTEX_SHADER, "musgo (vertices)");
-            const GLuint fs = vs ? Render::compilar(GL_FRAGMENT_SHADER, MusgoGPU::FRAGMENT_SHADER, "musgo (fragmentos)") : 0;
-            if (!vs || !fs) return;
-            e.prog = Render::pglCreateProgram();
-            Render::pglAttachShader(e.prog, vs);
-            Render::pglAttachShader(e.prog, fs);
-            Render::pglBindAttribLocation(e.prog, A_CARA, "aCara");
-            Render::pglBindAttribLocation(e.prog, A_AZAR, "aAzar");
-            Render::pglBindAttribLocation(e.prog, A_I0, "aInst0");
-            Render::pglBindAttribLocation(e.prog, A_I1, "aInst1");
-            Render::pglBindAttribLocation(e.prog, A_I2, "aInst2");
-            Render::pglLinkProgram(e.prog);
-            Render::pglDeleteShader(vs);
-            Render::pglDeleteShader(fs);
-            GLint ok = 0;
-            Render::pglGetProgramiv(e.prog, GL_LINK_STATUS, &ok);
-            if (!ok) { std::cout << "[MUSGO] No enlaza el programa" << std::endl; return; }
+            // Con la cache de programas (ver Render::programaConCache).
+            e.prog = Render::programaConCache(MusgoGPU::VERTEX_SHADER, MusgoGPU::FRAGMENT_SHADER, "MUSGO", [](GLuint pr) {
+                Render::pglBindAttribLocation(pr, A_CARA, "aCara");
+                Render::pglBindAttribLocation(pr, A_AZAR, "aAzar");
+                Render::pglBindAttribLocation(pr, A_I0, "aInst0");
+                Render::pglBindAttribLocation(pr, A_I1, "aInst1");
+                Render::pglBindAttribLocation(pr, A_I2, "aInst2");
+            });
+            if (!e.prog) return;
             e.niebla.cargar(e.prog);
             e.uTiempo = Render::pglGetUniformLocation(e.prog, "uTiempo");
             e.uDias   = Render::pglGetUniformLocation(e.prog, "uDias");
@@ -14900,6 +14959,7 @@ public:
             glBindBuffer(GL_ARRAY_BUFFER, 0);
             e.roto = false; e.listo = true;
             std::cout << "[MUSGO] Listo: " << MusgoGPU::FIBRAS << " fibras por cara, formas y crecimiento en el shader" << std::endl;
+            marcaDeArranque("  musgo listo (shader)");
         }
 
         const float px = g_hojaJugadorX, py = g_hojaJugadorY, pz = g_hojaJugadorZ;
@@ -21955,6 +22015,23 @@ public:
     bool chunkCargadoEn(int x, int z) {
         return getChunk(worldToChunkPos(Vec3((float)x, 0.0f, (float)z)))
                != nullptr;
+    }
+
+    // ⭐ ¿SE PUEDE JUGAR YA? Todos los chunks a `radio` o menos del jugador
+    // estan cargados y con geometria (o dibujables). Es lo que decide el fin
+    // de la pantalla de carga (ver SCREEN_LOADING en main): antes era un
+    // reloj fijo de 10 s.
+    bool alrededorListo(const Vec3& pos, int radio) {
+        const Vec3i c = worldToChunkPos(Vec3(pos.x, 0.0f, pos.z));
+        for (int dx = -radio; dx <= radio; ++dx)
+            for (int dz = -radio; dz <= radio; ++dz) {
+                if (dx * dx + dz * dz > radio * radio) continue;
+                auto it = chunks.find(Vec3i(c.x + dx, c.y, c.z + dz));
+                if (it == chunks.end() || !it->second) return false;
+                if (it->second->batches.empty() && !Streaming::esDibujable(it->second->estado))
+                    return false;
+            }
+        return true;
     }
 
     // Encolar una celda.
@@ -44065,16 +44142,21 @@ void actualizarVidaCuerpo(GameState* state, float dt) {
     // cada cosa, cuanto recarga) estan en la cabecera, con sus tests.
     {
         using namespace BarrasJugador;
-        // Un mundo nuevo: barras llenas. (No se guardan con la partida.)
-        static std::string mundo;
+        // Otro mundo: barras llenas y lo entrenado de ese mundo (lo unico que
+        // se guarda, ver cargarEntrenamiento).
         static float enEsteMundo = 0.0f;
-        if (mundo != state->currentWorldName) {
-            mundo = state->currentWorldName;
-            g_barras.reponer();
+        static double horaAntes = 0.0;
+        if (g_barrasMundo != state->currentWorldName) {
+            cargarEntrenamiento(state->currentWorldName);
             g_desmayo = 0.0f;
             enEsteMundo = 0.0f;
+            horaAntes = g_horaDelMundoSegundos;
         }
         enEsteMundo += dt;
+        // Los dias/noche que pasan, para el desentrenamiento (dormir salta
+        // horas: cuentan; poner la hora atras no descuenta).
+        const double diasPasados = (g_horaDelMundoSegundos - horaAntes) / SEGUNDOS_POR_DIA;
+        horaAntes = g_horaDelMundoSegundos;
         g_desmayo = (std::max)(0.0f, g_desmayo - dt);
         const bool creativo = state->currentGameMode == 1;
         bool corre = false, sigilo = false;
@@ -44126,7 +44208,10 @@ void actualizarVidaCuerpo(GameState* state, float dt) {
         b.sigilo = sigilo;
         b.durmiendo = state->durmiendo;
         b.enSuelo = j.onGround;
-        b.nadando = j.isInWater || enAgua;
+        // Nadando, para la energia, solo en agua honda (2 bloques, ver
+        // MovementConfig "NADAR Y SUMERGIRSE"); vadeando cuenta como andar.
+        // `corre` alli es nadar (el doble toque de W).
+        b.nadando = j.isInWater;
         b.bajoAgua = j.isUnderwater;
         b.enLava = enLava;
         b.golpeando = state->isMining;
@@ -44134,6 +44219,7 @@ void actualizarVidaCuerpo(GameState* state, float dt) {
         b.fuego = fuego;
         b.temperatura = g_temperatura.cuerpo;
         b.creativo = creativo;
+        b.dias = diasPasados > 0.0 ? (float)diasPasados : 0.0f;
         g_barras.avanzar(dt, b);
         if (g_playerController) g_playerController->getState().sinEnergia = !creativo && !g_barras.puedeCorrer();
 
@@ -44165,11 +44251,13 @@ static void renderBarrasJugador(int width, int height, float dt) {
     const float alto = (float)opN(Opciones::BARRAS_ALTO);
     const float paso = alto + (float)opN(Opciones::BARRAS_SEPARACION);
     const float umbral = (float)opN(Opciones::BARRAS_UMBRAL);
-    struct Fila { const char* nombre; float valor; float r, g, b; };
+    // Cada barra llena es su maximo: la energia el suyo, que crece con la
+    // resistencia (80..150, ver player/Barras.h), y lo dice: "87/115".
+    struct Fila { const char* nombre; float valor, maximo; float r, g, b; };
     const Fila filas[3] = {
-        { "VIDA", g_barras.vida, 0.84f, 0.17f, 0.17f },
-        { "RESISTENCIA", g_barras.resistencia, 0.22f, 0.48f, 0.86f },
-        { g_barras.agotado ? "AGOTADO" : "ENERGIA", g_barras.energia, 0.93f, 0.76f, 0.16f },
+        { "VIDA", g_barras.vida, BarrasJugador::MAXIMO, 0.84f, 0.17f, 0.17f },
+        { "RESISTENCIA", g_barras.resistencia, BarrasJugador::RESISTENCIA_MAX, 0.22f, 0.48f, 0.86f },
+        { g_barras.agotado ? "AGOTADO" : "ENERGIA", g_barras.energia, g_barras.energiaMax(), 0.93f, 0.76f, 0.16f },
     };
     static float estela[3] = { 100.0f, 100.0f, 100.0f };
     const float tiempo = (float)glfwGetTime();
@@ -44184,7 +44272,7 @@ static void renderBarrasJugador(int width, int height, float dt) {
     caja(x - 6.0f, 10.0f, x + ancho + 6.0f, 16.0f + 3 * paso + 1.0f);
     for (int i = 0; i < 3; ++i) {
         const Fila& f = filas[i];
-        const float y = 16.0f + i * paso, v = (std::max)(0.0f, (std::min)(100.0f, f.valor));
+        const float y = 16.0f + i * paso, v = (std::max)(0.0f, (std::min)(100.0f, 100.0f * f.valor / f.maximo));
         if (estela[i] < v || !opSi(Opciones::BARRAS_ESTELA)) estela[i] = v;
         else estela[i] = (std::max)(v, estela[i] - 35.0f * dt);
         const float lleno = ancho * v / 100.0f, hasta = ancho * estela[i] / 100.0f;
@@ -44211,7 +44299,9 @@ static void renderBarrasJugador(int width, int height, float dt) {
         // El nombre a la izquierda y los puntos a la derecha. La letra crece
         // con la barra (11 en la de 20 de alto).
         char num[16];
-        std::snprintf(num, sizeof(num), "%d", (int)std::ceil(v - 0.001f));
+        const int puntos = (int)std::ceil((std::max)(0.0f, f.valor) - 0.001f);
+        if (i == 2) std::snprintf(num, sizeof(num), "%d/%d", puntos, (int)std::lround(f.maximo));
+        else std::snprintf(num, sizeof(num), "%d", puntos);
         const float letra = (std::max)(7.0f, alto * 0.55f), ty = y + (alto - letra) / 2.0f;
         const float xn = x + ancho - 6.0f - (float)std::strlen(num) * letra * 0.7f;
         const bool conNombre = opSi(Opciones::BARRAS_NOMBRES), conNumero = opSi(Opciones::BARRAS_NUMEROS);
@@ -51236,6 +51326,7 @@ void aplicarAjustes() {
         mc.proneSpeed      = base.proneSpeed * opF(Opciones::TUMBADO);
         mc.inspeccionSpeed = base.inspeccionSpeed * opF(Opciones::INSPECCION);
         mc.swimSpeed       = base.swimSpeed * opF(Opciones::NADAR);
+        mc.paddleSpeed     = base.paddleSpeed * opF(Opciones::NADAR);   // chapotear, igual
         mc.flySpeed        = base.flySpeed * opF(Opciones::VUELO);
         mc.flySprintSpeed  = base.flySprintSpeed * opF(Opciones::VUELO_RAPIDO);
         mc.ladderSpeed     = base.ladderSpeed * opF(Opciones::ESCALERA);
@@ -54613,6 +54704,7 @@ void dibujarInsigniaDeCuenta(int width, int height) {
 }
 
 static void marcaDeArranque(const char* paso);
+static int g_marcarPrimerCuadroDelMundo = 0;   // cuadros hasta la marca del primer cuadro dentro (ver el swap)
 void renderMainMenu(GameState* state, int screenWidth, int screenHeight, GLFWwindow* window) {
     // Recalcular posiciones de botones según el tamaño actual de la ventana
     initMainMenuButtons(state, screenWidth, screenHeight);
@@ -55958,6 +56050,10 @@ void createNewWorld(GameState* state, float currentTime) {
     std::filesystem::create_directories(worldPath);
 
     state->currentWorldName = worldName;
+    // Un jugador nuevo: resistencia 0 (ver cargarEntrenamiento). Aunque se
+    // llame como uno borrado que siga en memoria.
+    g_mundoRecienCreado = worldName;
+    g_barrasMundo.clear();
     // El nombre que se ve: lo que se escribio, con sus acentos y minusculas.
     // (La carpeta es `worldName`, hecha solo con lo que vale como ruta.)
     const std::string tituloNuevo = WorldName::limpiarTitulo(state->newWorldName).empty()
@@ -56065,7 +56161,10 @@ void loadWorld(GameState* state, int worldIndex, float currentTime) {
         state->currentWorldTitle = state->savedWorlds[worldIndex].name;
 
         // Intentar cargar datos guardados
+        marcaDeArranque("mundo: empieza la carga (loadWorld)");
+        precargarModeloImportado();   // el cuerpo del jugador, en un hilo mientras carga el mundo
         bool hasPlayerData = loadWorldData(state, state->currentWorldName);
+        marcaDeArranque("mundo: datos de la partida leidos (loadWorldData)");
 
         // ⭐⭐⭐ NUEVO: Inicializar tracking de sesión
         state->sessionStartTime = currentTime;
@@ -56664,6 +56763,7 @@ void saveWorld(GameState* state, bool isAutoSave) {
         g_estad.contar(Estadisticas::GUARDADOS);
         guardarEstadisticas(state->currentWorldName);
     }
+    guardarEntrenamiento(state->currentWorldName);    // saves/<mundo>/entrenamiento.txt
     libroGuardarHistorial(state->currentWorldName);   // saves/<mundo>/recetas.txt, si cambio
 
     auto saveStartTime = std::chrono::high_resolution_clock::now();
@@ -59271,9 +59371,11 @@ struct CargaDeArranque {
                 // desde aqui cada textura que llegue tarde los rehace como siempre.
                 g_textureManager->mipmapsPorTandas = false;
                 if (g_textureManager->mipmapsPendientes) g_textureManager->rehacerMipmapsDelArray();
+                if (!enMenu) marcaDeArranque("  fase 3: mipmaps del array");
                 g_prewarmLimite = enMenu ? t0 + segundos : 0.0;
                 prewarmItemTextures();
                 g_prewarmLimite = 0.0;
+                if (!enMenu) marcaDeArranque("  fase 3: iconos de los items (prewarm)");
                 if (g_prewarmFalta) return false;
                 fase = enMenu ? 6 : 4;
             } else if (fase == 4) {
@@ -59311,6 +59413,13 @@ struct CargaDeArranque {
                 marcaDeArranque("texturas y terreno inicial listos (con el menu ya abierto)");
                 return true;
             }
+            // Cada fase que acaba, al cronometro (solo fuera del menu: ahi se
+            // reparte por cuadros y la marca no diria nada).
+            if (fase != faseAntes && !enMenu) {
+                char b[48];
+                snprintf(b, sizeof(b), "  fase %d terminada", faseAntes);
+                marcaDeArranque(b);
+            }
         } while (glfwGetTime() - t0 < segundos);
         return false;
     }
@@ -59322,16 +59431,33 @@ static CargaDeArranque g_cargaDeArranque;
 // ⭐ CUANTO TARDA EN ABRIR. Cada paso del arranque deja su marca en
 // arranque.log (junto al juego): asi se ve DONDE se va el tiempo en vez de
 // suponerlo. Son unas pocas lineas y se reescribe en cada arranque.
+//
+// ⭐ EN MICROSEGUNDOS Y DESDE QUE ARRANCA EL PROCESO. PEDIDO: "que mejore ...
+// el tiempo de carga en microsegundos". Antes contaba con glfwGetTime, que
+// empieza en glfwInit: lo de antes (CRT, log, opciones) no salia. Ahora es
+// steady_clock, que en MSVC es QueryPerformanceCounter (100 ns), con el cero
+// al cargar el .exe. Con VOXELWORLD_BENCH o VW_CARGA=1 cada marca sale
+// ademas en log.txt como "[CARGA]", para comparar corridas del banco.
+static const auto g_relojDelProceso = std::chrono::steady_clock::now();
+static double usDesdeElInicio() {
+    return std::chrono::duration<double, std::micro>(
+        std::chrono::steady_clock::now() - g_relojDelProceso).count();
+}
 static double g_cronoArranqueAntes = 0.0;
 static bool g_cronoArranqueAbierto = false;
 static void marcaDeArranque(const char* paso) {
-    const double t = glfwGetTime();         // cuenta desde glfwInit
+    const double us = usDesdeElInicio();
     if (FILE* f = fopen("arranque.log", g_cronoArranqueAbierto ? "ab" : "wb")) {
-        fprintf(f, "%8.0f ms  (+%6.0f)  %s\n", t * 1000.0, (t - g_cronoArranqueAntes) * 1000.0, paso);
+        fprintf(f, "%11.0f us  (+%10.0f)  %s\n", us, us - g_cronoArranqueAntes, paso);
         fclose(f);
     }
+    static const bool alLog = getenv("VOXELWORLD_BENCH") || getenv("VW_CARGA");
+    if (alLog) {
+        std::cout << "[CARGA] " << (long long)us << " us (+" << (long long)(us - g_cronoArranqueAntes)
+                  << ")  " << paso << std::endl;
+    }
     g_cronoArranqueAbierto = true;
-    g_cronoArranqueAntes = t;
+    g_cronoArranqueAntes = us;
 }
 
 int main() {
@@ -59348,6 +59474,7 @@ int main() {
     // ⭐ INSTALAR SIGNAL HANDLERS PARA GUARDADO DE EMERGENCIA
     setupSignalHandlers();
 
+    marcaDeArranque("proceso: CRT, log, opciones y señales");
     if (!glfwInit()) {
         fatalError("Voxel World - Error al iniciar",
                    "No se pudo inicializar GLFW.\n"
@@ -59383,6 +59510,17 @@ int main() {
         int a = 0, b = 0;
         if (sscanf(v, "%dx%d", &a, &b) == 2 && a >= 320 && b >= 240) { anchoVentana = a; altoVentana = b; }
     }
+    marcaDeArranque("glfwInit");
+    // ⭐ EL DISPOSITIVO DE AUDIO SE ABRE EN PARALELO. PEDIDO: "que mejore ... el
+    // tiempo de carga". MEDIDO ([CARGA] "mezclador (waveOutOpen)", banco):
+    // waveOutOpen tarda 0,22-0,65 s, todo espera del sistema de audio, en el
+    // hilo principal antes del menu. Ahora corre mientras se crea la ventana y
+    // se compilan los shaders; se recoge (join) donde antes se llamaba. Nadie
+    // toca g_audioMixer hasta ahi (no hay sonidos antes del menu).
+    struct HiloQueSeUne { std::thread t; ~HiloQueSeUne() { if (t.joinable()) t.join(); } };
+    bool audioAbierto = false;
+    HiloQueSeUne hiloAudio;
+    hiloAudio.t = std::thread([&audioAbierto] { audioAbierto = g_audioMixer.init(); });
     GLFWwindow* window = glfwCreateWindow(anchoVentana, altoVentana, "Voxel World - Sandbox Infinito", NULL, NULL);
     if (!window) {
         fatalError("Voxel World - Error al iniciar",
@@ -59434,6 +59572,7 @@ int main() {
         }
     }
 
+    marcaDeArranque("ventana y contexto GL (glfwCreateWindow + icono)");
     glfwMakeContextCurrent(window);
     TiempoGPU::iniciar([](const char* n) { return (void*)glfwGetProcAddress(n); });
 
@@ -59462,6 +59601,7 @@ int main() {
     // VBO OPTIMIZATION: Cargar extensiones de VBO
     std::cout << "Cargando extensiones VBO..." << std::endl;
     loadVBOFunctions();
+    marcaDeArranque("funciones GL");
 
     // ========================================================================
     // ⭐ EL CAMINO MODERNO DEL TERRENO: ARRAY DE TEXTURAS + SHADER
@@ -59479,6 +59619,7 @@ int main() {
             if (!g_progMacizo.valido()) g_progMacizo = g_progConRecorte;   // por si acaso: el de siempre
             g_progTerreno = g_progConRecorte;
         }
+        marcaDeArranque("shaders del terreno (compilar y enlazar)");
         if (g_progTerreno.valido()) {
             std::cout << "[TERRENO] Shader de terreno listo." << std::endl;
         } else {
@@ -59548,7 +59689,7 @@ int main() {
 
     // Inicializar TextureManager (debe hacerse DESPUÉS de crear contexto OpenGL)
     std::cout << "Inicializando sistema de texturas..." << std::endl;
-    marcaDeArranque("ventana, OpenGL y shaders");
+    marcaDeArranque("deteccion del hardware (glGetString, RAM, perfil)");
     g_textureManager = new TextureManager();
     // El array de texturas ANTES de cargar nada: asi cada textura que se
     // cargue se copia a su capa sobre la marcha (ver registrarCapa).
@@ -59640,7 +59781,10 @@ int main() {
 
         // ---- AUDIO ----
         // Si el dispositivo no abre, el juego sigue sin sonido (no es fatal).
-        if (g_audioMixer.init()) {
+        marcaDeArranque("controlador de personaje y opciones");
+        if (hiloAudio.t.joinable()) hiloAudio.t.join();   // abierto en paralelo (ver glfwInit)
+        if (audioAbierto) {
+            marcaDeArranque("mezclador (espera al hilo de waveOutOpen)");
             g_audioMixer.setMasterVolume(0.85f);   // con el limitador suave del mezclador
             // La musica: las piezas de sounds/Music, barajadas distinto cada vez.
             g_musica.iniciar(gamePath("sounds/Music"), (uint32_t)time(nullptr));
@@ -60009,6 +60153,8 @@ int main() {
     float benchFijoYaw = 0.0f, benchFijoPitch = 0.0f;
     Vec3i grifoK(0, -1, 0);   // escena 'K': donde esta el grifo (y < 0: ninguno)
     double grifoHasta = 0.0;   // hasta cuando repone (glfwGetTime)
+    Vec3i pozoP(0, -1, 0);    // escena 'P': lo alto del pozo (y < 0: ninguno)
+    int pozoFondoP = 0;
     // VOXELWORLD_BENCH_FOTO_SEG=N: a los N segundos en vez de a los 17 (el arranque
     // se come casi todos: a los 17 el mundo apenas ha empezado a cargar).
     const double benchFotoSeg = getenv("VOXELWORLD_BENCH_FOTO_SEG") ? atof(getenv("VOXELWORLD_BENCH_FOTO_SEG")) : 17.0;
@@ -60180,6 +60326,37 @@ int main() {
                     std::cout << std::endl;
                 }
             }
+            // La escena 'P': el perfil del agua del pozo al log cada 2 s (columna
+            // por columna del corte central: '#' piedra, '.' aire, 1-8 el nivel).
+            if (pozoP.y > 0 && g_gameState) {
+                static double ultimoPozo = 0.0;
+                if (glfwGetTime() - ultimoPozo > 2.0) {
+                    ultimoPozo = glfwGetTime();
+                    std::string perfil;
+                    for (int y = pozoP.y + 1; y > pozoFondoP; --y) {
+                        for (int dx = -1; dx <= 3; ++dx) {
+                            const BlockType b = g_gameState->world.getBlock(pozoP.x + dx, y, pozoP.z);
+                            const int v = Compuesto::Agua::esAgua(b) || b == BLOCK_WATER ? Compuesto::Agua::volumenDe(b) : -1;
+                            perfil += b == BLOCK_AIR ? '.' : (v < 0 ? '#' : (char)('0' + (v + 31) / 32));
+                        }
+                        perfil += '|';
+                    }
+                    // Y el volumen total (de 256 por celda): el lago, el pozo y todo alrededor.
+                    long long enLago = 0, enPozo = 0, fuera = 0;
+                    for (int dx = -14; dx <= 17; ++dx)
+                        for (int dz = -14; dz <= 14; ++dz)
+                            for (int y = pozoFondoP - 30; y <= pozoP.y + 2; ++y) {
+                                const BlockType b = g_gameState->world.getBlock(pozoP.x + dx, y, pozoP.z + dz);
+                                if (!(Compuesto::Agua::esAgua(b) || b == BLOCK_WATER)) continue;
+                                const int v = Compuesto::Agua::volumenDe(b);
+                                if (dx >= 2 && dx <= 6 && dz >= -2 && dz <= 2 && y >= pozoP.y - 1) enLago += v;
+                                else if (dx >= -1 && dx <= 1 && dz >= -4 && dz <= 2 && y > pozoFondoP) enPozo += v;
+                                else fuera += v;
+                            }
+                    perfil = "lago=" + std::to_string(enLago) + " pozo=" + std::to_string(enPozo) + " fuera=" + std::to_string(fuera) + " " + perfil;
+                    std::cout << "[POZO] t=" << glfwGetTime() << " " << perfil << std::endl;
+                }
+            }
             // El grifo de la escena 'K': repone el agua de origen cada 0,5 s.
             // (Solo los primeros 20 s: un grifo sin fin inunda la plataforma y el banco
             // acaba midiendo la inundacion, no la cascada.)
@@ -60282,6 +60459,45 @@ int main() {
                         benchFijoPitch = -22.0f;
                         benchFijoHasta = glfwGetTime() + 60.0;
                         benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 14.0);
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'P') {
+                        // ⭐ LA CAIDA ALTA (2026-12-15). PEDIDO: "cuando cae de gran altura,
+                        // toma esta figura, y no debe ser asi" (la captura: el agua que cae
+                        // por un pozo hondo se abria en ESCALERA). Una torre de piedra de 36
+                        // de alto con un pozo de 3 x 5 abierto por delante (z-) y un lago de
+                        // 5 x 5 x 2 arriba que vierte por el borde del pozo; un grifo repone
+                        // el lago. VOXELWORLD_BENCH_LADO=0: la foto desde delante; =1: desde
+                        // arriba, mirando al fondo del pozo como en la captura.
+                        World& w = g_gameState->world;
+                        const int cx = bx + 10, cz = bz, yb = by - 24, yt = by + 12;
+                        for (int dx = -4; dx <= 7; ++dx)
+                            for (int dz = -4; dz <= 4; ++dz)
+                                for (int y = yb; y <= yt + 3; ++y) {
+                                    const bool pozo = dx >= -1 && dx <= 1 && dz >= -2 && dz <= 2 && y > yb;
+                                    const bool frente = dx >= -1 && dx <= 1 && dz < -2 && y > yb + 8;   // la ranura (z-), con un pretil abajo
+                                    const bool lago = dx >= 2 && dx <= 6 && dz >= -2 && dz <= 2 && y >= yt - 1;
+                                    const bool encima = y > yt;
+                                    w.setBlock(cx + dx, y, cz + dz, (pozo || frente || lago || encima) ? BLOCK_AIR : BLOCK_STONE);
+                                }
+                        for (int dx = 2; dx <= 6; ++dx)
+                            for (int dz = -2; dz <= 2; ++dz)
+                                for (int y = yt - 1; y <= yt; ++y) w.setBlock(cx + dx, y, cz + dz, Compuesto::Agua::nuevo(Compuesto::Agua::LLENA));
+                        for (int dz = -2; dz <= 2; ++dz) w.notifyWaterPlaced(cx + 2, yt, cz + dz);
+                        grifoK = Vec3i(cx + 6, yt, cz);
+                        grifoHasta = glfwGetTime() + 30.0;
+                        pozoP = Vec3i(cx, yt, cz);
+                        pozoFondoP = yb;
+                        const int lado = getenv("VOXELWORLD_BENCH_LADO") ? atoi(getenv("VOXELWORLD_BENCH_LADO")) : 0;
+                        if (lado == 1) {
+                            benchFijoPos = Vec3((float)cx - 3.0f, (float)yt + 7.0f, (float)cz + 0.5f);
+                            benchFijoYaw = 270.0f;
+                            benchFijoPitch = -68.0f;
+                        } else {
+                            benchFijoPos = Vec3((float)cx + 1.0f, (float)yt - 14.0f, (float)cz - 22.0f);
+                            benchFijoYaw = 180.0f;
+                            benchFijoPitch = 8.0f;
+                        }
+                        benchFijoHasta = glfwGetTime() + 60.0;
+                        benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 8.0);
                     } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'V') {
                         // LA VEGETACION 3D (2026-12-13): una explanada de pasto en
                         // alto (lejos del agua), una fila de flores de las cuatro
@@ -61062,8 +61278,38 @@ int main() {
                 }
             }
 
+            // ⭐ LA PANTALLA DE CARGA TERMINA CUANDO EL MUNDO ESTA LISTO, NO A
+            // LOS 10 SEGUNDOS. PEDIDO: "que mejore ... el tiempo de carga".
+            //
+            // Antes se salia SOLO por reloj (loadingDuration = 10 s). Y con un
+            // mundo guardado (spawnFound ya es true al cargar) en esos 10 s no
+            // se cargaba NADA: updateChunks solo corria en la rama de arriba,
+            // la del mundo nuevo. O sea, diez segundos mirando el reloj de
+            // arena para entrar despues a un mundo vacio que empezaba a
+            // cargarse en ese momento.
+            //
+            // Ahora, con el sitio ya decidido, se cargan los chunks durante la
+            // pantalla y se entra en cuanto el jugador tiene debajo y alrededor
+            // (radio 2: 13 chunks) chunks con geometria. Los 10 s quedan como
+            // tope. VW_CARGA_FIJA=1 deja el comportamiento de antes (para
+            // comparar en el mismo .exe).
+            // MEDIDO (banco, mediana de 3, mismo .exe con y sin VW_CARGA_FIJA): la
+            // pantalla de carga dura ~10,0 s -> ~3,4 s; fin de la carga contado
+            // desde que arranca el proceso, 11,1 s -> 4,0 s.
+            static const bool cargaFija = getenv("VW_CARGA_FIJA") != nullptr;
+            bool mundoListo = false;
+            if (!cargaFija && g_gameState->spawnFound) {
+                g_gameState->world.updateChunks(g_gameState->player.position,
+                                                g_gameState->player.position, deltaTime);
+                mundoListo = elapsed >= 0.25f &&
+                             g_gameState->world.alrededorListo(g_gameState->player.position, 2);
+            }
+
             // Después de la duración de carga, cambiar al juego
-            if (elapsed >= g_gameState->loadingDuration) {
+            if (elapsed >= g_gameState->loadingDuration || mundoListo) {
+                marcaDeArranque(mundoListo ? "mundo: chunks de alrededor listos, fin de la pantalla de carga"
+                                           : "mundo: fin de la pantalla de carga (tope de 10 s)");
+                g_marcarPrimerCuadroDelMundo = 2;   // este cuadro aun pinta la pantalla de carga
                 std::cout << "Carga completada! Iniciando juego..." << std::endl;
 
                 // ⭐⭐⭐ NUEVO: En modo creativo, llenar inventario con todos los bloques
@@ -65874,6 +66120,11 @@ int main() {
                 const auto tSwap = std::chrono::high_resolution_clock::now();
                 TiempoGPU::marca(10);
                 glfwSwapBuffers(window);
+                if (g_marcarPrimerCuadroDelMundo > 0 && g_gameState &&
+                    g_gameState->screenState == SCREEN_IN_GAME &&
+                    --g_marcarPrimerCuadroDelMundo == 0) {
+                    marcaDeArranque("mundo: primer cuadro dentro del mundo (tras el swap)");
+                }
                 TiempoGPU::finCuadro();
                 TiempoGPU::marca(0);
                 swap_ms = std::chrono::duration<double, std::milli>(

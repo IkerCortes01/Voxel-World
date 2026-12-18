@@ -37229,6 +37229,26 @@ public:
     }
 };
 
+// El mundo visto por los colibries (fauna/Colibri.h). A nivel de archivo porque
+// lo usan su actualizacion (actualizarFauna) y el GENERADOR del creativo, que
+// suelta uno a mano (placeBlock).
+struct AdaptadorColibri : Colibries::IMundo {
+    World* w = nullptr; TerrainGen::WorldGeneratorAAA* g = nullptr;
+    BlockType bloque(int x, int y, int z) const override { return w->getBlock(x, y, z); }
+    bool cargado(int x, int z) const override {
+        Chunk* c = w->getChunk(w->worldToChunkPos(Vec3((float)x, 0.0f, (float)z)));
+        return c != nullptr && c->isGenerated;
+    }
+    int sueloEn(int x, int z) const override {
+        const int h = g ? g->GetTerrainHeight(x, z) : 64;
+        for (int y = h + 14; y > h - 24 && y > 0; --y)
+            if (Colibries::solido(w->getBlock(x, y, z))) return y;
+        return -1;
+    }
+    // El habitat de cada especie (tabla de fauna/Colibri.h).
+    int bioma(int x, int z) const override { return g ? (int)g->GetBiomeAt(x, z) : -1; }
+};
+
 struct GameState {
     Player player;
     World world;
@@ -38092,22 +38112,7 @@ struct GameState {
         // de colibri". Aparecen solos junto a flores abiertas, de dia; comen,
         // defienden su mancha, huyen del jugador y pasan la noche en torpor.
         {
-            struct AdaptadorColibri : Colibries::IMundo {
-                World* w; TerrainGen::WorldGeneratorAAA* g;
-                BlockType bloque(int x, int y, int z) const override { return w->getBlock(x, y, z); }
-                bool cargado(int x, int z) const override {
-                    Chunk* c = w->getChunk(w->worldToChunkPos(Vec3((float)x, 0.0f, (float)z)));
-                    return c != nullptr && c->isGenerated;
-                }
-                int sueloEn(int x, int z) const override {
-                    const int h = g ? g->GetTerrainHeight(x, z) : 64;
-                    for (int y = h + 14; y > h - 24 && y > 0; --y)
-                        if (Colibries::solido(w->getBlock(x, y, z))) return y;
-                    return -1;
-                }
-                // El habitat de cada especie (tabla de fauna/Colibri.h).
-                int bioma(int x, int z) const override { return g ? (int)g->GetBiomeAt(x, z) : -1; }
-            } adC;
+            AdaptadorColibri adC;   // (arriba, a nivel de archivo: tambien lo usa el generador)
             adC.w = &world; adC.g = gen;
             // El dia del ano para las migratorias (el juego no tiene estaciones:
             // ver Colibries::diaDelAnoDeJuego). VOXELWORLD_DIA_DEL_ANO lo fija (pruebas).
@@ -42053,6 +42058,126 @@ void dibujarIconoDePieza(BlockType pieza, float cx, float cy, float size) {
     glDisable(GL_TEXTURE_2D);
 }
 
+// ============================================================================
+// ⭐ LOS COLIBRIES: SU ATLAS Y EL ICONO DE SUS HUEVOS DE SPAWN
+// ============================================================================
+// El atlas (PNG) de un colibri como textura de OpenGL. Lo usan el dibujo de
+// los colibries del mundo y el icono de sus huevos del creativo.
+GLuint cargarAtlasColibri(const std::string& ruta) {
+    int w = 0, h = 0, c = 0;
+    stbi_set_flip_vertically_on_load(true);    // uv del OBJ: origen abajo
+    unsigned char* px = stbi_load(ruta.c_str(), &w, &h, &c, 4);
+    if (!px) return 0;
+    GLuint t = 0;
+    glGenTextures(1, &t);
+    glBindTexture(GL_TEXTURE_2D, t);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (Render::pglGenerateMipmap) Render::pglGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    Render::pglGenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    if (g_textureManager) g_textureManager->invalidateBindCache(t);
+    stbi_image_free(px);
+    return t;
+}
+
+// El icono del huevo de un colibri (PEDIDO 2026-12-17): el MACHO de la especie,
+// posado, de tres cuartos, con su atlas -- como el pecari, el icono ES el animal.
+//
+// Los colibries no viven en el cache de mallas de la fauna (Fauna::CacheMallas:
+// son OBJ con atlas, no mallas generadas), asi que su icono se arma aqui y se
+// guarda la PRIMERA vez: los triangulos ya girados, encajados en el cuadro y
+// ORDENADOS DE ATRAS ADELANTE. Cada cuadro solo se emiten (unos 900
+// triangulos); sin depth test, el orden pinta bien el ala del otro lado.
+void dibujarIconoColibri(int especie, float cx, float cy, float tam) {
+    struct Icono { int estado = 0; GLuint tex = 0; std::vector<float> v; };   // x,y,u,v,luz por vertice
+    static std::vector<Icono> cache;
+    if (especie <= 0 || especie >= Colibries::numEspecies()) return;
+    if (cache.size() < (size_t)Colibries::numEspecies()) cache.resize((size_t)Colibries::numEspecies());
+    Icono& I = cache[(size_t)especie];
+    if (I.estado == 0) {
+        I.estado = -1;
+        const Colibries::Especie& E = Colibries::especieDe(especie);
+        const std::string base = gamePath(std::string("resourcepacks/Modelos/Animales/") + E.carpeta + "/");
+        Colibries::Malla M;
+        if (Colibries::cargarObj(base + E.mallas[Colibries::P_PERCHADO], M) && M.triangulos() > 0 &&
+            (I.tex = cargarAtlasColibri(base + E.macho.atlas)) != 0) {
+            const float ry = UI::ICONO_GIRO_Y_GRADOS * 3.14159265f / 180.0f;
+            const float rx = UI::ICONO_GIRO_X_GRADOS * 3.14159265f / 180.0f;
+            const float cY = std::cos(ry), sY = std::sin(ry), cX = std::cos(rx), sX = std::sin(rx);
+            const size_t nt = M.triangulos();
+            std::vector<float> p(nt * 3 * 6);   // x, y, z (pantalla), u, v, luz
+            float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+            for (size_t iv = 0; iv < nt * 3; ++iv) {
+                const float* v = &M.v[iv * 5];
+                const float xa = v[0] * cY + v[2] * sY, za = -v[0] * sY + v[2] * cY;
+                const float yb = v[1] * cX - za * sX, zb = v[1] * sX + za * cX;
+                float luz = 0.85f;
+                if (M.n.size() == nt * 9) {
+                    const float* n = &M.n[iv * 3];
+                    const float nxa = n[0] * cY + n[2] * sY, nza = -n[0] * sY + n[2] * cY;
+                    const float nyb = n[1] * cX - nza * sX, nzb = n[1] * sX + nza * cX;
+                    // las tarjetas (alas, cola) se ven por las dos caras: |d|
+                    const float d = std::fabs(nxa * UI::ICONO_LUZ_X + nyb * UI::ICONO_LUZ_Y + nzb * UI::ICONO_LUZ_Z);
+                    luz = 1.0f - UI::ICONO_CONTRASTE * (1.0f - (std::min)(1.0f, d));
+                }
+                float* o = &p[iv * 6];
+                o[0] = xa; o[1] = yb; o[2] = zb; o[3] = v[3]; o[4] = v[4]; o[5] = luz;
+                x0 = (std::min)(x0, xa); x1 = (std::max)(x1, xa); y0 = (std::min)(y0, yb); y1 = (std::max)(y1, yb);
+            }
+            const float mayor = (std::max)(x1 - x0, y1 - y0);
+            const float esc = mayor > 1e-6f ? 0.86f / mayor : 1.0f;    // 14 % de aire
+            const float mx = (x0 + x1) * 0.5f, my = (y0 + y1) * 0.5f;
+            std::vector<std::pair<float, uint32_t>> orden;
+            orden.reserve(nt);
+            for (size_t t = 0; t < nt; ++t) {
+                if (!M.borron.empty() && M.borron[t]) continue;
+                orden.push_back({ p[t * 18 + 2] + p[t * 18 + 8] + p[t * 18 + 14], (uint32_t)t });
+            }
+            // +Z de pantalla mira al jugador (glOrtho): primero lo de atras.
+            std::sort(orden.begin(), orden.end());
+            I.v.reserve(orden.size() * 15);
+            for (const auto& o : orden)
+                for (int k = 0; k < 3; ++k) {
+                    const float* q = &p[(o.second * 3 + k) * 6];
+                    I.v.push_back((q[0] - mx) * esc); I.v.push_back((q[1] - my) * esc);
+                    I.v.push_back(q[3]); I.v.push_back(q[4]); I.v.push_back(q[5]);
+                }
+            I.estado = 1;
+        }
+        std::cout << "[COLIBRI] icono de " << E.id << (I.estado == 1 ? ": listo" : ": FALTA su malla o su atlas") << std::endl;
+    }
+    if (I.estado != 1) return;
+    const bool teniaDepth = glIsEnabled(GL_DEPTH_TEST), teniaCull = glIsEnabled(GL_CULL_FACE);
+    const bool teniaAlfa = glIsEnabled(GL_ALPHA_TEST), teniaTex = glIsEnabled(GL_TEXTURE_2D);
+    GLint modoEnv = GL_MODULATE;
+    glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, &modoEnv);
+    glDisable(GL_DEPTH_TEST);
+    glDisable(GL_CULL_FACE);
+    glEnable(GL_TEXTURE_2D);
+    glBindTexture(GL_TEXTURE_2D, I.tex);
+    if (g_textureManager) g_textureManager->invalidateBindCache(I.tex);
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    glEnable(GL_ALPHA_TEST);
+    glAlphaFunc(GL_GREATER, 0.5f);
+    glBegin(GL_TRIANGLES);
+    for (size_t i = 0; i + 4 < I.v.size(); i += 5) {
+        const float* q = &I.v[i];
+        glColor4f(q[4], q[4], q[4], 1.0f);
+        glTexCoord2f(q[2], q[3]);
+        // Y de pantalla crece hacia abajo: por eso el signo menos.
+        glVertex2f(cx + q[0] * tam, cy - q[1] * tam);
+    }
+    glEnd();
+    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+    glAlphaFunc(GL_GREATER, 0.1f);   // el umbral de siempre de la interfaz
+    glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, modoEnv);
+    if (!teniaAlfa) glDisable(GL_ALPHA_TEST);
+    if (!teniaTex) glDisable(GL_TEXTURE_2D);
+    if (teniaCull) glEnable(GL_CULL_FACE);
+    if (teniaDepth) glEnable(GL_DEPTH_TEST);
+}
+
 void drawItemIcon(BlockType blockType, float cx, float cy, float size) {
     if (blockType == BLOCK_AIR) return;
     if (Formas::esPieza(blockType)) { dibujarIconoDePieza(blockType, cx, cy, size); return; }
@@ -42069,6 +42194,11 @@ void drawItemIcon(BlockType blockType, float cx, float cy, float size) {
     //
     // El cadaver usa el mismo modelo, tumbado sobre el costado: se distingue
     // del huevo a simple vista y sigue siendo el animal.
+    // Los de los colibries: el modelo 3D del macho de su especie (OBJ + atlas).
+    if (esHuevoDeColibri(blockType)) {
+        dibujarIconoColibri(Colibries::buscarEspecie(especieDeHuevoColibri(blockType)), cx, cy, size);
+        return;
+    }
     if (esHuevoDeSpawn(blockType) || blockType == BLOCK_CADAVER_PECARI) {
         static Fauna::CacheMallas cacheIconos;
         UI::dibujarIconoAnimal3D(cacheIconos,
@@ -45840,6 +45970,9 @@ bool isPlaceableItem(BlockType type) {
         // pecari no llegaria a aparecer nunca. Su uso real se maneja en
         // placeBlock(), ANTES de llegar a esta comprobacion.
         case BLOCK_HUEVO_PECARI:
+        case BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI:
+        case BLOCK_HUEVO_COLIBRI_PICO_ANCHO:
+        case BLOCK_HUEVO_COLIBRI_BERILO:
             return false;
 
         // El cadaver tampoco: se tira con Q y cae como ragdoll.
@@ -46256,6 +46389,50 @@ void placeBlock(GameState* state) {
     // columna XZ del punto apuntado y el propio mundo decide la altura
     // (soltarUno consulta alturaSuelo), que es lo mismo que hacen las manadas
     // naturales al aparecer.
+    // ========================================================================
+    // ⭐ LOS HUEVOS DE COLIBRI: SOLTAR UNO (PEDIDO 2026-12-17)
+    // ========================================================================
+    // Como el del pecari, pero un colibri no se apoya en el suelo: nace EN EL
+    // AIRE donde se apunta (la celda libre pegada a la cara, como un bloque)
+    // o, si la mira no toca nada a 5 bloques, a dos bloques delante de los
+    // ojos. Cierne un segundo mirando al jugador y luego se va a su posadero:
+    // desde ahi es uno normal (Colibries::Mundo::soltar).
+    //
+    // Va ANTES del huevo del pecari: aquel sale si no hay pecaries cargados.
+    if (esHuevoDeColibri(selectedBlock)) {
+        const int especie = Colibries::buscarEspecie(especieDeHuevoColibri(selectedBlock));
+        if (especie <= 0) return;
+        const Vec3 ori = ojoDelJugador(state->player);
+        const Vec3 dir = state->player.getForward();
+        RaycastResult r = raycastBlock(state->world, ori, dir, 5.0f);
+        float sx, sy, sz;
+        if (r.hit) {
+            sx = (float)r.previousPos.x + 0.5f;
+            sy = (float)r.previousPos.y + 0.5f;
+            sz = (float)r.previousPos.z + 0.5f;
+        } else {
+            sx = ori.x + dir.x * 2.0f;
+            sy = ori.y + dir.y * 2.0f;
+            sz = ori.z + dir.z * 2.0f;
+        }
+        AdaptadorColibri ad;
+        ad.w = &state->world;
+        ad.g = state->world.getWorldGen();
+        const float yaw = std::atan2(ori.x - sx, ori.z - sz);   // mirando al jugador
+        const int id = state->colibries.soltar(ad, especie, sx, sy, sz, yaw, ori.x, ori.z);
+        if (id >= 0) {
+            const Colibries::Ave& a = state->colibries.aves[(size_t)id];
+            std::cout << "[Huevo] Colibri " << Colibries::especieDe(especie).id << (a.macho ? " macho" : " hembra")
+                      << " en (" << sx << ", " << sy << ", " << sz << ")" << std::endl;
+            state->inventory.consumeSelected();
+            state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
+        } else {
+            // Ya hay los que caben (Colibries::MAX_VIVOS): no se gasta el huevo.
+            std::cout << "[Huevo] Ya hay " << Colibries::MAX_VIVOS << " colibries: no cabe otro" << std::endl;
+        }
+        return;
+    }
+
     if (esHuevoDeSpawn(selectedBlock)) {
 
         // Sin fauna cargada no hay donde meterlo. Pasa si el mundo aun no
@@ -60441,6 +60618,22 @@ int main() {
                     glfwSetInputMode(window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
                 }
             }
+            // VOXELWORLD_BENCH_SOLTAR=id (2026-12-17): a los 14 s pone ese huevo de
+            // spawn en la mano y lo USA (placeBlock, el mismo camino que el clic
+            // derecho): para la foto de un colibri recien soltado.
+            {
+                static bool soltarHecho = false;
+                const char* bs = getenv("VOXELWORLD_BENCH_SOLTAR");
+                if (bs && !soltarHecho && g_gameState && g_gameState->screenState == SCREEN_IN_GAME &&
+                    glfwGetTime() - benchInicio > 14.0) {
+                    soltarHecho = true;
+                    InventorySlot& s = g_gameState->inventory.slots[(size_t)g_gameState->inventory.selectedSlot];
+                    s.blockType = (BlockType)atoi(bs);
+                    s.count = 2;
+                    g_gameState->placeCooldown = 0.0f;
+                    placeBlock(g_gameState);
+                }
+            }
             // VOXELWORLD_BENCH_RECETAS=1: a los 14 s abre el inventario con el
             // libro de recetas abierto (para la foto). =2 ademas da por
             // crafteados el hilo de ixtle y el hacha de pedernal (el
@@ -62140,6 +62333,11 @@ int main() {
                     // Y el cadaver, para poder tirarlo y probar el ragdoll
                     // sin tener que cazar un pecari antes.
                     ponerEnCreativo(BLOCK_CADAVER_PECARI);
+                    // Los huevos de los colibries (2026-12-17): uno por especie de la
+                    // tabla; el icono es el macho de cada una.
+                    ponerEnCreativo(BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI);
+                    ponerEnCreativo(BLOCK_HUEVO_COLIBRI_PICO_ANCHO);
+                    ponerEnCreativo(BLOCK_HUEVO_COLIBRI_BERILO);
 
                     // ⭐ LOS 5000 DE LA QUIMICA, al final: elementos,
                     // compuestos y aleaciones, en el orden de su rango.
@@ -64151,23 +64349,7 @@ int main() {
                 };
                 static std::vector<RecursosColibri> recursos;
                 if (recursos.size() < (size_t)Colibries::numEspecies()) recursos.resize((size_t)Colibries::numEspecies());
-                auto cargarAtlas = [](const std::string& ruta) -> GLuint {
-                    int w = 0, h = 0, c = 0;
-                    stbi_set_flip_vertically_on_load(true);    // uv del OBJ: origen abajo
-                    unsigned char* px = stbi_load(ruta.c_str(), &w, &h, &c, 4);
-                    if (!px) return 0;
-                    GLuint t = 0;
-                    glGenTextures(1, &t);
-                    glBindTexture(GL_TEXTURE_2D, t);
-                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-                    if (Render::pglGenerateMipmap) Render::pglGenerateMipmap(GL_TEXTURE_2D);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                                    Render::pglGenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                    if (g_textureManager) g_textureManager->invalidateBindCache(t);
-                    stbi_image_free(px);
-                    return t;
-                };
+                auto cargarAtlas = [](const std::string& ruta) -> GLuint { return cargarAtlasColibri(ruta); };
                 auto preparar = [&](int id) -> RecursosColibri& {
                     RecursosColibri& R = recursos[(size_t)id];
                     if (R.estado != 0) return R;

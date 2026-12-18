@@ -413,6 +413,7 @@ struct Ave {
     uint32_t azar;
     float fase;              // de aleteo y balanceo, para que no vayan al unisono
     bool vivo = true;
+    float calma = 0;           // s sin asustarse del jugador (el recien soltado a mano)
     uint8_t especie = 0;     // indice en la tabla de especies
     bool macho = true;
     int8_t tramosCaza = 0;   // quiebros que le quedan a la salida de caza
@@ -593,6 +594,54 @@ public:
         cambiar(aves[(size_t)m], CORTEJO, dur);
     }
 
+    // ⭐ EL GENERADOR DEL CREATIVO (PEDIDO 2026-12-17: "anade el generador de
+    // colibri"): suelta un colibri de la especie en (x, y, z), mirando con
+    // `yaw` (hacia el jugador, que esta en jx, jz). Devuelve su indice, o -1 si ya hay MAX_VIVOS
+    // (como el generador natural: no se pasa del tope) o la especie no existe.
+    //
+    // Es uno NORMAL desde el primer cuadro: sexo al azar con la fraccionMachos
+    // de su especie, su posadero buscado como el de los que nacen solos, y la
+    // IA de siempre. Se queda un segundo cerniendo donde lo soltaron (mirando
+    // al jugador) y luego se va a su posadero; de ahi, a buscar flores.
+    //
+    // DOS AJUSTES para que eso se vea (sin ellos huia en el primer cuadro: el
+    // jugador asusta a menos de 3 bloques y lo suelta a 2):
+    //   - 2 s de CALMA: no se asusta mientras cierne y se aparta;
+    //   - su posadero se busca ~5 bloques MAS ALLA, en la linea jugador->ave:
+    //     si no, se posaba junto al jugador, huia, volvia... sin fin.
+    //
+    // SIN FLORES NO DESAPARECE: la regla "sin flor no hay colibri" es solo del
+    // GENERADOR natural (donde aparecen). A los vivos solo los retira la
+    // distancia (RADIO_VIDA), lo no cargado y, a los migratorios fuera de
+    // temporada, la distancia de 20 bloques. Un soltado a mano en un llano sin
+    // flores explora, se posa y, de noche, entra en torpor como cualquiera.
+    int soltar(const IMundo& m, int especie, float x, float y, float z, float yaw, float jx, float jz) {
+        if ((int)aves.size() >= MAX_VIVOS) return -1;
+        if (especie <= 0 || especie >= numEspecies()) return -1;
+        const Especie& E = especieDe(especie);
+        Ave a;
+        a.azar = semilla() | 1u;
+        a.fase = (float)(semilla() % 628u) * 0.01f;
+        a.especie = (uint8_t)especie;
+        a.macho = a.r01() < E.fraccionMachos;
+        a.ident = siguienteIdent++;
+        float lx = x - jx, lz = z - jz;
+        const float ll = std::sqrt(lx * lx + lz * lz);
+        if (ll > 0.01f) { lx /= ll; lz /= ll; } else { lx = 1.0f; lz = 0.0f; }
+        const int fx = (int)std::floor(x + lx * 5.0f), fz = (int)std::floor(z + lz * 5.0f);
+        const int suelo = m.sueloEn(fx, fz);
+        elegirPercha(m, a, fx, fz, suelo >= 0 ? suelo : (int)std::floor(y) - 2, E);
+        a.calma = 2.0f;
+        a.x = x; a.y = y; a.z = z; a.yaw = yaw;
+        a.tx = x; a.ty = y; a.tz = z;
+        a.florObjetivo = -1;
+        a.azucar = 0.35f + a.r01() * 0.3f;
+        a.grasa = 0.5f + a.r01() * 0.3f;
+        cambiar(a, ESTACIONARIO, 1.0f);
+        aves.push_back(a);
+        return (int)aves.size() - 1;
+    }
+
     // Pone un ave a mano (banco de fotos, pruebas). Devuelve su indice.
     int forzar(int especie, bool macho, float x, float y, float z, Estado e, float yaw) {
         Ave a;
@@ -620,9 +669,24 @@ private:
         a.especie = (uint8_t)especie;
         a.macho = a.r01() < E.fraccionMachos;
         a.ident = siguienteIdent++;
-        // Su posadero: lo mas alto con hueco cerca de la flor; mejor una rama
-        // u hoja de arbol (donde se posan de verdad), si no un arbusto o nopal;
-        // si no hay nada, a metro y medio sobre el suelo.
+        elegirPercha(m, a, fx, fz, suelo, E);
+        // Entra volando desde arriba, no aparece de la nada en la flor.
+        a.x = a.percheX + (a.r01() - 0.5f) * 6.0f;
+        a.z = a.percheZ + (a.r01() - 0.5f) * 6.0f;
+        a.y = a.percheY + 4.0f;
+        a.memoria[0] = { fx, fy, fz, calidadPara(E, m.bloque(fx, fy, fz)), -1e9 };
+        a.nMemoria = 1;
+        a.azucar = 0.35f + a.r01() * 0.3f;
+        a.grasa = 0.5f + a.r01() * 0.3f;
+        cambiar(a, DIRECCIONAL, 6.0f);
+        a.tx = a.percheX; a.ty = a.percheY; a.tz = a.percheZ;
+        aves.push_back(a);
+    }
+
+    // Su posadero: lo mas alto con hueco cerca de (fx, fz); mejor una rama u
+    // hoja de arbol (donde se posan de verdad), si no un arbusto o nopal; si
+    // no hay nada, a metro y medio sobre el suelo.
+    static void elegirPercha(const IMundo& m, Ave& a, int fx, int fz, int suelo, const Especie& E) {
         a.percheX = fx + 0.5f; a.percheZ = fz + 0.5f; a.percheY = (float)suelo + 2.6f;
         int mejor = -1;
         for (int k = 0; k < 14; ++k) {
@@ -638,17 +702,6 @@ private:
                 }
             }
         }
-        // Entra volando desde arriba, no aparece de la nada en la flor.
-        a.x = a.percheX + (a.r01() - 0.5f) * 6.0f;
-        a.z = a.percheZ + (a.r01() - 0.5f) * 6.0f;
-        a.y = a.percheY + 4.0f;
-        a.memoria[0] = { fx, fy, fz, calidadPara(E, m.bloque(fx, fy, fz)), -1e9 };
-        a.nMemoria = 1;
-        a.azucar = 0.35f + a.r01() * 0.3f;
-        a.grasa = 0.5f + a.r01() * 0.3f;
-        cambiar(a, DIRECCIONAL, 6.0f);
-        a.tx = a.percheX; a.ty = a.percheY; a.tz = a.percheZ;
-        aves.push_back(a);
     }
 
     static void cambiar(Ave& a, Estado e, float dur) { a.estado = e; a.tEstado = 0; a.duracion = dur; }
@@ -750,7 +803,8 @@ private:
         {
             const float dx = a.x - jx, dy = a.y - (jy + 1.6f), dz = a.z - jz;
             const float d2 = dx * dx + dy * dy + dz * dz;
-            if (a.estado != TORPOR && a.estado != HUIDA && d2 < 9.0f) {
+            if (a.calma > 0.0f) a.calma -= dt;
+            if (a.estado != TORPOR && a.estado != HUIDA && a.calma <= 0.0f && d2 < 9.0f) {
                 const float d = std::sqrt(d2) + 1e-3f;
                 a.tx = a.x + dx / d * 8.0f; a.ty = a.y + 2.5f; a.tz = a.z + dz / d * 8.0f;
                 cambiar(a, HUIDA, 1.6f);

@@ -60,6 +60,9 @@ TEST_CASE("Catalogo: cada cosa va a su seccion") {
     // 5, lo demas.
     CHECK(seccionDe(BLOCK_TAZON_PINO_AGUA) == VARIOS);
     CHECK(seccionDe(BLOCK_HUEVO_PECARI) == VARIOS);
+    CHECK(seccionDe(BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI) == VARIOS);   // los del colibri, con el del pecari
+    CHECK(seccionDe(BLOCK_HUEVO_COLIBRI_PICO_ANCHO) == VARIOS);
+    CHECK(seccionDe(BLOCK_HUEVO_COLIBRI_BERILO) == VARIOS);
 }
 
 TEST_CASE("Catalogo: nada se pierde ni se repite entre secciones") {

@@ -167,6 +167,7 @@ add_executable(voxel_tests
     test_colibri_berilo.cpp
     test_colibri_pico_ancho.cpp
     test_colibri_anim.cpp
+    test_colibri_huevo.cpp
     test_arranque.cpp
     test_celdas_juntas.cpp
     test_sonido_bloque.cpp

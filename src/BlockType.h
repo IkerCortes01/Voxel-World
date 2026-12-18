@@ -1052,7 +1052,23 @@ enum BlockType {
     // y quita World::granizoEnSuelo. La ultima familia del hueco reservado.
     BLOCK_GRANIZO,                   // 328 (entero)
     BLOCK_GRANIZO_L1, BLOCK_GRANIZO_L2, BLOCK_GRANIZO_L3, BLOCK_GRANIZO_L4,
-    BLOCK_GRANIZO_L5, BLOCK_GRANIZO_L6, BLOCK_GRANIZO_L7      // 329-335
+    BLOCK_GRANIZO_L5, BLOCK_GRANIZO_L6, BLOCK_GRANIZO_L7,     // 329-335
+
+    // ========================================================================
+    // HUEVOS DE SPAWN: LOS COLIBRIES (PEDIDO 2026-12-17: "anade el generador
+    // de colibri")
+    // ========================================================================
+    // Como el del pecari: items EXCLUSIVOS DEL CREATIVO que no se colocan ni
+    // se craftean. El clic derecho suelta un colibri de ESA especie delante
+    // del jugador (Colibries::Mundo::soltar), con el sexo al azar de su tabla.
+    // Uno por especie de la tabla de fauna/Colibri.h; el icono es el modelo 3D
+    // del macho de cada una.
+    //
+    // ⚠️ AL FINAL DEL ENUM, como todo lo nuevo: los mundos guardados guardan
+    // estos numeros.
+    BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI,   // 434 Archilochus colubris
+    BLOCK_HUEVO_COLIBRI_PICO_ANCHO,      // 435 Cynanthus latirostris
+    BLOCK_HUEVO_COLIBRI_BERILO           // 436 Saucerottia beryllina
 };
 
 // ============================================================================
@@ -3642,8 +3658,22 @@ inline bool esTazon(BlockType t) {
 // sitios que hoy preguntan "es el huevo del pecari" tendrian que pasar a
 // preguntar por dos, y siempre se olvida uno.
 inline bool esHuevoDeSpawn(BlockType t) {
-    return t == BLOCK_HUEVO_PECARI;
+    return t == BLOCK_HUEVO_PECARI || t == BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI ||
+           t == BLOCK_HUEVO_COLIBRI_PICO_ANCHO || t == BLOCK_HUEVO_COLIBRI_BERILO;
 }
+
+// La especie de colibri que suelta un huevo de spawn: su id en la tabla de
+// fauna/Colibri.h (Colibries::buscarEspecie), o nullptr si no es de colibri.
+// Aqui va el TEXTO y no el indice para no atar este archivo a la tabla.
+inline const char* especieDeHuevoColibri(BlockType t) {
+    switch (t) {
+        case BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI: return "garganta_rubi";
+        case BLOCK_HUEVO_COLIBRI_PICO_ANCHO:    return "pico_ancho";
+        case BLOCK_HUEVO_COLIBRI_BERILO:        return "berilo";
+        default:                                return nullptr;
+    }
+}
+inline bool esHuevoDeColibri(BlockType t) { return especieDeHuevoColibri(t) != nullptr; }
 
 // El mismo tazon, lleno de AGUAMIEL. Devuelve BLOCK_AIR si no era un tazon
 // vacio.
@@ -3937,7 +3967,7 @@ inline int desgasteHerramienta(BlockType herramienta, BlockType bloque) {
 // ve hasta que alguien recarga un mundo. Por eso hay un test que ata este
 // valor al ultimo del enum (test_agave_azul.cpp), para que la proxima vez que
 // se olvide falle el build de tests en vez de salir a produccion.
-constexpr int BLOCK_TYPE_MAX = BLOCK_GRANIZO_L7;
+constexpr int BLOCK_TYPE_MAX = BLOCK_HUEVO_COLIBRI_BERILO;
 
 // ============================================================================
 //  CARAS OCULTAS Y VISION DEL INTERIOR

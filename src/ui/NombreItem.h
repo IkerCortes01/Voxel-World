@@ -332,6 +332,9 @@ inline const char* nombreDeBase(BlockType t) {
 
         // --- Fauna ---
         case BLOCK_HUEVO_PECARI:       return "HUEVO DE PECARI";
+        case BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI: return "HUEVO DE COLIBRI GARGANTA RUBI";
+        case BLOCK_HUEVO_COLIBRI_PICO_ANCHO:    return "HUEVO DE COLIBRI PICO ANCHO";
+        case BLOCK_HUEVO_COLIBRI_BERILO:        return "HUEVO DE COLIBRI BERILO";
         case BLOCK_CADAVER_PECARI:     return "CADAVER DE PECARI";
 
         default:                       return nullptr;

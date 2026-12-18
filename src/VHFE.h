@@ -115,6 +115,7 @@ struct Estadisticas {
     long long busquedas = 0;            // busquedas de presion
     long long emitido = 0;              // volumen que han dado los manantiales
     long long perdidoAlDesplazar = 0;   // lo que no cupo al poner un bloque en el agua
+    long long infiltrado = 0;           // lo que se ha bebido la playa (ver `sitioCaida`)
 };
 
 class Motor {
@@ -142,6 +143,33 @@ public:
         ++r.nActivas;
         cola.push_back({ x, y, z });
     }
+    // ¿Esta despierta (en la cola) esa celda? (Para el censo del banco y las pruebas.)
+    bool despierta(int x, int y, int z) const {
+        if (y < 0) return false;
+        const auto it = indice.find(claveDe(x, y, z));
+        if (it == indice.end()) return false;
+        const int i = indiceLocal(x, y, z);
+        return (pool[(size_t)it->second].activa[i >> 6] >> (i & 63)) & 1ull;
+    }
+    // ⭐ EL AGUA QUE ESPERA EN LA FRONTERA DE LO CARGADO (2026-12-17). PEDIDO: "arregla
+    // que las cascadas no se actualizan de verdad". MEDIDO (censo del banco 'C'): 648
+    // celdas de agua dormidas en el borde de un chunk frente a aire del vecino. El motor
+    // no cruza a un chunk sin cargar (`cargado`): el agua que llegaba alli se paraba,
+    // se dormia, y cuando el vecino llegaba nadie la despertaba. Ahora la celda que se
+    // queda sin poder pasar se apunta aqui y el chunk que llega la despierta
+    // (despertarFrontera, desde World). Solo la que el motor movio: el agua del
+    // generador sigue perezosa (despertarla toda al cargar llevo el motor a 41.000
+    // celdas activas y el juego de 110 a 30 FPS: ver World::despertarAguaSinSuelo).
+    void despertarFrontera(int x0, int z0, int lado) {
+        size_t k = 0;
+        for (size_t j = 0; j < esperan.size(); ++j) {
+            const Celda c = esperan[j];
+            if (c.x >= x0 - 1 && c.x <= x0 + lado && c.z >= z0 - 1 && c.z <= z0 + lado) despertar(c.x, c.y, c.z);
+            else esperan[k++] = c;
+        }
+        esperan.resize(k);
+    }
+    size_t esperanEnFrontera() const { return esperan.size(); }
     // Ella y las seis de alrededor.
     void despertarZona(int x, int y, int z) {
         despertar(x, y, z);
@@ -151,7 +179,7 @@ public:
     }
     // Olvidarlo todo (al cambiar de mundo).
     void vaciar() {
-        cola.clear(); ahora.clear(); olaPos = 0; indice.clear(); libres.clear();
+        cola.clear(); ahora.clear(); olaPos = 0; indice.clear(); libres.clear(); esperan.clear();
         ultimoPuesto = -1;
         for (size_t i = 0; i < pool.size(); ++i) { pool[i].usada = false; libres.push_back((int)i); }
     }
@@ -340,6 +368,8 @@ private:
         r.activa[i >> 6] &= ~bit;
         --r.nActivas;
     }
+    std::vector<Celda> esperan;        // agua parada frente a un chunk sin cargar (despertarFrontera)
+    static constexpr size_t MAX_ESPERAN = 1u << 16;
     // Las regiones sin ninguna celda despierta vuelven al pool.
     void liberarVacias() {
         if ((tic & 15u) != 0u && !cola.empty()) return;
@@ -383,6 +413,26 @@ private:
         const int s = capacidadDe(m, x, y, z, 0) - v;
         return s > 0 ? s : 0;
     }
+    // ⭐ CAER NO ES SUBIR POR LOS LADOS (2026-12-17). PEDIDO: "si un bloque detecta
+    // minimo un espacio de aire, lo rellenara de todas las maneras fisicas posibles,
+    // cayendo y creando cascadas". MEDIDO (escena 'C' del banco, estacion B): la
+    // barrera de la playa daba capacidad 0 a TODO el aire hasta 6 bloques por encima
+    // de arena o grava, y la gravedad la respetaba: una cascada que caia sobre una
+    // playa se quedaba COLGADA en el aire a 6 bloques del suelo, y el agua al borde
+    // de un acantilado sobre arena no podia ni asomarse. Ahora el mundo da 0 solo a
+    // la celda de encima de la lamina (la que haria "subir" el agua por la playa) y
+    // ese 0 significa DE PASO: por los lados no entra nada (la barrera sigue igual
+    // para el agua que rebosa de una pila), pero desde arriba el agua cae a traves.
+    // Lo que llega cayendo y no cabe en la lamina se lo bebe la arena (ver
+    // EMPAPA, en `celda`): sobre una playa no se forma un estanque, como antes,
+    // pero tampoco queda agua flotando.
+    template <class M>
+    static int sitioCaida(M& m, int x, int y, int z, int v) {
+        const int c = capacidadDe(m, x, y, z, 0);
+        const int s = (c == 0 ? LLENO : c) - v;
+        return s > 0 ? s : 0;
+    }
+    static constexpr int EMPAPA = LLENO / 4;     // lo que la arena se bebe por paso (de una celda de paso)
 
     // ⭐ EL APOYO: SOBRE AGUA CASI LLENA YA SE ESTA APOYADO (2026-12-15). PEDIDO:
     // "correguir que cuando cae de gran altura, toma esta figura, y no debe ser
@@ -451,7 +501,7 @@ private:
         // ---- A. gravedad ----
         if (y > 0 && m.pasa(x, y - 1, z) && !m.manantial(x, y - 1, z)) {
             const int vb = m.volumen(x, y - 1, z);
-            const int cabe = sitio(m, x, y - 1, z, vb);
+            const int cabe = sitioCaida(m, x, y - 1, z, vb);
             const int t = v < cabe ? v : cabe;
             if (t > 0) {
                 m.poner(x, y - 1, z, vb + t);
@@ -460,6 +510,13 @@ private:
                 cambio = true;
                 despertarZona(x, y - 1, z);
             }
+        }
+        // ---- A2. la playa se bebe lo que cae en una celda de paso (ver sitioCaida) ----
+        if (v > 0 && capacidadDe(m, x, y, z, 0) == 0) {
+            const int t = v < EMPAPA ? v : EMPAPA;
+            v -= t;
+            est.infiltrado += t;
+            cambio = true;
         }
 
         // ---- B. el flujo lateral, CON CANTIDAD DE MOVIMIENTO ----
@@ -494,6 +551,9 @@ private:
             // La cara vive en la celda de coordenada menor.
             const int gx = positiva ? x : ax, gz = positiva ? z : az;
             const int signo = positiva ? 1 : -1;
+            if (v > 0 && !m.cargado(ax, az) && esperan.size() < MAX_ESPERAN &&
+                (esperan.empty() || esperan.back().x != x || esperan.back().y != y || esperan.back().z != z))
+                esperan.push_back({ x, y, z });
             if (!m.cargado(ax, az) || !m.pasa(ax, y, az) || m.manantial(ax, y, az)) {
                 if (m.cargado(gx, gz)) ponCaudal(gx, y, gz, eje, 0);
                 continue;

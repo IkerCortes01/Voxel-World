@@ -33,7 +33,9 @@
 // ----------------------------------------------------------------------------
 // DISENO
 // ----------------------------------------------------------------------------
-//   - 22050 Hz, 16 bits, mono: suficiente para efectos y barato de mezclar.
+//   - 22050 Hz, 16 bits. Todo se mezcla en mono (efectos, viento, agua...) y
+//     sale por los DOS canales; los colibries (2026-12-17, ColibriSonido.h)
+//     son la unica capa estereo: su zumbido se oye a un lado o al otro.
 //   - Doble buffer con callback: waveOut avisa cuando un bloque termina y se
 //     rellena el siguiente. Latencia ~23 ms por bloque.
 //   - Hasta MAX_VOICES sonidos solapados; si se agotan, se roba la voz mas
@@ -48,6 +50,7 @@
 #include "Agua.h"
 #include "Lluvia.h"
 #include "Ambiente.h"
+#include "ColibriSonido.h"
 
 namespace Audio {
 
@@ -72,6 +75,9 @@ public:
     static constexpr float GANANCIA_AMBIENTE = 2.6f;   // hojas, pajaros, grillos
     static constexpr float GANANCIA_LLUVIA   = 2.2f;
     static constexpr float GANANCIA_TRUENO   = 1.4f;
+    // Colibries: su capa sale en -1..1; esto la lleva a la escala de las demas
+    // (un zumbido a un palmo, ~ -14 dBFS antes del maestro). ESTIMADO de oido.
+    static constexpr float GANANCIA_COLIBRIES = 6500.0f;
 
 private:
     struct Voice {
@@ -111,6 +117,9 @@ private:
     // Las hojas al viento, los pajaros y los grillos (ver Ambiente.h).
     GeneradorAmbiente ambiente;
     std::atomic<float> nivelHojas{0.0f}, nivelPajaros{0.0f}, nivelGrillos{0.0f};
+
+    // ⭐ Los colibries (ColibriSonido.h): zumbido de alas y llamadas, estereo.
+    CapaColibries colibries_{SAMPLE_RATE};
 
     // Callback de waveOut: se invoca al terminar cada bloque.
     static void CALLBACK waveCallback(HWAVEOUT, UINT uMsg, DWORD_PTR dwInstance,
@@ -182,19 +191,28 @@ private:
             sumar(GANANCIA_TRUENO, [&](float* b) { trueno.llenar(b, BLOCK_SAMPLES, SAMPLE_RATE, cieloAbierto.load()); });
         }
 
+        // La capa estereo de los colibries.
+        static thread_local std::vector<float> izq, der;
+        izq.assign(BLOCK_SAMPLES, 0.0f); der.assign(BLOCK_SAMPLES, 0.0f);
+        colibries_.llenar(izq.data(), der.data(), BLOCK_SAMPLES);
+
         // Volcado con un limitador suave: hasta el 60 % del maximo pasa tal
         // cual; por encima se curva (tanh) hacia el tope en vez de recortarse
         // en seco, que es lo que suena a "crujido" al subir el volumen.
         const float mv = masterVolume;
         constexpr float TOPE = 32767.0f, RODILLA = 0.6f * TOPE;
-        for (int i = 0; i < BLOCK_SAMPLES; ++i) {
-            float s = acc[i] * mv;
+        auto limitar = [&](float s) -> int16_t {
+            s *= mv;
             const float a = std::fabs(s);
             if (a > RODILLA) {
                 const float sobra = (a - RODILLA) / (TOPE - RODILLA);
                 s = std::copysign(RODILLA + (TOPE - RODILLA) * std::tanh(sobra), s);
             }
-            out[i] = (int16_t)s;
+            return (int16_t)s;
+        };
+        for (int i = 0; i < BLOCK_SAMPLES; ++i) {
+            out[2 * i]     = limitar(acc[i] + izq[i] * GANANCIA_COLIBRIES);
+            out[2 * i + 1] = limitar(acc[i] + der[i] * GANANCIA_COLIBRIES);
         }
 
         waveOutWrite(hWaveOut, hdr, sizeof(WAVEHDR));
@@ -207,7 +225,7 @@ public:
     bool init() {
         WAVEFORMATEX fmt = {};
         fmt.wFormatTag      = WAVE_FORMAT_PCM;
-        fmt.nChannels       = 1;
+        fmt.nChannels       = 2;   // estereo (2026-12-17: los colibries)
         fmt.nSamplesPerSec  = SAMPLE_RATE;
         fmt.wBitsPerSample  = 16;
         fmt.nBlockAlign     = fmt.nChannels * fmt.wBitsPerSample / 8;
@@ -226,10 +244,10 @@ public:
         running.store(true);
 
         for (int b = 0; b < NUM_BLOCKS; ++b) {
-            blockData[b].assign(BLOCK_SAMPLES, 0);
+            blockData[b].assign(BLOCK_SAMPLES * 2, 0);
             headers[b] = {};
             headers[b].lpData         = reinterpret_cast<LPSTR>(blockData[b].data());
-            headers[b].dwBufferLength = BLOCK_SAMPLES * sizeof(int16_t);
+            headers[b].dwBufferLength = BLOCK_SAMPLES * 2 * sizeof(int16_t);
             waveOutPrepareHeader(hWaveOut, &headers[b], sizeof(WAVEHDR));
             waveOutWrite(hWaveOut, &headers[b], sizeof(WAVEHDR));
         }
@@ -275,6 +293,9 @@ public:
         std::lock_guard<std::mutex> lock(truenoMutex);
         trueno.disparar(fuerza);
     }
+
+    // Los colibries: el juego fija sus zumbidos cada cuadro y dispara llamadas.
+    CapaColibries& colibries() { return colibries_; }
 
     void setMasterVolume(float v) {
         masterVolume = v < 0.0f ? 0.0f : (v > 1.0f ? 1.0f : v);

@@ -1,0 +1,58 @@
+{
+  "_meta": {
+    "titulo": "Colibrí garganta rubí — anatomía externa y modelo 3D",
+    "version": "1.0",
+    "fecha": "2026-12-15",
+    "codigo": "ColibriGargantaRubiModelo3D.h (genera las mallas), ColibriGargantaRubiAtlas.h (GENERADO por el atlas), tools/colibri/ConstruirGargantaRubi.ps1 + AtlasGargantaRubi.cs (atlas), tools/colibri/exportar_garganta_rubi.cpp (OBJ)",
+    "escala": "1 bloque = 0,60 m. Escala REAL, como el genérico (ColibriModelo3D.h): el ave mide 0,147 bloques (8,8 cm). A distancia de juego es pequeña, como en la realidad; el jugador la distingue por el movimiento y el borrón de las alas."
+  },
+
+  "ejes": "+Y arriba, +Z hacia la punta del pico, +X = Y×Z (lado IZQUIERDO del ave con ejes diestros). Origen: centro del tronco. Metros.",
+
+  "piezas": {
+    "tronco_y_cola_plegada": { "forma": "loft de 9 secciones elípticas a lo largo de Z (z de -4,3 a +1,55 cm), 16 segmentos por anillo", "semiejes_max_cm": [0.76, 0.84], "cola_plegada": "secciones planas (2-3 mm de grueso, ESTIMADO) hasta -4,3 cm", "uv": "isla del cuerpo desdoblado: mitad dorsal (cola en x≈58 px, cuello en x≈985) y mitad ventral (cuello x≈1015, cola x≈1990), con hitos por z y el semiancho medido de la isla", "confianza": "ESTIMADO (forma), MEDIDO (hitos en la lámina)" },
+    "cabeza": { "forma": "elipsoide 0,56 × 0,58 × 0,62 cm, 10 paralelos × 16 meridianos, centrado en (0; 0,42; 1,95) cm", "uv": "proyección longitud/latitud sobre la isla 'mariposa' de la lámina: centro x=590,5, ojos en (387|792, 335) → ±65° de longitud, 3,11 px/grado; latitud del ojo +8°; la gorguera baja hasta -90°", "confianza": "INFERIDO (ojos laterales algo adelantados, Trochilidae)" },
+    "pico": { "forma": "cono de 6 anillos × 6 lados, 1,6 cm, radio 1,1 → 0,12 mm, flecha de 1 mm hacia abajo", "uv": "isla del pico (punta x≈1262, base x≈1740)", "confianza": "MEDIDO (largo), INFERIDO (curva)" },
+    "alas_plegadas": { "forma": "hoja de 3 tramos por ala desde el hombro (±0,5; 0,55; 0,85) cm hacia atrás con 10° de caída; 4,1 cm: termina en z≈-3,2 cm, ANTES de la punta de la cola (-4,3)", "textura": "isla 'ala_plegada': franja del borde de ataque del ala abierta de la lámina, recortada en silueta de hoja opaca (sin dientes de plumas abiertas)", "confianza": "MEDIDO cualitativo ('no llegan a la punta de la cola')" },
+    "borron_de_las_alas": { "forma": "una tarjeta por ala con el abanico precalculado (±60°, ESTIMADO) pivotando en el hombro", "plano_del_golpe": "horizontal del mundo en cernido (INFERIDO, Trochilidae); 55° en avance (ESTIMADO)", "pase": "mezcla alfa al final, sin escribir Z" },
+    "cola_abierta": { "forma": "tarjeta con la isla de la cola entera, 2,7 cm, 22° hacia abajo", "solo_en": "vuelo estacionario" },
+    "patas": { "forma": "dos tarjetas de 0,55 cm bajo el vientre", "solo_en": "posado y torpor" },
+    "nido": { "forma": "copa de doble pared 4,5 × 3 cm con labio y 2 huevos elipsoides 12,9 × 8,5 mm", "textura": "isla 'nido' procedural (musgo y costras de líquen) e isla 'huevo' blanca", "uso": "documental (no anida en México)" }
+  },
+
+  "posturas": {
+    "PERCHADO": { "cabeceo_grados": 34, "cabeza": -12, "alas": "plegadas", "cola": "plegada", "patas": true },
+    "VUELO_ESTACIONARIO": { "cabeceo_grados": 40, "cabeza": -30, "alas": "borrón horizontal", "cola": "abierta" },
+    "VUELO_DIRECCIONAL": { "cabeceo_grados": 8, "cabeza": -6, "alas": "borrón inclinado 55°", "cola": "plegada" },
+    "TORPOR": { "cabeceo_grados": 30, "cabeza": 35, "ahuecado": 1.12, "nota": "esponjado, pico arriba (INFERIDO, 20_)" },
+    "confianza": "ESTIMADO (de fotos y vídeo)"
+  },
+
+  "coste": {
+    "triangulos": { "perchado": 920, "vuelo_estacionario": 782, "vuelo_direccional": 908, "torpor": 920, "nido": 556 },
+    "atlas": "2 PNG de 1024×1024 RGBA (macho y hembra): 4 MB por textura en GPU, 5,3 MB con mipmaps; ~1 MB en disco cada uno",
+    "dibujo": "modo inmediato, color por vértice calculado en CPU (Lambert + iridiscencia): ~2.700 vértices por ave; como mucho 8 aves"
+  },
+
+  "atlas": {
+    "fuente": "lámina del usuario (2048×2048). El rótulo dice 4096: no lo es.",
+    "proceso": [
+      "decodificar el webp con WIC (PresentationCore; sin instalar nada)",
+      "máscara de islas: distancia al gris del fondo + desviación local de luminancia; apertura r=3 (fuera rótulos y líneas sobre el fondo), cierre r=9, relleno de huecos",
+      "borrar las líneas de la malla dibujadas encima: top-hat de luminancia y caída de croma respecto al entorno; relleno con la media de los vecinos",
+      "rehacer la máscara fina sobre la imagen limpia",
+      "recortar islas: cuerpo, cabeza, pico, ala (izquierda; la derecha es su espejo), cola, pata (la clara; la oscura se confunde con el fondo)",
+      "generar: ala plegada (franja del borde de ataque), borrón (ala girada por el golpe), nido y huevo (procedurales)",
+      "HEMBRA: gorguera roja y garganta oscura del cuerpo → blanco grisáceo con motitas (luminancia relativa de cada escama)",
+      "MACHO: puntas blancas de la cola → negro violáceo; horquilla poco profunda en el alfa de la cola",
+      "empaquetar en estantes a escala 0,5 (borrón a 0,22), relleno de color hacia fuera para el mipmap; piezas opacas con alfa 1 en todo su rectángulo"
+    ]
+  },
+  "animacion_y_sonido": {
+    "_pedido": "2026-12-17: \"DALE ANIMACIONES Y SONIDOS A LOS COLIBRIS\". Ver src/fauna/ColibriAnim.h.",
+    "rig": "Automatico al cargar: cada triangulo es cuerpo, cabeza, cola, ala, patas o borron segun la isla del atlas de su UV (garganta_rubi_atlas.json). La cola plegada es parte del tronco (no tiene isla): se mueve con un peso suave en el ultimo 30 % del eje, sin grietas. Pivotes del cuello, raiz de la cola, cadera y hombros salen de la geometria.",
+    "posturas_horneadas_grados": { "cabeceo": [34, 40, 8, 30], "cabeza": [-12, -30, -6, 35], "orden": "PERCHADO, ESTACIONARIO, DIRECCIONAL, TORPOR (de ColibriGargantaRubiModelo3D.h); la animacion las descuenta: cambiar de malla no da saltos" },
+    "ala_que_bate": { "isla": "ala", "hombro_y_punta": "ala_hombro_px / ala_punta_px de garganta_rubi_atlas.json", "largo_m": { "valor": 0.041, "confianza": "Medidas::ALA_M del modelo" }, "triangulos": "2 por ala y copia (2-3 copias de cerca): +8 a +12 triangulos por ave en vuelo" },
+    "coste": "ver el informe de la tarea: matriz global por OpenGL; en CPU solo los vertices de cabeza, cola y patas"
+  }
+}

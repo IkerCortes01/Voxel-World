@@ -149,6 +149,7 @@ add_executable(voxel_tests
     test_crecimiento_arbol.cpp
     test_granizo_suelo.cpp
     test_chorro_agua.cpp
+    test_cascada_viva.cpp
     test_catalogo_creativo.cpp
     test_espuma.cpp
     test_oceano_olas.cpp
@@ -162,6 +163,10 @@ add_executable(voxel_tests
     test_cuevas_clasicas.cpp
     test_hidrografia.cpp
     test_flores.cpp
+    test_colibri_especies.cpp
+    test_colibri_berilo.cpp
+    test_colibri_pico_ancho.cpp
+    test_colibri_anim.cpp
     test_arranque.cpp
     test_celdas_juntas.cpp
     test_sonido_bloque.cpp
@@ -200,6 +205,7 @@ add_executable(voxel_tests
     test_maguey_hitbox.cpp
     test_maguey_modelo.cpp
     test_maguey_punta.cpp
+    test_predecod.cpp
 )
 
 target_include_directories(voxel_tests PRIVATE

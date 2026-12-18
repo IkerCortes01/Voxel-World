@@ -1,0 +1,72 @@
+{
+  "_meta": {
+    "titulo": "Colibrí pico ancho norteño — IA (diferencias con la IA genérica)",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-16",
+    "rol": "21_COLIBRI_IA.json ya define la IA sobre C. latirostris (estados, costes, reservas, memoria de 12 flores, revisita, territorialidad, torpor). Aquí solo lo que la TABLA DE ESPECIES debe leer para esta especie y lo que queda pendiente.",
+    "regla": "No se inventa comportamiento: cada regla cita 60_ o 21_."
+  },
+
+  "se_hereda_sin_cambios_de_21": [
+    "Estados PERCHADO / VUELO_ESTACIONARIO / VUELO_DIRECCIONAL / PERSECUCION / TORPOR / HUIDA y sus costes (x1, x10, x7, x12, x0.013).",
+    "Reservas de azúcar y grasa; el azúcar sobrante pasa a grasa; torpor con grasa < 0.35.",
+    "Memoria de 12 flores con U = recarga·calidad/(1+coste); revisita 10-40 min de juego.",
+    "Solitario y territorial: aparece solo, nunca sin flores, ventaja del residente 1.3.",
+    "Velocidades (ESTIMADO en el genérico): la especie no tiene medida propia (60_, AUSENTE)."
+  ],
+
+  "parametros_de_especie_para_la_tabla": {
+    "_archivo": "src/fauna/ColibriPicoAncho.h: especiePicoAncho() es su FILA en la tabla de fauna/Colibri.h (registrada como ID_PICO_ANCHO, id \"pico_ancho\"); Colibries::PicoAncho guarda lo que la tabla aún no usa (nido, dieta animal).",
+    "aparicion": {
+      "regla": "La del motor común: regla dura (flor abierta, sin dueño a 12 bloques) y sorteo entre especies por abundancia × presencia, solo entre las que admiten el bioma. Pico ancho: biomas = DESERT | PLAINS | FOREST | MONTAÑAS (matorral árido, encinar, laderas), abundancia 1.0.",
+      "estaciones": "Todas (MIGRATORIA = false).",
+      "sexo": "50 % macho / 50 % hembra (proporción AUSENTE; ESTIMADO).",
+      "confianza": "MEDIDO (hábitat, residencia); ESTIMADO (pesos)"
+    },
+    "eleccion_de_flor": {
+      "regla": "preferenciaFlor de la tabla (calidadPara): nochebuena 1.3, cempasúchil 1.0, dalia 0.9, cosmos 0.7; inflorescencias de ixtle y agave 1.0 sobre el 1.4 que ya da calidadDe. Las rojas/naranjas ganan a igual distancia y recarga.",
+      "confianza": "MEDIDO (preferencia por tubulares rojas/naranjas); ESTIMADO (factores)"
+    },
+    "artropodos": {
+      "regla": "Cuando la tabla añada la necesidad proteica (20_: umbral ESTIMADO), la especie caza con tres tácticas: al vuelo 0.45, en el follaje 0.40, en telarañas 0.15 (orden MEDIDO por cita; pesos ESTIMADO). En el mundo de vóxeles: 'follaje' = cernirse junto a hojas de árbol o arbusto; 'telaraña' = junto a bloques de telaraña si existen.",
+      "estado": "PENDIENTE: el genérico no modela insectos."
+    },
+    "anidacion": {
+      "regla": "Solo HEMBRAS, de enero a agosto (temporadaDeNido), en arbusto o árbol bajo a ~1.1 m (2 bloques) del suelo, cerca de su territorio de flores. Taza sin líquenes; 2 huevos; 17 días de incubación; 21-26 días de pollos. Con 1 día = 24 min, la incubación son ~6.8 h reales: la tabla decidirá si se comprime.",
+      "modelo": "pico_ancho_nido.obj (280 triángulos) con el atlas de la hembra.",
+      "estado": "PENDIENTE de la tabla de especies (necesita estación del año y persistencia del nido).",
+      "confianza": "MEDIDO (biología); decisión de diseño (compresión del tiempo)"
+    },
+    "dibujo": {
+      "mallas": "4 posturas compartidas por sexo (Especie::mallas); atlas por sexo (Aspecto::atlas); hembra a escala 0.97. Las mallas traen normales, pesos de iridiscencia por vértice y el grupo \"borron\" en las dos de vuelo.",
+      "pose_por_estado": "Colibries::poseDe con Aleteo::BORRON (como el rubí): en vuelo, la malla de su postura con un abanico translúcido en las alas; la frecuencia real de la especie es AUSENTE.",
+      "iridiscencia": "Ver 63_, 'iridiscencia'."
+    }
+  },
+
+  "validacion": {
+    "patrones": [
+      "En desierto, planicie, bosque y montaña con flores aparece todo el año; en ocotal no.",
+      "Junto a nochebuena y agave en flor más que junto a cosmos (preferenciaFlor de la tabla).",
+      "Machos y hembras distinguibles a 1-2 bloques: gorguera azul y pico rojo frente a vientre gris y lista blanca.",
+      "Sin sol directo o a contraluz la garganta y el vientre del macho se ven casi negros; al sol, azul zafiro (iridiscencia por vértice)."
+    ],
+    "prueba_automatica": "tests/test_colibri_pico_ancho.cpp",
+    "banco": "Escena H del rubí con VOXELWORLD_BENCH_ESPECIE=pico_ancho (VOXELWORLD_BENCH_PIEZAS=H; HORA=9 sol, 16 contraluz; LADO=1 los que cernen, 2 los posados)."
+  },
+  "animacion_y_sonido": {
+    "_pedido": "2026-12-17: \"DALE ANIMACIONES Y SONIDOS A LOS COLIBRIS\". Motor: src/fauna/ColibriAnim.h y src/audio/ColibriSonido.h. Tests: tests/test_colibri_anim.cpp.",
+    "estado_a_animacion": "Los mismos que el garganta rubi (25_): vigilancia, gestos, cernido estabilizado, picoteo de la flor, viraje coordinado, persecucion con cola abierta, torpor esponjado.",
+    "CORTEJO": "Despliegue en PENDULO: el macho cierne ante la hembra y va de lado a lado en arcos \"como el reloj de bolsillo de un hipnotista\" (birda / Cornell; MEDIDO cualitativo). 2 x 0,7 bloques, 0,8 s por pasada (ESTIMADO). Solo en temporada de cria en Mexico: enero-agosto (dias 0-242; 20_). Un zing quejumbroso en cada pasada.",
+    "aleteo": { "cernido_hz": { "valor": 48, "confianza": "ESTIMADO (AUSENTE para la especie; masa ~3,3 g como el rubi)" }, "macho_factor": { "valor": 1.05, "confianza": "ESTIMADO" }, "amplitud_y_plano": "los de Trochilidae por defecto (111 y 15 grados, MEDIDO en S. rufus)" },
+    "sonido": {
+      "chip": "\"chi-dit\" doble, aspero, 6,5 -> 5,2 kHz, 25 ms, 45 ms entre notas (Audubon: como la nota del reyezuelo de corona rubi). ESTIMADO",
+      "parloteo": "16 notas/s, 0,8 s, ~6 kHz (parloteo en persecuciones: Macaulay / Xeno-canto como REFERENCIA). ESTIMADO",
+      "alarma": "7 -> 6,5 kHz, 2 x 100 ms. ESTIMADO",
+      "cortejo": "zing quejumbroso ascendente 3,5 -> 6,5 kHz, 350 ms (birda: \"whining zing\") + silbido de alas leve. ESTIMADO",
+      "zumbido": "como el rubi (armonicos MEDIDO en C. anna) a 48 Hz; sin parcial extra del macho",
+      "grabaciones": "NINGUNA: todo se sintetiza"
+    }
+  }
+}

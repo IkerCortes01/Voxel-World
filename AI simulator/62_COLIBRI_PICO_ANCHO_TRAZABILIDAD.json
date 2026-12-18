@@ -1,0 +1,34 @@
+{
+  "_meta": {
+    "titulo": "Colibrí pico ancho norteño — trazabilidad de cada parámetro nuevo",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-16",
+    "rol": "Auditoría: de dónde sale cada número de src/fauna/ColibriPicoAncho.h y de ColibriPicoAnchoModelo3D.h que NO estaba ya en 22_COLIBRI_TRAZABILIDAD.json."
+  },
+  "parametros": [
+    { "codigo": "LARGO_MIN_M / LARGO_MAX_M = 0.09 / 0.10", "origen": "Audubon 9-10 cm; ficha del usuario", "confianza": "MEDIDO" },
+    { "codigo": "MASA_G = 3.3 (3-6)", "origen": "AnAge 3.3 g; Audubon y ficha 3-6 g; All About Birds 3-4 g", "confianza": "MEDIDO" },
+    { "codigo": "ESCALA_HEMBRA = 0.97", "origen": "'machos ligeramente mayores'", "confianza": "INFERIDO (dirección); ESTIMADO (valor)" },
+    { "codigo": "FACTOR_VELOCIDAD = 1.0", "origen": "sin medida en la especie", "confianza": "AUSENTE -> se hereda el genérico" },
+    { "codigo": "MIGRATORIA = false", "origen": "20_; ficha ('residente en gran parte del país')", "confianza": "MEDIDO" },
+    { "codigo": "ANIDA enero-agosto", "origen": "20_ (temporada en México)", "confianza": "MEDIDO" },
+    { "codigo": "biomas = DESERT | PLAINS | FOREST | MOUNTAINS; abundancia 1.0", "origen": "lista de hábitats (ficha, Audubon, 20_) traducida a BiomeTypes.h; el orden entre biomas y la ribera no caben en la tabla (ver 61_)", "confianza": "INFERIDO (biomas); ESTIMADO (abundancia)" },
+    { "codigo": "RADIO_AGUA_RIBERA = 6, BONO_RIBERA = 1.5", "origen": "'riberas de arroyos' primer hábitat citado", "confianza": "ESTIMADO" },
+    { "codigo": "preferenciaFlor: agave/ixtle 1.4, nochebuena 1.3, cempasúchil 1.0, dalia 0.9, cosmos 0.7", "origen": "preferencia por tubulares rojas/naranjas (ficha); 1.4 del genérico", "confianza": "MEDIDO (preferencia); ESTIMADO (factores)" },
+    { "codigo": "CAZA_AL_VUELO 0.45 / FOLLAJE 0.40 / TELARAÑA 0.15", "origen": "tácticas citadas (Audubon, ficha); proporción AUSENTE", "confianza": "ESTIMADO" },
+    { "codigo": "NIDO: alto 2.5 cm, diámetro 1.9 cm, 1.1 m del suelo, sin liquen, 2 huevos 12x8 mm, 17 d + 21-26 d", "origen": "20_, Audubon, AnAge", "confianza": "MEDIDO" },
+    { "codigo": "FRACCION_MACHOS = 0.5", "origen": "proporción de sexos AUSENTE", "confianza": "ESTIMADO" },
+    { "codigo": "Iridiscencia por vértice: gorguera macho sol (1.10,1.18,1.45) / sombra (0.16,0.18,0.26); dorso macho (1.05,1.22,1.15) / (0.42,0.48,0.50); dorso hembra (1.06,1.18,1.02) / (0.70,0.72,0.66); exponente 2", "origen": "'a la distancia puede verse muy oscuro' y garganta azul zafiro (ficha); exponente como el rubí", "confianza": "ESTIMADO" },
+    { "codigo": "alturaPercha = 0.022 bloques", "origen": "las patas de la malla perchada bajan 1.31 cm del centro del cuerpo", "confianza": "DERIVADO (del modelo)" },
+    { "codigo": "aleteo BORRON, cazaPorMinuto 0.8, retrocedeDeLaFlor false", "origen": "frecuencia de aleteo y de caza AUSENTE; caza al vuelo citada (Audubon, ficha); el retroceso no se cita para la especie", "confianza": "ESTIMADO / AUSENTE" },
+    { "codigo": "Ojo: azimut 65°, elevación 26°", "origen": "ojos laterales de Trochilidae; elevación medida del ojo pintado en la lámina", "confianza": "INFERIDO / DERIVADO" },
+    { "codigo": "Atlas 1024², escala 0.5, 10 piezas, mismas UV por sexo", "origen": "lámina 2048² del usuario; memoria 5.3 MiB por sexo con mipmaps", "confianza": "Decisión de motor" },
+    { "codigo": "Hembra: gris (168,168,162), dorso saturación x0.72 y tono -14°, lista 150x14 px, base del pico rojiza 45 %, puntas blancas en rectrices externas", "origen": "dimorfismo MEDIDO (Audubon, All About Birds, USGS, Birdzilla, ficha); cantidades", "confianza": "INFERIDO (qué) / ESTIMADO (cuánto)" },
+    { "codigo": "TRIANGULOS_LOD0 = 826, LOD1 = 250, nido 280", "origen": "medidos por la herramienta", "confianza": "MEDIDO (del modelo)" }
+  ],
+  "verificacion": {
+    "herramienta": "tools/colibri_pico_ancho/ConstruirPicoAncho.ps1 compara 15 constantes de ColibriPicoAnchoModelo3D.h con el JSON y con lo medido: 0 fallos.",
+    "tests": "tests/test_colibri_pico_ancho.cpp: parámetros, biomas, flores, atlas (silueta idéntica entre sexos), dimorfismo por color medido en los PNG, máscara de iridiscencia, mallas (tamaño, < 1000 triángulos, UV dentro de sus piezas), nido."
+  }
+}

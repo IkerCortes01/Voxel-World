@@ -107,4 +107,30 @@ inline Recorte recorte(const Forma& f) {
     return r;
 }
 
+// ⭐ EL PIE DEL CHORRO TOCA EL ESTANQUE (2026-12-17). PEDIDO: "cayendo y creando
+// cascadas, y esto debe ser realista y veloz". Un paquete que cae se ESTIRA hacia
+// abajo tapando el aire que tiene debajo (hasta HUECO_MAX): asi los paquetes del
+// motor se ven como un chorro continuo. MEDIDO (escena 'P' del banco, perfil del
+// pozo): debajo del ultimo hueco suele estar la SUPERFICIE de un estanque a medio
+// llenar ("...|333|888"), y el estiramiento acababa en lo alto de su casilla: el
+// pie del chorro quedaba flotando 5/8 de bloque por encima del agua. Ahora, si lo
+// que hay debajo del hueco es la superficie de un estanque, baja tambien hasta
+// ella. (Agua que cae debajo no: esa se dibuja llena y ya toca.)
+//   esAire(dy)     -> ¿aire en la celda dy (negativa) de la columna?
+//   superficie(dy) -> la altura visual (0..1) si esa celda es la superficie de
+//                     un estanque (agua que no cae); negativo si no lo es.
+// Devuelve cuanto baja el fondo del chorro por debajo de su casilla, en bloques.
+constexpr int HUECO_MAX = 6;
+template <class EsAire, class Superficie>
+float puenteAbajo(EsAire esAire, Superficie superficie, bool* pieEnAgua = nullptr) {
+    int hueco = 0;
+    while (hueco < HUECO_MAX && esAire(-1 - hueco)) ++hueco;
+    if (pieEnAgua) *pieEnAgua = false;
+    if (hueco == 0) return 0.0f;
+    const float h = superficie(-1 - hueco);
+    if (h < 0.0f) return (float)hueco;
+    if (pieEnAgua) *pieEnAgua = true;
+    return (float)hueco + (h < 1.0f ? 1.0f - h : 0.0f);
+}
+
 } // namespace ChorroAgua

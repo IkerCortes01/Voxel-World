@@ -110,3 +110,23 @@ TEST_CASE("Chorro: los paquetes que caen separados por aire toman el caudal del 
     t.c[{0, 7, 0}] = 1;
     CHECK(formaEn(t, 0, 5, 0).nivel == 8);   // solo ve su propio paquete (lleno)
 }
+
+// ⭐ EL PIE DEL CHORRO TOCA EL ESTANQUE (2026-12-17, ver ChorroAgua::puenteAbajo).
+TEST_CASE("Chorro: el paquete que cae se estira tapando el aire y baja hasta la superficie del estanque") {
+    // La columna bajo el paquete: `aire` celdas de aire y luego `debajo`.
+    auto baja = [](int aire, float debajo, bool& pie) {
+        return ChorroAgua::puenteAbajo([&](int dy) { return -dy <= aire; },
+                                       [&](int dy) { return -dy > aire ? debajo : -1.0f; }, &pie);
+    };
+    bool pie = true;
+    CHECK(baja(0, 0.5f, pie) == 0.0f);        // sin hueco: no se estira (el agua de debajo ya sube a tocarlo)
+    CHECK_FALSE(pie);
+    CHECK(baja(1, -1.0f, pie) == 1.0f);       // un hueco sobre piedra (o agua que cae): solo el hueco
+    CHECK_FALSE(pie);
+    CHECK(baja(2, 0.375f, pie) == doctest::Approx(2.625f));   // sobre un estanque a 3/8: hasta su superficie
+    CHECK(pie);
+    CHECK(baja(3, 1.0f, pie) == 3.0f);        // sobre agua llena: hasta lo alto de su casilla
+    CHECK(pie);
+    CHECK(baja(40, 0.5f, pie) == (float)ChorroAgua::HUECO_MAX);   // un hueco enorme: como mucho HUECO_MAX
+    CHECK_FALSE(pie);
+}

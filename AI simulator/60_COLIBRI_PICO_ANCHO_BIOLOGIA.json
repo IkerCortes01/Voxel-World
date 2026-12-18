@@ -1,0 +1,129 @@
+{
+  "_meta": {
+    "titulo": "Colibrí pico ancho norteño (Cynanthus latirostris) — datos biológicos para el simulador",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-16",
+    "pedido": "\"ahora el\" + ficha del usuario del colibrí pico ancho norteño + lámina de textura, \"con otro agente\".",
+    "rol": "Input data (protocolo 02) de la especie como ENTRADA DE LA TABLA DE ESPECIES de colibríes. La biología completa ya está en 20_COLIBRI_BIOLOGIA.json, que se investigó SOBRE ESTA MISMA ESPECIE (localidad tipo: Valle de México). Este archivo no la repite: la contrasta con la ficha del usuario y fuentes nuevas, y fija lo que distingue a la especie de las otras dos de la tabla (garganta rubí, berilo).",
+    "regla": "Cada valor lleva confianza (MEDIDO / DERIVADO / INFERIDO / ESTIMADO / AUSENTE) y fuente. Donde las fuentes discrepan se dice."
+  },
+
+  "taxonomia": {
+    "nombre_cientifico": "Cynanthus latirostris Swainson, 1827",
+    "nombres": ["Colibrí pico ancho norteño", "Colibrí de pico ancho", "Chupamirto pico ancho", "Broad-billed Hummingbird"],
+    "nota": "'Norteño' distingue a la especie de las poblaciones del Pacífico sur elevadas a especie (C. doubledayi, colibrí corona turquesa) y de las Islas Marías (C. lawrencei). Un dato anterior a esa separación puede ser de ellas (ver 20_, cambios_taxonomicos_recientes_criticos).",
+    "confianza": "MEDIDO"
+  },
+
+  "medidas": {
+    "largo_cm": { "valor": [9, 10], "fuentes": ["Audubon Field Guide: 9-10 cm", "ficha del usuario: 9-10 cm", "20_: 8-10 cm (compilación)", "ASU Ask A Biologist: 10 cm"], "decision": "9-10 cm; el modelo mide 9.65 cm", "confianza": "MEDIDO" },
+    "masa_g": { "valor_central": 3.3, "rango": [3, 6], "fuentes": ["AnAge: 3.3 g", "All About Birds: 3-4 g", "Audubon: 3-6 g", "ficha del usuario: 3-6 g"], "discrepancia": "El techo de 6 g solo aparece en compilaciones generales (Audubon y la ficha); los datos con muestra dan 3-4 g. Se usa 3.3 g para la energética (igual que 21_).", "confianza": "MEDIDO" },
+    "envergadura_cm": { "valor": 13, "rango_audubon": [10, 13], "confianza": "MEDIDO" },
+    "pico": { "descripcion": "Recto, ANCHO en la base (latus + rostris) y aplanado; macho rojo brillante con punta negra", "largo_mm": 21, "confianza": "MEDIDO (forma, color); MEDIDO con reserva (largo, Moore 1939)" },
+    "cola": { "descripcion": "Ligeramente ahorquillada, azul negruzca en el macho", "confianza": "MEDIDO (cualitativo)" }
+  },
+
+  "dimorfismo_sexual": {
+    "estado": "FUERTE y visual",
+    "macho_adulto": {
+      "cuerpo": "Verde azulado iridiscente; a distancia o sin sol directo se ve muy oscuro, casi negro (ficha del usuario; Audubon 'dark blue-green').",
+      "garganta": "Azul zafiro (gorguera)",
+      "cola": "Azul negruzca, ligeramente ahorquillada",
+      "infracaudales": "Blancas",
+      "pico": "Rojo brillante con punta negra",
+      "confianza": "MEDIDO"
+    },
+    "hembra": {
+      "dorso": "Verdoso / 'golden-green above' (All About Birds)",
+      "partes_inferiores": "Gris uniforme ('smooth gray below', Audubon)",
+      "cara": "Franja blanca marcada detrás o sobre el ojo ('white face stripe', Audubon; 'white line behind the eye', All About Birds) con zona auricular oscura",
+      "pico": "Menos rojo: suele tener solo la base rojiza o anaranjada; USGS: 'reddish lower mandible' la separa de casi todas las otras hembras de colibrí",
+      "cola": "Rectrices externas con punta blanca (Birdzilla; 20_)",
+      "confianza": "MEDIDO"
+    },
+    "juvenil": "Parecido a la hembra; los machos adquieren la gorguera azul poco a poco (20_). No modelado.",
+    "tamano": "Machos algo mayores según una fuente; las guías generales dicen 'sexos parecidos' en tamaño. INFERIDO: diferencia por debajo de lo visible (escala de dibujo 0.97 para la hembra, ESTIMADO).",
+    "consecuencia_en_el_juego": "UNA malla por postura y DOS atlas (macho, hembra) con las mismas UV. La lámina entregada es del macho; la hembra se deriva (63_)."
+  },
+
+  "habitat_y_distribucion": {
+    "distribucion": "Principalmente México (residente en gran parte del país) y, local o estacionalmente, el suroeste de EE. UU. (sur de Arizona sobre todo de marzo a septiembre, Audubon).",
+    "tipos": ["Riberas de arroyos y bosque de galería", "Cañones y cañadas", "Bosque abierto de roble/encino de piedemonte ('foothill oak woodlands', Audubon)", "Matorral árido o espinoso", "Bosque tropical caducifolio (20_)", "Áreas urbanas con flores o bebederos"],
+    "altitud": "Cría sobre todo por debajo de ~2,000 m; en Arizona 900-1,500 m (Audubon: 3,000-5,000 ft). 20_ da un rango mexicano de 1,494-3,048 m.",
+    "biomas_del_juego": {
+      "_regla": "El generador sigue exigiendo flor abierta (regla dura de 21_). El bioma solo PESA la probabilidad de aparición. Pesos ESTIMADO; orden INFERIDO de la lista de hábitats.",
+      "BIOME_DESERT": { "peso": 1.0, "por_que": "matorral árido/espinoso y cañadas" },
+      "BIOME_PLAINS": { "peso": 0.9, "por_que": "matorral abierto con nopal y agave" },
+      "BIOME_FOREST": { "peso": 0.7, "por_que": "bosque mixto pino-encino: el encinar abierto" },
+      "BIOME_MOUNTAINS": { "peso": 0.35, "por_que": "laderas; solo lo bajo y con flores" },
+      "BIOME_OCOTAL_*": { "peso": 0.1, "por_que": "pinar cerrado de altura: fuera de su hábitat típico" },
+      "BIOME_MOUNTAIN_PEAKS / OCEAN / BEACH": { "peso": 0.0 },
+      "riberas": "Agua a <= 6 bloques de la flor multiplica por 1.5 (ESTIMADO): 'riberas de arroyos' es el primer hábitat de la lista."
+    },
+    "residencia": { "migratoria_en_mexico": false, "confianza": "MEDIDO (20_; ficha: 'residente en gran parte del país')", "consecuencia": "Presente las cuatro estaciones en el mundo del juego (a diferencia del garganta rubí, migratorio)." },
+    "conservacion": { "IUCN": "Preocupación menor", "poblacion_estimada": "2,200,000 (Audubon)", "confianza": "MEDIDO (compilación secundaria)" }
+  },
+
+  "dieta": {
+    "nectar": {
+      "preferencia": "Flores TUBULARES ROJAS O NARANJAS: muicle (Justicia spicigera), salvias, madreselva (ficha del usuario); agaves y Echeveria como recurso invernal (20_).",
+      "como": "Cerniéndose, con el pico y la lengua dentro de la corola (Audubon).",
+      "bebederos": "Sí, agua azucarada (Audubon; ficha).",
+      "confianza": "MEDIDO"
+    },
+    "artropodos": {
+      "presas": "Insectos diminutos y arañas",
+      "tacticas": ["al vuelo (sale y atrapa en el aire)", "en el follaje, cerniéndose", "robando presas de telarañas"],
+      "fuentes": "Audubon (las dos primeras); ficha del usuario (las tres)",
+      "proporcion_en_la_dieta": "AUSENTE (ver 20_, lagunas)",
+      "confianza": "MEDIDO (tácticas); AUSENTE (cantidades)"
+    },
+    "flores_del_juego": {
+      "_regla": "El juego no tiene muicle ni salvia. Se pesa cada flor por color y forma: la preferencia está MEDIDA, el factor es ESTIMADO.",
+      "ixtle_y_agave_en_flor": 1.4,
+      "nochebuena": { "peso": 1.3, "por_que": "roja; Euphorbia pulcherrima tiene nectarios que visitan colibríes (INFERIDO)" },
+      "cempasuchil": { "peso": 1.0, "por_que": "naranja, pero cabezuela abierta, no tubo" },
+      "dalia": 0.9,
+      "cosmos": { "peso": 0.7, "por_que": "rosa/blanca y abierta" }
+    }
+  },
+
+  "conducta": {
+    "social": "Solitario y bastante territorial con flores y comederos (ficha; 20_). Igual que el genérico (21_).",
+    "velocidades": { "estado": "AUSENTE para la especie", "decision": "Se heredan las del genérico (ESTIMADO) sin factor propio: no se inventa una diferencia." },
+    "confianza": "MEDIDO (cualitativo)"
+  },
+
+  "reproduccion": {
+    "temporada_en_mexico": { "meses": "enero a agosto", "confianza": "MEDIDO (20_)" },
+    "nido": {
+      "constructor": "La hembra sola",
+      "forma": "Taza relativamente suelta de gramíneas, fibras vegetales y telaraña, forrada de plumón vegetal (Audubon); más sencilla que en otras especies",
+      "decoracion": "Por fuera trocitos de hoja o corteza; a diferencia de muchos colibríes, CASI NUNCA líquenes (Audubon; 20_; ficha)",
+      "sitio": "Arbusto caducifolio o árbol bajo, sobre rama horizontal o colgante o en una horqueta, a 0.9-2.7 m (Audubon: 3-9 ft); 20_: máx. 2 m, media 1.1 m",
+      "medidas": "Alto 2.5 cm, diámetro interior 1.9 cm (20_)",
+      "confianza": "MEDIDO"
+    },
+    "huevos": { "numero": 2, "color": "blancos", "medidas_mm": [12, 8], "confianza": "MEDIDO" },
+    "incubacion": { "dias": 17, "por": "la hembra sola", "confianza": "MEDIDO (AnAge; Audubon 'más de 2 semanas')" },
+    "pollos": { "dias": [21, 26], "alimentacion": "La hembra regurgita insectos diminutos, quizá con néctar (Audubon)", "confianza": "MEDIDO" },
+    "consecuencia_en_el_juego": "Al ser residente PUEDE anidar en el mundo. El modelo del nido está hecho (pico_ancho_nido.obj); la conducta de anidar queda para la tabla de especies (61_)."
+  },
+
+  "fuentes_nuevas_de_esta_entrega": [
+    { "fuente": "Audubon Field Guide — Broad-billed Hummingbird", "url": "https://www.audubon.org/field-guide/bird/broad-billed-hummingbird", "uso": "medidas, hábitat, alimentación, nido, huevos, población" },
+    { "fuente": "Cornell Lab — All About Birds, Broad-billed Hummingbird (vía buscador; la página devolvió 403)", "url": "https://www.allaboutbirds.org/guide/Broad-billed_Hummingbird/id", "uso": "masa 3-4 g, plumaje de la hembra" },
+    { "fuente": "USGS Patuxent — identificación", "url": "https://www.mbr-pwrc.usgs.gov/id/framlst/Idtips/h4410id.html", "uso": "mandíbula inferior rojiza de la hembra" },
+    { "fuente": "Birdzilla", "url": "https://www.birdzilla.com/?p=5447", "uso": "puntas blancas de la cola de la hembra" },
+    { "fuente": "Ficha pegada por el usuario (2026-12-16)", "uso": "descripción general, tácticas de caza, flores preferidas, nido sin líquenes" },
+    { "fuente": "20_COLIBRI_BIOLOGIA.json y 99_FUENTES.json", "uso": "todo lo demás (AnAge, Moore 1939, Plazi, Pedregal de San Ángel)" }
+  ],
+
+  "lagunas": [
+    "Velocidades de vuelo de la especie: AUSENTE.",
+    "Proporción de artrópodos en la dieta: AUSENTE.",
+    "Lámina de la hembra: no entregada; se deriva del macho.",
+    "Iridiscencia: el ángulo y la intensidad no están medidos; se modela su efecto cualitativo ('de lejos casi negro')."
+  ]
+}

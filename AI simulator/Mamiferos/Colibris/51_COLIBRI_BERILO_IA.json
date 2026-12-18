@@ -1,0 +1,52 @@
+{
+  "_meta": {
+    "titulo": "Colibrí berilo — la IA: qué hereda del genérico y qué cambia",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-16",
+    "regla": "La IA es la de 21_COLIBRI_IA.json (src/fauna/Colibri.h). Este archivo solo lista los PARÁMETROS de especie que la diferencian, con su evidencia. Lo que la literatura no da, no se inventa: se hereda del genérico.",
+    "codigo": "src/fauna/ColibriBerilo.h: Colibries::especieBerilo(), registrada en la tabla de especies de fauna/Colibri.h (ID_BERILO)"
+  },
+
+  "lo_que_hereda_sin_cambios": [
+    "Estados PERCHADO / VUELO_ESTACIONARIO / VUELO_DIRECCIONAL / PERSECUCION / HUIDA / TORPOR y su coste metabólico (x tasa en percha)",
+    "Reservas de azúcar y grasa; torpor con la grasa baja de noche",
+    "Memoria de 12 flores y utilidad U = recarga x calidad / (1 + coste)",
+    "Aparece SOLO y nunca donde no hay flores (regla dura)",
+    "Huye del jugador a menos de 3 bloques"
+  ],
+
+  "parametros_de_especie": {
+    "aparicion_por_bioma": {
+      "regla": "Tabla de especies (Colibri.h): al nacer junto a una flor se sortea la especie por abundancia x presencia entre las que admiten el bioma. Berilo: biomas Bosque, Ocotal mixto, Ocotal chino, Ocotal blanco, Montañas y Planicies; abundancia 1.5 (genérico 1.0). Nunca en Playa, Desierto, Océanos ni Picos.",
+      "evidencia": "MEDIDO (hábitat: pino-encino, matorral, cafetales, cañones, parques; 500-1800 m lo más común). La traducción a biomas y la abundancia son ESTIMADO.",
+      "codigo": "Colibries::especieBerilo() -> e.biomas, e.abundancia (src/fauna/ColibriBerilo.h)"
+    },
+    "sexo": { "regla": "fraccionMachos 0.5 (lo sortea Colibries::Mundo::nacer)", "confianza": "INFERIDO", "efecto": "Atlas y brillo de la garganta por sexo; la hembra, escala 0.97." },
+    "territorialidad": {
+      "radio_territorio_bloques": { "valor": 11, "generico": 8, "confianza": "ESTIMADO", "estado": "CONECTADO: Especie::radioTerritorio (echa a cualquier colibrí, de cualquier especie, que entre en ese radio)" },
+      "ventaja_residente": { "valor": 1.5, "generico": 1.3, "confianza": "ESTIMADO", "estado": "NO conectado: la tabla no tiene ese campo" },
+      "domina_a_otras_especies": { "valor": true, "confianza": "MEDIDO", "efecto_esperado": "En PERSECUCIÓN contra otra especie, el berilo echa al otro aunque el otro sea el residente", "estado": "NO conectado: haría falta un campo de dominancia en Especie" }
+    },
+    "dieta": {
+      "caza_desde_percha": { "valor": true, "por_minuto": 1.0, "confianza": "MEDIDO (conducta) / ESTIMADO (frecuencia)", "estado": "Especie::cazaPorMinuto: salidas cortas desde la percha (sin entidades insecto)" },
+      "flores": "generalista: todas las del juego valen igual (MEDIDO cualitativo)"
+    },
+    "movimientos": { "migra": false, "desplazamiento_altitudinal": true, "estado": "Residente todo el año: nunca se retira por estación. El desplazamiento altitudinal NO está implementado." },
+    "reproduccion": { "huevos": 2, "incuba": "la hembra sola", "estado": "Modelo del nido listo; conducta de anidar NO implementada." }
+  },
+
+  "dibujo": {
+    "posturas": "Las cuatro del genérico, mallas propias (berilo_<postura>.obj).",
+    "aleteo": "Aleteo::BORRON: en vuelo NO alterna mallas; la malla de la postura trae el grupo 'borron' (abanico translúcido de 140 grados, más denso en los extremos de la batida) que main.cpp dibuja con mezcla y sin escribir profundidad.",
+    "iridiscencia": "Pesos por vértice en los OBJ (v x y z gorguera dorso): gorguera = verde esmeralda de garganta y pecho (destella con el sol, se apaga a contraluz); dorso = verde de corona y dorso + cobre/bronce de alas y cola.",
+    "macho_y_hembra": "Dos atlas con las mismas UV."
+  },
+
+  "criterios_de_validacion": [
+    "Nunca nace en el mar, la playa ni los picos nevados (test_colibri_berilo.cpp).",
+    "En el bosque salen berilos de los dos sexos, también en verano (residente); en el pinar alto sale el berilo y no el garganta rubí (test).",
+    "El modelo mide 8-10 cm y 10-13 cm de envergadura (static_assert en BeriloModelo3D.h).",
+    "Se ve verde con alas y cola cobrizas y el pico de base rosada (fotos del banco: VOXELWORLD_BENCH_PIEZAS=H con VOXELWORLD_BENCH_COLIBRI=berilo)."
+  ]
+}

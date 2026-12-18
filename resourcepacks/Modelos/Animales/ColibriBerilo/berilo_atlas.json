@@ -1,0 +1,19 @@
+{
+  "_meta": "GENERADO por tools/colibri_berilo/ConstruirBerilo.ps1 a partir de AI simulator/Mamiferos/Colibris/53_COLIBRI_BERILO_ANATOMIA.json. No editar a mano.",
+  "texturas": ["berilo_macho_atlas.png", "berilo_hembra_atlas.png"],
+  "mascara_iridiscencia": "berilo_iridiscencia.png",
+  "px": [1024, 1024],
+  "escala_desde_fuente": 0.5000,
+  "origen_uv": "arriba-izquierda; v crece hacia abajo. Para OpenGL usar 1 - v.",
+  "piezas": {
+    "cabeza": { "uv": [0.003906, 0.574219, 0.499023, 0.801758], "px": [4, 588, 507, 233], "fuente_px": [81, 184, 1093, 648] },
+    "pico": { "uv": [0.003906, 0.809570, 0.357422, 0.895508], "px": [4, 829, 362, 88], "fuente_px": [1210, 174, 1932, 348] },
+    "pata_derecha": { "uv": [0.856445, 0.301758, 0.908203, 0.397461], "px": [877, 309, 53, 98], "fuente_px": [1359, 428, 1463, 623] },
+    "cuerpo": { "uv": [0.003906, 0.003906, 0.949219, 0.293945], "px": [4, 4, 968, 297], "fuente_px": [56, 730, 1991, 1322] },
+    "ala_izquierda": { "uv": [0.003906, 0.301758, 0.356445, 0.566406], "px": [4, 309, 361, 271], "fuente_px": [62, 1424, 783, 1964] },
+    "ala_derecha": { "uv": [0.364258, 0.301758, 0.715820, 0.565430], "px": [373, 309, 360, 270], "fuente_px": [814, 1424, 1532, 1963] },
+    "cola": { "uv": [0.506836, 0.574219, 0.759766, 0.783203], "px": [519, 588, 259, 214], "fuente_px": [1473, 1542, 1990, 1969] },
+    "borron": { "uv": [0.723633, 0.301758, 0.848633, 0.539063], "px": [741, 309, 128, 243], "fuente_px": [-1, -1, -1, -1] },
+    "nido": { "uv": [0.767578, 0.574219, 0.861328, 0.667969], "px": [786, 588, 96, 96], "fuente_px": [-1, -1, -1, -1] }
+  }
+}

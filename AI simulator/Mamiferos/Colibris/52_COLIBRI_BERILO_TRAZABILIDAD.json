@@ -1,0 +1,49 @@
+{
+  "_meta": {
+    "titulo": "Colibrí berilo — trazabilidad de cada número",
+    "version": "1.0",
+    "fecha": "2026-12-16",
+    "regla": "Cada parámetro del motor apunta a su fuente y a su confianza."
+  },
+  "escala_de_confianza": {
+    "MEDIDO": "Publicado para la especie",
+    "DERIVADO": "Calculado de valores medidos",
+    "INFERIDO": "Tomado de especies de la familia (Trochilidae es muy conservada en forma y fisiología)",
+    "ESTIMADO": "Decisión de juego documentada",
+    "AUSENTE": "La literatura abierta no lo da"
+  },
+  "fuentes": [
+    { "id": "BOW", "cita": "Weller, A.-A. y G. M. Kirwan (2021). Berylline Hummingbird (Saucerottia beryllina), version 1.1. Birds of the World. Cornell Lab of Ornithology. doi:10.2173/bow.berhum.01.1", "acceso": "vía el resumen de Wikipedia (en), que la cita como ref. 9" },
+    { "id": "IUCN", "cita": "BirdLife International (2021). Saucerottia beryllina. IUCN Red List of Threatened Species." },
+    { "id": "IOC", "cita": "Gill, F., D. Donsker y P. Rasmussen (2022). IOC World Bird List v12.2" },
+    { "id": "WELLER1998", "cita": "Weller, A.-A. (1998). Geographic variation in the Amazilia beryllina complex. Bull. B.O.C. — NO LEÍDO (el PDF no respondió); contiene las medidas de pico, ala y cola" },
+    { "id": "PEDIDO", "cita": "Ficha del colibrí berilo pegada por el usuario (2026-12-16) y la lámina 'Colibrí berilo Texture Map.webp'" },
+    { "id": "GENERICO", "cita": "20-23_COLIBRI_*.json (Cynanthus latirostris), para todo lo INFERIDO" }
+  ],
+  "auditoria": [
+    { "parametro": "largo 8-10 cm", "valor": "0.080-0.100 m", "confianza": "MEDIDO", "fuente": "BOW, PEDIDO" },
+    { "parametro": "envergadura", "valor": "0.10-0.13 m (modelo 0.120)", "confianza": "MEDIDO (rango) / ESTIMADO (centro)", "fuente": "PEDIDO" },
+    { "parametro": "masa macho / hembra", "valor": "4.4 / 4.0 g", "confianza": "MEDIDO", "fuente": "BOW" },
+    { "parametro": "semiejes del tronco", "valor": "9.3 x 10.4 x 20.5 mm", "confianza": "DERIVADO", "fuente": "GENERICO x (4.4/3.3)^(1/3)" },
+    { "parametro": "pico", "valor": "recto, 18.5 mm", "confianza": "MEDIDO (forma, color) / ESTIMADO (largo)", "fuente": "BOW, PEDIDO" },
+    { "parametro": "ala plegada", "valor": "52 mm", "confianza": "INFERIDO", "fuente": "GENERICO" },
+    { "parametro": "cola", "valor": "30 mm", "confianza": "ESTIMADO", "fuente": "cierra el largo total medido" },
+    { "parametro": "relación de aspecto del ala", "valor": "6.9", "confianza": "DERIVADO", "fuente": "silueta de la lámina a la envergadura del modelo (la familia ronda 7-9: el ala pintada es algo ancha)" },
+    { "parametro": "hábitat y altitud", "valor": "pino-encino, matorral, cafetal, parques; 500-1800 m", "confianza": "MEDIDO", "fuente": "BOW" },
+    { "parametro": "pesos por bioma", "valor": "ver 51_", "confianza": "ESTIMADO", "fuente": "traducción del hábitat a src/terrain/BiomeTypes.h" },
+    { "parametro": "fracción de berilos en su hábitat", "valor": "0.55", "confianza": "ESTIMADO", "fuente": "PEDIDO: 'muy común en México'" },
+    { "parametro": "residente / no migra", "valor": "true", "confianza": "MEDIDO", "fuente": "BOW" },
+    { "parametro": "territorial, domina a otras especies", "valor": "radio 10, ventaja 1.5", "confianza": "MEDIDO (cualitativo) / ESTIMADO (números)", "fuente": "BOW, PEDIDO" },
+    { "parametro": "2 huevos blancos, incuba la hembra", "valor": "2", "confianza": "MEDIDO", "fuente": "BOW, PEDIDO" },
+    { "parametro": "incubación", "valor": "16 d", "confianza": "INFERIDO (AUSENTE en la especie)", "fuente": "Amazilia spp." },
+    { "parametro": "volantón", "valor": "~20 d", "confianza": "MEDIDO", "fuente": "BOW" },
+    { "parametro": "medidas del nido y huevos", "valor": "36 mm / 13.5 x 9 mm", "confianza": "ESTIMADO", "fuente": "nidos de colibríes de 4-5 g" },
+    { "parametro": "aleteo", "valor": "35-45 Hz", "confianza": "INFERIDO", "fuente": "alometría de Trochilidae" },
+    { "parametro": "hembra: garganta y vientre pálidos, pico negro", "valor": "atlas propio", "confianza": "MEDIDO (cualitativo) / ESTIMADO (intensidad)", "fuente": "BOW, PEDIDO" }
+  ],
+  "parametros_ESTIMADOS": 11,
+  "lo_que_falta_para_subir_de_confianza": [
+    "Leer Weller 1998 (medidas por subespecie y sexo) y sustituir pico, ala y cola.",
+    "Una medida publicada de frecuencia de aleteo de la especie."
+  ]
+}

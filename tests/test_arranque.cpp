@@ -147,8 +147,74 @@ TEST_CASE("Arranque: el menu se ensena antes de cargar texturas y terreno") {
     // Y lo ultimo que hace es arrancar los hilos de trabajo, como antes.
     const size_t c = src.find("struct CargaDeArranque {");
     REQUIRE(c != std::string::npos);
-    const std::string carga = src.substr(c, 7500);
+    // (Hasta el final del struct, no un numero fijo de letras: los
+    // comentarios de las fases crecen.)
+    const size_t finCarga = src.find("static CargaDeArranque g_cargaDeArranque;", c);
+    REQUIRE(finCarga != std::string::npos);
+    const std::string carga = src.substr(c, finCarga - c);
     CHECK(carga.find("g_gameState->world.finishInitialGeneration();") != std::string::npos);
     CHECK(carga.find("prewarmItemTextures();") != std::string::npos);
     CHECK(carga.find("g_textureManager->precargarTodasLasCaras();") != std::string::npos);
+}
+
+TEST_CASE("Arranque: los iconos de los items van con los mipmaps por tandas") {
+    // Rendimiento 2026-12-17: cada icono rehacia los mipmaps del array ENTERO
+    // (una espera a la GPU por icono). Los mipmaps por tandas se apagan
+    // DESPUES de los iconos, y una ultima pasada los deja al dia.
+    const std::string src = leerA("src/main.cpp");
+    const size_t c = src.find("struct CargaDeArranque {");
+    REQUIRE(c != std::string::npos);
+    const size_t f3 = src.find("} else if (fase == 3) {", c);
+    REQUIRE(f3 != std::string::npos);
+    const size_t f4 = src.find("} else if (fase == 4) {", f3);
+    REQUIRE(f4 != std::string::npos);
+    const std::string fase3 = src.substr(f3, f4 - f3);
+    const size_t iconos = fase3.find("prewarmItemTextures();");
+    const size_t apaga = fase3.find("g_textureManager->mipmapsPorTandas = false;");
+    const size_t rehace = fase3.find("g_textureManager->rehacerMipmapsDelArray();");
+    REQUIRE(iconos != std::string::npos);
+    REQUIRE(apaga != std::string::npos);
+    REQUIRE(rehace != std::string::npos);
+    CHECK(iconos < apaga);
+    CHECK(apaga < rehace);
+    // Y si faltan iconos (en el menu, por tandas) se vuelve sin apagarlos.
+    CHECK(fase3.find("if (g_prewarmFalta) return false;") < apaga);
+}
+
+TEST_CASE("Arranque: el cesped 3D se prepara antes de mallar el mundo") {
+    // Rendimiento 2026-12-17: antes se preparaba en el primer cuadro dentro del
+    // mundo y mandaba a remallar todo lo ya cargado (cada chunk, dos veces).
+    const std::string src = leerA("src/main.cpp");
+    CHECK(src.find("void prepararCespedDenso() { dibujarCespedDenso(true); }") != std::string::npos);
+    CHECK(src.find("void dibujarCespedDenso(bool soloPreparar = false) {") != std::string::npos);
+    CHECK(src.find("if (soloPreparar) return;") != std::string::npos);
+    // En la carga directa, en la fase 3 (antes de la 4 y la 5, que mallan)...
+    const size_t f3 = src.find("} else if (fase == 3) {");
+    const size_t f4 = src.find("} else if (fase == 4) {", f3);
+    REQUIRE(f3 != std::string::npos);
+    REQUIRE(f4 != std::string::npos);
+    CHECK(src.substr(f3, f4 - f3).find("g_gameState->world.prepararCespedDenso();") != std::string::npos);
+    // ...y en la pantalla de carga, antes de buscar el spawn.
+    const size_t pc = src.find("if (g_cargaDeArranque.hecha) g_gameState->world.prepararCespedDenso();");
+    const size_t spawn = src.find("if (!g_gameState->spawnFound && elapsed >= 0.5f) {");
+    REQUIRE(pc != std::string::npos);
+    REQUIRE(spawn != std::string::npos);
+    CHECK(pc < spawn);
+}
+
+TEST_CASE("Arranque: el terreno inicial lo generan los hilos, no la fase 4 en serie") {
+    // Rendimiento 2026-12-17: las fases 4 y 5 (el origen, en este hilo) solo
+    // con VW_CARGA_ORIGEN=1; si no, de la 3 a la 6 (arrancar los hilos).
+    const std::string src = leerA("src/main.cpp");
+    const size_t f3 = src.find("} else if (fase == 3) {");
+    const size_t f4 = src.find("} else if (fase == 4) {", f3);
+    REQUIRE(f3 != std::string::npos);
+    REQUIRE(f4 != std::string::npos);
+    const std::string fase3 = src.substr(f3, f4 - f3);
+    CHECK(fase3.find("getenv(\"VW_CARGA_ORIGEN\")") != std::string::npos);
+    const size_t a = fase3.find("fase = enMenu ? 6 : 4;");
+    const size_t b = fase3.find("if (!conOrigen) fase = 6;");
+    REQUIRE(a != std::string::npos);
+    REQUIRE(b != std::string::npos);
+    CHECK(a < b);
 }

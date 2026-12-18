@@ -1,0 +1,49 @@
+{
+  "_meta": {
+    "titulo": "Colibrí garganta rubí — trazabilidad: de cada número del código a su fuente",
+    "version": "1.0",
+    "fecha": "2026-12-15",
+    "regla": "Cada parámetro de src/fauna/ColibriGargantaRubi.h y de ColibriGargantaRubiModelo3D.h aparece aquí con su origen, su confianza y cómo se tradujo."
+  },
+
+  "fuentes": [
+    { "id": "F1", "cita": "Ficha del usuario (pedido del 2026-12-15): medidas 7-9,5 cm, 2-6 g, 55-75 Hz; plumaje por sexo; dieta; conducta; nido; migración y presencia en México (San Pedro Cholula, Puebla)." },
+    { "id": "F2", "cita": "Wikipedia (en), 'Ruby-throated hummingbird' (consultada 2026-12-15), que cita a Cornell Lab (All About Birds) y Animal Diversity Web: largo, envergadura, masas medias por sexo, pico, dedo medio, huevos, empollado, volantón, cruce del Golfo, longevidad, población.", "url": "https://en.wikipedia.org/wiki/Ruby-throated_hummingbird" },
+    { "id": "F3", "cita": "North American Bird Bander (notas de anillamiento; valores de referencia de Pyle 1997): cuerda alar ~45 mm, cola 27-28 mm, culmen expuesto 18,5 mm; razón de medias de ala macho/hembra 0,87.", "url": "https://sora.unm.edu/sites/default/files/NABB_41-4_151-169.pdf" },
+    { "id": "F4", "cita": "National Audubon Society, Guide to North American Birds: 'Ruby-throated Hummingbird' (área de invernada desde el sur de Sinaloa por el Pacífico y el sur de Veracruz por el Golfo hasta Costa Rica; fidelidad de sitio).", "url": "https://www.audubon.org/field-guide/bird/ruby-throated-hummingbird" },
+    { "id": "F5", "cita": "Journey North, 'January: Basking in the Tropics' y 'Annual Cycle' (salida desde enero; costa norte de Yucatán a fines de febrero).", "url": "https://journeynorth.org/node/452" },
+    { "id": "F6", "cita": "20_COLIBRI_BIOLOGIA.json y 21_COLIBRI_IA.json (familia Trochilidae; torpor de Archilochus alexandri, J Exp Biol 225(2), 2022)." },
+    { "id": "F7", "cita": "Lámina del usuario: AI simulator/Mamiferos/Colibris/Colibrí garganta rubí Texture map.webp (2048x2048 reales; el rótulo dice 4096)." },
+    { "id": "NO_ACCESIBLE", "cita": "Cornell All About Birds devolvió 403 a la consulta automática; Birds of the World es de pago. Sus cifras se tomaron a través de F2/F4 y quedan marcadas así." }
+  ],
+
+  "parametros": [
+    { "codigo": "Medidas::LARGO_MIN/MAX_M = 0,070/0,095", "valor": "7-9,5 cm", "fuente": "F1", "confianza": "MEDIDO", "traduccion": "static_assert del largo del modelo (8,8 cm)" },
+    { "codigo": "Medidas::PICO_LARGO_M = 1,6 cm (macho)", "fuente": "F2 (≤2 cm), F3 (hembra 18,5 mm)", "confianza": "ESTIMADO dentro de lo MEDIDO", "traduccion": "macho; la hembra sale con la escala 1,04 (pico real de hembra ~15 % más largo: AUSENTE en el modelo, ver riesgos)" },
+    { "codigo": "Medidas::PICO_CURVATURA_M = 1 mm", "fuente": "F1 ('ligeramente curvado')", "confianza": "INFERIDO" },
+    { "codigo": "Medidas::ALA_M = 4,1 cm", "fuente": "F3 (45 mm hembra, ×0,87 macho)", "confianza": "DERIVADO (media de sexos)" },
+    { "codigo": "Medidas::COLA_M = 2,7 cm", "fuente": "F3", "confianza": "MEDIDO" },
+    { "codigo": "Aspecto hembra.escala = 1,04", "fuente": "F2 (3,4 g macho, 3,8 g hembra)", "confianza": "DERIVADO: (3,8/3,4)^(1/3)" },
+    { "codigo": "aleteoRealMinHz/MaxHz = 55/75", "fuente": "F1", "confianza": "MEDIDO", "traduccion": "documental: se dibuja un borrón (Aleteo::BORRON)" },
+    { "codigo": "agilidad = 9, frenado = 5", "fuente": "F1 ('frena en seco', 'vuela hacia atrás o de lado')", "confianza": "ESTIMADO (cualitativo → número)" },
+    { "codigo": "retrocedeDeLaFlor = true", "fuente": "F1", "confianza": "MEDIDO cualitativo" },
+    { "codigo": "cazaPorMinuto = 1,2", "fuente": "F1 (caza insectos); frecuencia AUSENTE", "confianza": "ESTIMADO" },
+    { "codigo": "preferenciaFlor (nochebuena 1,5; dalia 1,2; cempasúchil 0,7; cosmos 0,4)", "fuente": "F1 (rojas/naranjas, tubulares)", "confianza": "INFERIDO" },
+    { "codigo": "migratoria; llegada 243-293; salida 45-115", "fuente": "F1, F4, F5", "confianza": "INFERIDO" },
+    { "codigo": "anidaEnMexico = false", "fuente": "F1 ('anida en el este de Norteamérica')", "confianza": "MEDIDO" },
+    { "codigo": "biomas (llanura, bosque, desierto, playa, laderas)", "fuente": "F1, F4", "confianza": "INFERIDO" },
+    { "codigo": "gorguera macho: sol (1,35;1,10;1,05) sombra (0,13;0,07;0,08) exp 2", "fuente": "F1 ('a contraluz o sin sol directo puede verse negra')", "confianza": "ESTIMADO (forma cualitativa medida; números de ajuste visual)" },
+    { "codigo": "dorso: sol (1,08;1,22;1,02) sombra (0,66;0,70;0,60) exp 2", "fuente": "F1 ('verde metálico o iridiscente')", "confianza": "ESTIMADO" },
+    { "codigo": "fraccionMachos = 0,5", "fuente": "—", "confianza": "AUSENTE" },
+    { "codigo": "DIA_INICIAL = 319 (16-nov)", "fuente": "decisión de juego", "confianza": "ESTIMADO" },
+    { "codigo": "Atlas (islas, perfil del cuerpo, hombro y punta del ala)", "fuente": "F7, medido por tools/colibri/AtlasGargantaRubi.cs", "confianza": "MEDIDO (sobre la lámina)" }
+  ],
+
+  "riesgos_y_huecos": [
+    "La lámina NO es un UV real (rótulo, rejilla y fondo): la proyección de la cabeza (longitud/latitud con los ojos a ±65°) y el desdoblado del cuerpo son una interpretación; la frente (la muesca en V de la lámina) se rellena por dilatación de colores vecinos.",
+    "Pico de la hembra más largo: no modelado aparte (una sola malla escalada).",
+    "Cola del macho ahorquillada: solo en el atlas (recorte del alfa), no en la geometría.",
+    "Sin insectos en el juego: la caza es solo el vuelo.",
+    "Sin estaciones en el juego: el calendario es derivado (ver 25_)."
+  ]
+}

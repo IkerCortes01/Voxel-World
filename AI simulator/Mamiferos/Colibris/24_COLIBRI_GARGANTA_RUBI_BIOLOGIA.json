@@ -1,0 +1,99 @@
+{
+  "_meta": {
+    "titulo": "Colibrí garganta rubí (Archilochus colubris) — datos biológicos para el simulador",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-15",
+    "pedido": "quiero que implementes un nuevo mob: [ficha del colibrí garganta rubí] y con este texture map",
+    "rol": "Salida del protocolo 02 sobre esta especie (bloque 'Input data' del ODD). Tercera especie de colibrí del framework, PRIMERA MIGRATORIA: obliga a añadir estacionalidad (presencia por día del año) a la tabla de especies.",
+    "regla": "Cada valor lleva confianza (MEDIDO, DERIVADO, INFERIDO, ESTIMADO, AUSENTE) y fuente (ver 26_COLIBRI_GARGANTA_RUBI_TRAZABILIDAD.json). Los huecos se declaran AUSENTE.",
+    "relacion_con_20_23": "20-23 describen el colibrí genérico (forma de Cynanthus latirostris, muchas especies citadas). Lo que vale para toda la familia (torpor, costes por estado, memoria de flores, revisita) se HEREDA de 20/21 sin repetirlo; aquí solo va lo propio de A. colubris. Archilochus alexandri, congénere, ya era la referencia de torpor en 20_ (2,9 g, n=7): para A. colubris (3-4 g) esa inferencia es todavía más directa (mismo género)."
+  },
+
+  "identidad": {
+    "nombre_comun": "Colibrí garganta rubí",
+    "nombre_ingles": "Ruby-throated Hummingbird",
+    "cientifico": "Archilochus colubris (Linnaeus, 1758)",
+    "familia": "Trochilidae",
+    "estado_conservacion": { "valor": "Preocupación menor (UICN)", "confianza": "MEDIDO" },
+    "poblacion": { "valor": "34-36 millones (2021)", "confianza": "MEDIDO", "nota": "Wikipedia, citando a Partners in Flight" }
+  },
+
+  "morfometria": {
+    "largo_total_cm": { "rango": [7.0, 9.5], "confianza": "MEDIDO", "fuente": "ficha del usuario; Cornell/ADW (7-9 cm)" },
+    "envergadura_cm": { "rango": [8.0, 11.0], "confianza": "MEDIDO", "fuente": "Cornell/ADW vía Wikipedia" },
+    "masa_g": { "rango": [2.0, 6.0], "media_macho": 3.4, "media_hembra": 3.8, "confianza": "MEDIDO", "nota": "el máximo de 6 g es la hembra cargada de grasa antes de cruzar el Golfo (duplica la grasa)" },
+    "pico": { "largo_max_cm": 2.0, "culmen_expuesto_hembra_mm": 18.5, "confianza": "MEDIDO", "forma": "fino y ligeramente curvado (ficha del usuario); negro" },
+    "cuerda_alar": { "hembra_mm": 45.0, "razon_macho_hembra": 0.87, "macho_mm_derivado": 39.0, "confianza": "MEDIDO (hembra y razón); DERIVADO (macho)", "fuente": "North American Bird Bander (banding notes, Pyle 1997)" },
+    "cola_mm": { "valor": [27, 28], "confianza": "MEDIDO", "nota": "desde la inserción de las rectrices centrales" },
+    "dedo_medio_cm": { "valor": 0.6, "confianza": "MEDIDO" },
+    "dimorfismo_de_tamano": "La HEMBRA es mayor (masa y ala). El macho tiene el pico más corto y la cola ahorquillada."
+  },
+
+  "plumaje": {
+    "macho_adulto": {
+      "dorso_y_corona": "verde metálico / iridiscente",
+      "gorguera": "roja iridiscente; a contraluz o sin sol directo se ve NEGRA (color estructural: depende del ángulo entre luz, pluma y observador)",
+      "pecho": "claro, con collar blanco bajo la gorguera; flancos verdosos-grisáceos",
+      "cola": "oscura, ahorquillada, SIN puntas blancas",
+      "confianza": "MEDIDO (ficha del usuario, guías de campo)"
+    },
+    "hembra_y_joven": {
+      "dorso": "verde",
+      "partes_inferiores": "blanco grisáceas, sin tonos anaranjados marcados",
+      "garganta": "blanquecina, a veces con motitas o rayas oscuras finas (el joven macho puede tener alguna escama roja)",
+      "cola": "redondeada, oscura con PUNTAS BLANCAS en las rectrices externas",
+      "cara": "antifaz oscuro con un puntito blanco detrás del ojo",
+      "confianza": "MEDIDO (ficha del usuario); motitas del joven: INFERIDO de guías de campo"
+    },
+    "alas": "cortas: posado, la punta del ala NO llega a la punta de la cola (MEDIDO cualitativo, ficha)"
+  },
+
+  "vuelo": {
+    "aleteo_hz": { "rango": [55, 75], "confianza": "MEDIDO", "fuente": "ficha del usuario (Wikipedia da hasta 80/s en cernido)" },
+    "sustentacion": { "bajada_pct": 75, "subida_pct": 25, "confianza": "MEDIDO (familia)" },
+    "maniobras": "frena en seco, vuela hacia atrás y de lado con precisión; cernido estacionario ante la flor",
+    "velocidad_crucero_m_s": { "valor": null, "confianza": "AUSENTE", "uso": "se hereda el ESTIMADO del genérico (6 m/s)" },
+    "cruce_del_golfo": { "km": 800, "horas": 20, "confianza": "MEDIDO", "nota": "vuelo sin escalas; no aplica al mundo del juego" }
+  },
+
+  "dieta": {
+    "nectar": "flores tubulares, sobre todo rojas o naranjas; savia (pozos de pájaros carpinteros chupasavia); agua azucarada de bebederos",
+    "insectos": "mosquitos, pulgones, arañas y otros artrópodos pequeños; los caza al vuelo ('hawking') desde una percha o los recoge del follaje y de telarañas",
+    "proporcion_insectos": { "valor": null, "confianza": "AUSENTE" },
+    "flores_del_juego": {
+      "nochebuena": "brácteas rojas, florece en invierno, ciatios con nectarios: INFERIDO preferida",
+      "dalia": "Dahlia coccinea silvestre roja/naranja, visitada por colibríes: INFERIDO buena",
+      "cempasuchil": "naranja pero cabezuela de asterácea con poco néctar para un pico largo: INFERIDO pobre",
+      "cosmos": "rosa/morado, de insectos: INFERIDO mala",
+      "ixtle_y_agave_en_flor": "inflorescencias grandes (heredado de 21_)",
+      "nota": "El juego no tiene flores tubulares; la preferencia se pondera por COLOR y por lo que se sabe de cada planta."
+    }
+  },
+
+  "conducta": {
+    "territorialidad": "territorial con flores y bebederos, también en invierno; persigue a intrusos de su especie y de otras",
+    "solitario": true,
+    "torpor_nocturno": { "confianza": "INFERIDO", "nota": "heredado de 20_ (A. alexandri, mismo género)" },
+    "actividad": "diurna (heredado de 20_)"
+  },
+
+  "reproduccion": {
+    "donde": "este de Norteamérica (EE. UU. y Canadá), en verano. NO en México.",
+    "nido": { "constructor": "solo la hembra", "tamano": "dedal grande (~4,5 cm de diámetro, INFERIDO de 'about 2 inches')", "materiales": "fibras vegetales, seda de araña, musgo, líquenes, escamas de yemas", "altura_m": [3.1, 12.2], "confianza": "MEDIDO salvo tamaño" },
+    "huevos": { "numero": 2, "rango": [1, 3], "color": "blanco", "tamano_mm": [12.9, 8.5], "confianza": "MEDIDO" },
+    "pollos": { "empollado_dias": [12, 14], "volanton_dias": [18, 22], "confianza": "MEDIDO" },
+    "nidadas_por_verano": [1, 2]
+  },
+
+  "migracion_y_presencia_en_mexico": {
+    "estatus_en_mexico": "INVERNANTE y de paso. Pasa el invierno en México y Centroamérica (vertiente del Pacífico desde el sur de Sinaloa; del Golfo desde el sur de Veracruz; Oaxaca; península de Yucatán) hasta Costa Rica / oeste de Panamá. En Puebla (p. ej. San Pedro Cholula) registrado (ficha del usuario).",
+    "llegada": { "valor": "septiembre-octubre", "confianza": "INFERIDO", "fuente": "Audubon/Journey North: la migración de otoño empieza a principios de agosto en el norte; pico en la costa del Golfo de mediados de agosto a principios de septiembre" },
+    "salida": { "valor": "desde mediados de febrero hasta finales de abril", "confianza": "INFERIDO", "fuente": "Journey North: algunos empiezan a subir en enero y llegan a la costa norte de Yucatán a finales de febrero; en abril llegan a la costa del Golfo de EE. UU." },
+    "fidelidad_de_sitio": "probablemente vuelve al mismo lugar cada invierno (INFERIDO, Audubon)",
+    "orden_de_sexos": "los machos preceden a las hembras en ambas migraciones (MEDIDO)",
+    "habitat_invernal": "bordes de bosque, jardines, matorral tropical y seco, tierras bajas y medias (INFERIDO); no en pinares altos ni picos"
+  },
+
+  "longevidad": { "maxima_anillado_anos": 9.1, "nota": "los machos rara vez pasan de 5 años", "confianza": "MEDIDO" }
+}

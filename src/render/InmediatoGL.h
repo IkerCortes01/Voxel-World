@@ -107,27 +107,35 @@ inline void fijarTex(void*, const float t[2]) { ::glTexCoord2f(t[0], t[1]); }
 } // namespace gl
 
 // El grabador del juego (un solo hilo: el de dibujo).
-inline Grabadora& grabadora() {
-    static Grabadora g = [] {
-        Grabadora r;
-        r.backend.dibujar = &gl::dibujar;
-        r.backend.leerActual = &gl::leerActual;
-        r.backend.fijarColor = &gl::fijarColor;
-        r.backend.fijarTex = &gl::fijarTex;
-        return r;
-    }();
-    return g;
+//
+// ⭐ SIN "static" DENTRO DE LA FUNCION (2026-12-17). PEDIDO: "has un agente que
+// mejore el rendiminto y tiempo de carga y actualizacion".
+// grabadora() y desactivado() se llaman en CADA glVertex/glColor/glTexCoord
+// (miles por cuadro: los colibries, la lluvia, el HUD). Con una variable
+// "static" local, MSVC comprueba en cada llamada si ya esta inicializada (la
+// guarda de los static con hilos: leer el TLS y comparar). MEDIDO (VW_MUESTREO,
+// banco, escena H): desactivado() 1,8 % y grabadora() 1,0 % de las muestras del
+// hilo principal, solo en esa comprobacion. Como variables "inline" del espacio
+// de nombres se inicializan una vez antes de main y la llamada es una lectura.
+// Mismo comportamiento: el mismo backend y el mismo VW_SIN_LOTES.
+inline Grabadora crearGrabadora() {
+    Grabadora r;
+    r.backend.dibujar = &gl::dibujar;
+    r.backend.leerActual = &gl::leerActual;
+    r.backend.fijarColor = &gl::fijarColor;
+    r.backend.fijarTex = &gl::fijarTex;
+    return r;
 }
+inline Grabadora g_grabadora = crearGrabadora();
+inline Grabadora& grabadora() { return g_grabadora; }
 
 // Directo al driver: grabando una lista, o con VW_SIN_LOTES=1.
 inline int g_listas = 0;
-inline bool desactivado() {
-    static const bool no = [] {
-        const char* e = std::getenv("VW_SIN_LOTES");
-        return e && e[0] == '1';
-    }();
-    return no;
-}
+inline const bool g_sinLotes = [] {
+    const char* e = std::getenv("VW_SIN_LOTES");
+    return e && e[0] == '1';
+}();
+inline bool desactivado() { return g_sinLotes; }
 inline bool directo() { return g_listas > 0 || desactivado(); }
 
 // ---- las funciones a las que apuntan las macros ----

@@ -1,0 +1,215 @@
+﻿{
+  "_meta": {
+    "titulo": "Colibrí berilo (Saucerottia beryllina) — anatomía, forma 3D y mapa de texturas",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-16",
+    "rol": "Forma externa medida/estimada, las capas internas (por analogía con 23_COLIBRI_ANATOMIA.json, que es de la misma familia), el modelo 3D dibujable y el mapa de cada parte sobre la lámina de textura del berilo. Lo lee tools/colibri_berilo/ConstruirBerilo.ps1.",
+    "regla": "Cada número lleva confianza: MEDIDO / DERIVADO / INFERIDO / ESTIMADO / AUSENTE.",
+    "pedido": "\"ahora implementa este\" (ficha del colibrí berilo) \"con otro agente\", con la lámina 'Colibrí berilo Texture Map.webp'."
+  },
+
+  "como_se_relaciona_con_los_otros_archivos": {
+    "50_COLIBRI_BERILO_BIOLOGIA.json": "De ahí salen la masa, el largo, la envergadura y el dimorfismo.",
+    "51_COLIBRI_BERILO_IA.json": "Usa las posturas de aquí (las mismas cuatro del colibrí genérico).",
+    "23_COLIBRI_ANATOMIA.json (raíz de AI simulator)": "El colibrí genérico (Cynanthus latirostris). La forma del berilo es la MISMA construcción (tronco superelíptico, cabeza elipsoide, pico cónico, tarjetas con alfa) con las medidas de esta especie. Las capas internas se escalan desde allí.",
+    "BeriloModelo3D.h": "Repite los números como constexpr; la herramienta los verifica contra este archivo."
+  },
+
+  "sistema_de_coordenadas": {
+    "unidades": "metros; el motor convierte a bloques de 0.60 m",
+    "ejes": "+X derecha del ave, +Y arriba, +Z hacia la punta del pico",
+    "origen": "Centro del tronco"
+  },
+
+  "escala_del_ejemplar_modelado": {
+    "especie_de_la_forma": "Saucerottia beryllina, macho adulto (forma nominal)",
+    "masa_g": { "valor": 4.4, "hembra": 4.0, "rango_ficha": [3, 6], "confianza": "MEDIDO (Birds of the World, Weller y Kirwan 2021: machos ~4.4 g, hembras ~4.0 g)" },
+    "largo_total_m": { "objetivo": [0.08, 0.10], "modelo": 0.0961, "confianza": "MEDIDO (rango); DERIVADO (el modelo suma pico + cabeza + tronco + cola)" },
+    "envergadura_m": { "valor": 0.12, "rango": [0.10, 0.13], "confianza": "MEDIDO (rango de la ficha del pedido); el valor es el centro redondeado" },
+    "escalado_desde_el_generico": { "valor": 1.10, "formula": "(4.4 g / 3.3 g)^(1/3)", "confianza": "DERIVADO: semiejes del tronco y la cabeza del genérico x 1.10 (isometría por masa)" }
+  },
+
+  "capa_1_forma_externa": {
+    "partes": {
+      "tronco": {
+        "centro_m": [0.0, 0.0, 0.0],
+        "semiejes_m": { "x": 0.0093, "y": 0.0104, "z": 0.0205 },
+        "abultamiento_pectoral": { "valor": 0.14, "confianza": "ESTIMADO (igual que el genérico)" },
+        "exponente_popa": { "valor": 1.6, "confianza": "ESTIMADO (igual que el genérico)" },
+        "confianza": "DERIVADO (genérico x 1.10 por masa)"
+      },
+      "cabeza": {
+        "centro_m": [0.0, 0.0052, 0.0254],
+        "semiejes_m": { "x": 0.0071, "y": 0.0076, "z": 0.0083 },
+        "confianza": "DERIVADO (genérico x 1.08)"
+      },
+      "pico": {
+        "forma": "Cono RECTO de sección elíptica, fino. PEDIDO: 'Pico: Recto, con base rojiza/rosada y punta oscura'. MEDIDO (Birds of the World): macho con maxila negra y mandíbula rosada con la mitad distal negra.",
+        "base_m": [0.0, 0.0038, 0.0325],
+        "largo_m": 0.0185,
+        "semiancho_base_m": 0.0013,
+        "semialto_base_m": 0.0011,
+        "radio_punta_m": 0.00015,
+        "curvatura": { "valor": 0.0, "confianza": "MEDIDO (cualitativo: recto)" },
+        "confianza": "ESTIMADO (largo): no se localizó el culmen medido de la especie en fuente abierta; 18.5 mm es coherente con el largo total de 8-10 cm y la proporción de los Amazilia/Saucerottia. AUSENTE como medida."
+      },
+      "ojos": { "radio_m": 0.0014, "confianza": "ESTIMADO (genérico x 1.08)" },
+      "alas": {
+        "hombro_m": [0.0086, 0.0054, 0.0065],
+        "largo_extendida_m": { "valor": 0.0514, "confianza": "DERIVADO", "formula": "(envergadura 0.120 - 2 x 0.0086) / 2" },
+        "largo_plegada_m": { "valor": 0.052, "confianza": "INFERIDO: cuerda alar de un troquilino de 4-5 g (el genérico de 3.3 g tiene 52.6-54.8 mm MEDIDO); la punta del ala plegada llega a la punta de la cola, como se ve en fotos de la especie posada" },
+        "relacion_de_aspecto_resultante": { "valor": "la calcula la herramienta (ver registro)", "confianza": "DERIVADO (silueta de la lámina a la envergadura)" }
+      },
+      "cola": {
+        "base_m": [0.0, 0.0011, -0.0151],
+        "largo_m": 0.030,
+        "forma_del_borde": "Recta a muy levemente escotada; castaño cobriza con destellos púrpura (la da la lámina)",
+        "confianza": "ESTIMADO (largo, para que el total quede en 9.6 cm)"
+      },
+      "patas": {
+        "largo_visible_m": { "valor": 0.0085, "confianza": "ESTIMADO" },
+        "posicion_m": [0.0032, -0.0094, 0.0022],
+        "en_vuelo": "Recogidas (no se dibujan)",
+        "confianza": "INFERIDO (Apodiformes)"
+      }
+    }
+  },
+
+  "capa_2_esqueleto": {
+    "nota": "Sin datos propios de la especie: se escalan las cajas de 23_COLIBRI_ANATOMIA.json por 1.10. INFERIDO sin excepción (la osteología de Trochilidae es muy conservada).",
+    "quilla_esternal": "Enorme, ancla de los pectorales (25-30 % de la masa corporal en colibríes)",
+    "humero": "Corto y robusto: el ala gira desde el hombro (vuelo estacionario con sustentación en las dos medias batidas)"
+  },
+  "capa_3_organos": {
+    "nota": "Igual que el genérico, escalado. Corazón y músculos de vuelo proporcionalmente de los mayores entre vertebrados. INFERIDO."
+  },
+  "capa_4_encefalo": {
+    "nota": "Hipocampo grande (memoria espacial de flores), como en el resto de la familia. INFERIDO de 23_COLIBRI_ANATOMIA.json."
+  },
+
+  "ADVERTENCIA_DE_PLUMAJE": {
+    "lo_que_dice_la_literatura": "Macho nominal: cabeza, dorso y rabadilla verde bronceado a cobrizo; supracaudales y cola cobrizas a rufas; bases castañas de las rémiges que forman un parche en el ala cerrada; partes inferiores verde dorado brillante; vientre bajo pardo grisáceo a canela; infracaudales canela.",
+    "lo_que_pinta_la_lamina": "Dorso verde y turquesa, rabadilla cobriza, garganta y pecho verde esmeralda, VIENTRE CASTAÑO/COBRIZO con mancha blanca en la cloaca, alas pardas con coberteras cobrizas y verdes, cola castaño cobriza con destellos púrpura.",
+    "veredicto": "Coherente en lo esencial (verde con alas y cola cobrizas, pico de base rosada). El vientre de la lámina es más canela y más extenso que en la mayoría de las fotos del macho: se respeta la lámina (es la referencia que dio el usuario) y se anota aquí."
+  },
+
+  "modelo_3d": {
+    "_nota": "Sección que lee tools/colibri_berilo/ConstruirBerilo.ps1. Coordenadas en píxeles de la lámina (2048 x 2048; el rótulo dice 4096 pero el archivo entregado es 2048).",
+    "atlas_fuente": "AI simulator/Mamiferos/Colibris/Colibrí berilo Texture Map.webp",
+    "atlas_fuente_px": [2048, 2048],
+    "atlas_fuente_tiene_alfa": "NO. Fondo gris oscuro liso, malla de líneas blancas y rótulos encima. La herramienta los quita (ver 'limpieza').",
+    "limpieza": {
+      "linea_ventana_min_px": 3,
+      "linea_ventana_media_px": 7,
+      "linea_peso_sat": 0.6,
+      "linea_sat_max": 110,
+      "linea_luma_min": 80,
+      "linea_contraste_min": 24,
+      "linea_contraste_media": 15,
+      "linea_dilatar_px": 1,
+      "fondo_sat_max": 12,
+      "fondo_luma": [26, 92],
+      "franja_luma": [36, 68],
+      "franja_sat_max": 9,
+      "franja_desviacion_max": 3.0,
+      "_fases": "Fase 1: el fondo se inunda desde el borde de la lamina SIN limpiar (el contorno blanco de cada isla la frena). Fase 2, ya sin lineas: entra en la franja gris lisa entre el contorno y el plumaje (gris neutro y liso; el pico negro y el antifaz no son lisos).",
+      "apertura_px": 3,
+      "erosion_final_px": 2,
+      "protegidas_px": [[385, 333, 40], [796, 333, 40], [338, 325, 26], [845, 325, 26]],
+      "_protegidas": "Brillos de los ojos y la manchita blanca detrás del ojo: son blancos y pequeños como una línea, pero son plumaje."
+    },
+    "atlas_motor": "resourcepacks/Modelos/Animales/ColibriBerilo/berilo_macho_atlas.png (+ berilo_hembra_atlas.png)",
+    "atlas_motor_px": [1024, 1024],
+    "atlas_motor_escala": 0.5,
+    "atlas_motor_margen_px": 4,
+    "piezas": [
+      { "id": "cabeza", "rect_px": [40, 150, 1140, 690], "parte": "HEAD & GORGET: la cabeza desdoblada de frente; dos lóbulos (cada lado de la cara) unidos por la línea media del pico y la garganta" },
+      { "id": "pico", "rect_px": [1180, 140, 1970, 380], "parte": "BEAK: desenrollado; la línea central es el culmen, los bordes la mandíbula rosada" },
+      { "id": "pata_derecha", "rect_px": [1335, 385, 1485, 660], "parte": "FEET: la pata parda. La gris (izquierda de la lamina) no tiene contorno y su gris es el del fondo: no se puede recortar limpia, y las dos patas son iguales (espejo)" },
+      { "id": "cuerpo", "rect_px": [30, 690, 2015, 1345], "parte": "BODY: tira continua; izquierda = dorso desde la cola hasta el cuello; derecha = vientre desde el cuello hasta la cola. Línea media horizontal = línea media dorsal/ventral; bordes = flancos" },
+      { "id": "ala_izquierda", "rect_px": [30, 1395, 795, 1995], "parte": "WINGS (izquierda, vista dorsal)" },
+      { "id": "ala_derecha", "rect_px": [800, 1395, 1560, 1995], "parte": "WINGS (derecha, vista dorsal)" },
+      { "id": "cola", "rect_px": [1445, 1520, 2020, 1995], "parte": "TAIL abierta (vista dorsal)" }
+    ],
+    "piezas_sin_usar": "Las seis muestras de FEATHER DETAILS: son ampliaciones de plumas, no partes del ave.",
+    "proyecciones": {
+      "cabeza_lobulos": {
+        "_como": "Cada punto de la cabeza (dirección n desde su centro) va al lóbulo de su lado: distancia angular al polo lateral -> radio, ángulo alrededor del polo -> dirección. El radio en cada dirección se MIDE en el alfa (hasta el borde de la isla o la línea media). Así la línea media dorsal y ventral cae en el borde del lóbulo y la cara en la línea central.",
+        "linea_media_u": 590.5,
+        "centro_lobulo_derecho_del_ave_px": [345, 360],
+        "centro_lobulo_izquierdo_del_ave_px": [836, 360],
+        "ojo_pintado_derecho_px": [385, 333],
+        "ojo_pintado_izquierdo_px": [796, 333],
+        "ojo_radio_px": 28
+      },
+      "tronco_tira": {
+        "busqueda_cuello_px": [880, 1120],
+        "recorte_extremos_px": 8,
+        "_como": "El cuello es la columna más estrecha de la tira entre esos límites; la línea media se mide en el alfa."
+      },
+      "pico": { "u_punta": 1212, "u_base": 1790 },
+      "tarjetas": {
+        "ala_plegada_ancho_relativo": 0.30,
+        "cola_plegada_ancho_relativo": 0.34,
+        "ala_izquierda": { "pieza": "ala_izquierda", "raiz_px": [760, 1615], "punta_px": [60, 1440], "ataque_px": [400, 1450] },
+        "ala_derecha": { "pieza": "ala_derecha", "raiz_px": [830, 1615], "punta_px": [1530, 1440], "ataque_px": [1190, 1450] },
+        "cola": { "pieza": "cola", "raiz_px": [1731, 1560], "punta_px": [1731, 1975], "ataque_px": [1900, 1700] },
+        "pata_izquierda": { "pieza": "pata_derecha", "raiz_px": [1410, 560], "punta_px": [1410, 400], "ataque_px": [1350, 520] },
+        "pata_derecha": { "pieza": "pata_derecha", "raiz_px": [1410, 560], "punta_px": [1410, 400], "ataque_px": [1470, 520] }
+      }
+    },
+    "hembra": {
+      "_pedido": "\"las hembras suelen verse más apagadas o pálidas en garganta y vientre\"",
+      "_medido": "Birds of the World: 'paler, grayer throat and belly'; hembras nominales con el pico entero negro.",
+      "gris_palido_rgb": [200, 196, 184],
+      "gorguera": { "fuerza": 0.65, "v_desde": 385, "v_hasta": 455 },
+      "vientre": { "fuerza": 0.45, "rampa_px": 140, "u_cloaca": 1640 },
+      "pico_oscurecer": 0.75,
+      "confianza": "MEDIDO (cualitativo); las fuerzas son ESTIMADO"
+    },
+    "iridiscencia": {
+      "archivo": "berilo_iridiscencia.png (512 x 512, mismas UV que el atlas)",
+      "canales": { "R": "verde/turquesa metálico (cabeza, gorguera, dorso, pecho)", "G": "destello púrpura (cola)", "B": "bronce/cobre (rabadilla, supracaudales, cola, coberteras)" },
+      "uso": "Para el shader común: brillo especular coloreado según el ángulo; sin shader, se ignora sin coste.",
+      "confianza": "PEDIDO ('a veces con destellos púrpuras o bronce'); la máscara sale del color de la lámina (DERIVADO)"
+    },
+    "teselado": {
+      "LOD0": { "tronco_anillos": 14, "tronco_segmentos": 16, "cabeza_anillos": 9, "cabeza_segmentos": 14, "pico_lados": 8, "pico_anillos": 6, "ojo_lados": 10 },
+      "LOD1": { "tronco_anillos": 7, "tronco_segmentos": 8, "cabeza_anillos": 5, "cabeza_segmentos": 8, "pico_lados": 4, "pico_anillos": 3, "ojo_lados": 0 },
+      "presupuesto": "LOD0 ≈ 800-850 triángulos como el genérico; borrón 4 triángulos; nido < 300."
+    },
+    "posturas": {
+      "_nota": "Grados. Las mismas cuatro del genérico. 'alas': plegadas | extendidas (horizontal) | arriba (media batida alta).",
+      "PERCHADO": { "inclinacion_cuerpo": 25, "cabeza": -20, "alas": "plegadas", "cola": "plegada", "cola_inclinacion": -15, "patas": true, "plumaje_ahuecado": 1.0 },
+      "VUELO_ESTACIONARIO": { "inclinacion_cuerpo": 60, "cabeza": -50, "alas": "extendidas", "cola": "abierta", "cola_inclinacion": -25, "patas": false, "plumaje_ahuecado": 1.0 },
+      "VUELO_DIRECCIONAL": { "inclinacion_cuerpo": 5, "cabeza": 0, "alas": "arriba", "cola": "plegada", "cola_inclinacion": 0, "patas": false, "plumaje_ahuecado": 1.0 },
+      "TORPOR": { "inclinacion_cuerpo": 30, "cabeza": 40, "alas": "plegadas", "cola": "plegada", "cola_inclinacion": -10, "patas": true, "plumaje_ahuecado": 1.12 },
+      "confianza": "ESTIMADO (ángulos), como en el genérico"
+    },
+    "borron": {
+      "_por_que": "El ala bate a decenas de Hz (PEDIDO: 55-75 por segundo en el garganta rubí; en el berilo, de masa mayor, algo menos: INFERIDO). Ningún monitor lo muestra: se ve un abanico translúcido más denso en los extremos de la batida.",
+      "amplitud_grados": 140,
+      "alfa_max": 0.9,
+      "VUELO_ESTACIONARIO": { "plano_grados": 0, "plano_en_el_mundo": true, "_nota": "Batida horizontal en ocho (MEDIDO en Trochilidae)" },
+      "VUELO_DIRECCIONAL": { "plano_grados": 70, "plano_en_el_mundo": false, "_nota": "El plano se inclina hacia vertical con la velocidad (INFERIDO)" }
+    },
+    "nido": {
+      "_medido": "Birds of the World: copa sólida de pasto y fibras vegetales atada con telaraña, con líquenes por fuera, sobre una rama horizontal hasta 15 m; 2 huevos; incuba la hembra.",
+      "diametro_exterior_m": 0.036,
+      "diametro_interior_m": 0.022,
+      "alto_m": 0.028,
+      "profundidad_copa_m": 0.016,
+      "huevo_largo_m": 0.0135,
+      "huevo_ancho_m": 0.0090,
+      "lados": 10,
+      "confianza": "ESTIMADO (medidas: nidos y huevos de Amazilia/Saucerottia de 4-5 g; no se localizó medida publicada de esta especie)"
+    }
+  },
+
+  "lagunas_declaradas": [
+    "Culmen expuesto, cuerda alar y cola de la especie: AUSENTE en fuente abierta (Weller 1998, Bull. B.O.C., las tiene; no se pudo leer el PDF). Se ESTIMAN coherentes con el largo total MEDIDO.",
+    "Medidas del nido y de los huevos: ESTIMADO.",
+    "Capas internas: por analogía con el genérico (INFERIDO)."
+  ]
+}

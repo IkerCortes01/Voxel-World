@@ -1,0 +1,95 @@
+{
+  "_meta": {
+    "titulo": "Colibrí berilo (Saucerottia beryllina) — datos biológicos para el simulador",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-16",
+    "pedido": "\"ahora implementa este\" + la ficha del colibrí berilo + 'Colibrí berilo Texture Map.webp', \"con otro agente\".",
+    "rol": "Salida del protocolo 02 sobre esta especie: el bloque 'Input data'. Es la TERCERA especie de colibrí del simulador; la IA base es la del genérico (20-23_COLIBRI_*.json) y aquí solo va lo que la diferencia.",
+    "regla": "Cada valor lleva confianza (MEDIDO / DERIVADO / INFERIDO / ESTIMADO / AUSENTE) y fuente (ver 52_COLIBRI_BERILO_TRAZABILIDAD.json). No se inventa comportamiento.",
+    "bloque_de_numeros": "50-53. El garganta rubí y el pico ancho norteño usan otros bloques."
+  },
+
+  "taxonomia": {
+    "nombre_cientifico": "Saucerottia beryllina (Deppe, 1830)",
+    "sinonimo": "Amazilia beryllina (Handbook of the Birds of the World la mantiene en Amazilia; IOC y la mayoría, en Saucerottia)",
+    "nombres_comunes": ["colibrí berilo", "amazilia berilina", "berylline hummingbird"],
+    "familia": "Trochilidae, tribu Trochilini (esmeraldas)",
+    "subespecies": { "valor": 5, "confianza": "MEDIDO (IOC 12.2)" }
+  },
+
+  "morfologia": {
+    "largo_total_cm": { "rango": [8, 10], "confianza": "MEDIDO", "fuente": "Birds of the World; ficha del pedido" },
+    "envergadura_cm": { "rango": [10, 13], "confianza": "MEDIDO", "fuente": "ficha del pedido" },
+    "masa_g": { "macho": 4.4, "hembra": 4.0, "rango_ficha": [3, 6], "confianza": "MEDIDO", "fuente": "Birds of the World (Weller y Kirwan 2021)" },
+    "pico": {
+      "forma": "Recto, de largo medio",
+      "color_macho": "Maxila negra; mandíbula rosada con la mitad distal negra (PEDIDO: 'base rojiza/rosada y punta oscura')",
+      "color_hembra": "En la forma nominal, todo negro",
+      "largo_culmen_mm": { "valor": null, "confianza": "AUSENTE en fuente abierta; el modelo usa 18.5 mm ESTIMADO" }
+    },
+    "plumaje_macho": {
+      "descripcion": "Cabeza, dorso y rabadilla verde bronceado a cobrizo; supracaudales y cola cobrizas a rufas (destellos púrpura/bronce, PEDIDO); bases castañas de las rémiges que forman un parche en el ala cerrada; partes inferiores verde dorado brillante; vientre bajo pardo grisáceo a canela; infracaudales canela",
+      "confianza": "MEDIDO (Birds of the World)"
+    },
+    "plumaje_hembra": { "descripcion": "Casi igual al macho, con garganta y vientre más pálidos y grises", "confianza": "MEDIDO" },
+    "juvenil": { "descripcion": "Como la hembra, con el vientre canela grisáceo", "confianza": "MEDIDO" },
+    "dimorfismo": "LEVE: masa (-9 %), garganta y vientre, color del pico. Mismo tamaño de cola y ala a efectos del juego (INFERIDO)."
+  },
+
+  "fisiologia": {
+    "nota": "Sin estudios fisiológicos de la especie. Todo por analogía con colibríes de 3-5 g (20_COLIBRI_BIOLOGIA.json). INFERIDO.",
+    "frecuencia_de_aleteo_hz": { "rango": [35, 45], "confianza": "INFERIDO (alometría de Trochilidae; el garganta rubí, de 3 g, bate 55-75 Hz según la ficha del otro pedido)" },
+    "torpor_nocturno": { "valor": true, "confianza": "INFERIDO (familia)" },
+    "tasa_en_vuelo_estacionario": "≈10 x la de percha, como el genérico (INFERIDO)"
+  },
+
+  "alimentacion": {
+    "nectar": { "descripcion": "Generalista: flores nativas e introducidas en todos los estratos del bosque; bebederos de agua azucarada", "confianza": "MEDIDO" },
+    "artropodos": { "descripcion": "Caza al vuelo desde la percha (hawking) y recoge presas de telarañas; áfidos y arañas (PEDIDO)", "confianza": "MEDIDO" },
+    "fraccion_insectos_en_dieta": { "valor": 0.15, "confianza": "ESTIMADO" },
+    "en_el_juego": "Todas las flores abiertas y las inflorescencias de agave/ixtle (Colibries::daNectar); sin preferencia de color."
+  },
+
+  "estructura_social": {
+    "sistema": "Solitario y territorial con las fuentes de néctar",
+    "dominancia_interespecifica": { "descripcion": "Domina a la mayoría de las otras especies de colibrí en los árboles en flor y a menudo defiende territorios de alimentación", "confianza": "MEDIDO" },
+    "agresividad": "PEDIDO: 'bastante territorial; suele ahuyentar con agresividad a otros colibríes alrededor de buenos comederos o flores'"
+  },
+
+  "reproduccion": {
+    "nido": { "descripcion": "Copa sólida de pasto y fibras vegetales atada con telaraña, con líquenes por fuera, sobre una rama horizontal hasta 15 m de alto", "confianza": "MEDIDO" },
+    "puesta": { "huevos": 2, "color": "blanco", "confianza": "MEDIDO" },
+    "incubacion": { "quien": "solo la hembra", "dias": null, "confianza": "MEDIDO (quién); AUSENTE (duración, 'undetermined' en Birds of the World); el juego usa 16 d INFERIDO de Amazilia" },
+    "volanton_dias": { "valor": 20, "confianza": "MEDIDO (~20 días tras la eclosión)" },
+    "temporada": { "descripcion": "Oaxaca: junio-octubre, pico en septiembre; en otras zonas, sin definir", "confianza": "MEDIDO" },
+    "consecuencia_para_el_juego": "Es RESIDENTE en México: aquí sí anida. Modelo del nido preparado (berilo_nido.obj); la conducta de anidar NO está implementada."
+  },
+
+  "actividad_y_espacio": {
+    "movimientos": { "descripcion": "Mayormente sedentario; las poblaciones del norte bajan en invierno; desplazamientos altitudinales estacionales", "confianza": "MEDIDO" },
+    "migra": false,
+    "patron_diario": "Diurno, como el genérico (INFERIDO)"
+  },
+
+  "habitat": {
+    "tipos": "Bosque de encino y pino-encino, matorral, bosque caducifolio y espinoso, bosque de galería, cafetales y plantaciones, parques y jardines urbanos",
+    "altitud_m": { "rango": "cerca del nivel del mar hasta la zona submontana", "mas_comun": [500, 1800], "confianza": "MEDIDO" },
+    "distribucion": "México (núcleo) a El Salvador, Guatemala y Honduras; ocasional en el SE de Arizona (ha criado), SO de Nuevo México y O de Texas",
+    "en_Mexico": "Uno de los residentes más fáciles de ver en zonas arboladas y jardines (PEDIDO)"
+  },
+
+  "conservacion": {
+    "iucn": "Preocupación menor (2021)",
+    "poblacion": "≈2 millones de adultos, estable",
+    "cites": "Apéndice II",
+    "confianza": "MEDIDO"
+  },
+
+  "resumen_de_lagunas_declaradas": [
+    "Culmen, cuerda alar y cola medidos de la especie: AUSENTE en fuente abierta (están en Weller 1998, Bull. B.O.C.; el PDF no se pudo leer).",
+    "Duración de la incubación: AUSENTE.",
+    "Frecuencia de aleteo, torpor y energética: INFERIDO de la familia.",
+    "Fracción de insectos en la dieta: ESTIMADO."
+  ]
+}

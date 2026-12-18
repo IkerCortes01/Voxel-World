@@ -91,105 +91,8 @@ using namespace VoxelWorld::SaveSystem;
 // ============================================================================
 #define STB_IMAGE_IMPLEMENTATION
 #include "../external/stb_image.h"
-
-// ============================================================================
-// ⭐ PREDECOD: LOS PNG DEL ARRANQUE SE DESCOMPRIMEN EN OTRO HILO
-// ============================================================================
-// PEDIDO: "arregla que vaya a 60-120 fps el menu principal".
-//
-// MEDIDO (log.txt): el menu, ya cargado, va a ~270 FPS. Lo que lo hundia eran
-// los seis primeros segundos, en los que el juego carga ~650 texturas con el
-// menu abierto: cada una son de 10 a 20 ms de hilo principal (casi todo,
-// descomprimir el PNG), o sea, 45 FPS con suerte y 6 FPS en la peor tanda.
-//
-// Aqui un hilo va descomprimiendo por delante, en el mismo orden en que el
-// principal las va a pedir, y el principal solo SUBE a la grafica lo que ya
-// esta listo (si aun no lo esta, ese cuadro no carga nada y sigue dibujando).
-// Solo se descomprime: OpenGL no se toca fuera del hilo principal.
-namespace Predecod {
-    struct Img { unsigned char* px = nullptr; int w = 0, h = 0, c = 0; };
-    struct Estado {
-        std::mutex m;
-        std::unordered_map<std::string, int> como;      // 0 en cola, 1 lista, 2 ya pedida
-        std::unordered_map<std::string, Img> listas;
-        std::vector<std::string> cola;
-        std::atomic<bool> parar{ false };
-        std::atomic<bool> vivo{ false };
-    };
-    // Se deja sin destruir a proposito: el hilo va suelto y puede seguir vivo
-    // cuando el programa se cierra.
-    inline Estado& est() { static Estado* e = new Estado(); return *e; }
-    constexpr size_t TOPE = 32;       // cuantas descomprimidas esperan como mucho (~8 MB)
-
-    inline void empezar(std::vector<std::string> rutas) {
-        Estado& e = est();
-        if (e.vivo.load() || rutas.empty()) return;
-        {
-            std::lock_guard<std::mutex> l(e.m);
-            for (const std::string& r : rutas) e.como.emplace(r, 0);
-            e.cola = std::move(rutas);
-        }
-        e.vivo = true;
-        std::thread([]() {
-            Estado& e = est();
-            stbi_set_flip_vertically_on_load_thread(1);     // como las pide el principal
-            for (size_t i = 0; i < e.cola.size() && !e.parar.load(); ++i) {
-                const std::string& r = e.cola[i];
-                for (;;) {
-                    size_t n; int como;
-                    { std::lock_guard<std::mutex> l(e.m); n = e.listas.size(); como = e.como[r]; }
-                    if (como == 2 || n < TOPE || e.parar.load()) break;
-                    std::this_thread::sleep_for(std::chrono::milliseconds(1));
-                }
-                { std::lock_guard<std::mutex> l(e.m); if (e.como[r] == 2) continue; }
-                if (e.parar.load()) break;
-                Img im;
-                im.px = stbi_load(r.c_str(), &im.w, &im.h, &im.c, STBI_rgb_alpha);
-                std::lock_guard<std::mutex> l(e.m);
-                if (e.como[r] == 2 || !im.px) { if (im.px) stbi_image_free(im.px); e.como[r] = 2; }
-                else { e.listas[r] = im; e.como[r] = 1; }
-            }
-            e.vivo = false;
-        }).detach();
-    }
-    // ¿Conviene esperar un cuadro a que el hilo acabe con esta?
-    inline bool falta(const std::string& ruta) {
-        Estado& e = est();
-        if (!e.vivo.load()) return false;
-        std::lock_guard<std::mutex> l(e.m);
-        auto it = e.como.find(ruta);
-        return it != e.como.end() && it->second == 0 && e.listas.size() < TOPE;
-    }
-    // Como stbi_load(..., STBI_rgb_alpha) con el volteo vertical puesto: da la
-    // ya descomprimida si la hay.
-    inline unsigned char* cargar(const char* ruta, int* w, int* h, int* c) {
-        Estado& e = est();
-        {
-            std::lock_guard<std::mutex> l(e.m);
-            auto it = e.como.find(ruta);
-            if (it != e.como.end()) {
-                if (it->second == 1) {
-                    auto li = e.listas.find(ruta);
-                    const Img im = li->second;
-                    e.listas.erase(li);
-                    it->second = 2;
-                    *w = im.w; *h = im.h; *c = im.c;
-                    return im.px;
-                }
-                it->second = 2;       // el hilo ya no la hace
-            }
-        }
-        return stbi_load(ruta, w, h, c, STBI_rgb_alpha);
-    }
-    inline void cerrar() {
-        Estado& e = est();
-        e.parar = true;
-        std::lock_guard<std::mutex> l(e.m);
-        for (auto& par : e.listas) stbi_image_free(par.second.px);
-        e.listas.clear();
-        for (auto& par : e.como) par.second = 2;
-    }
-}
+// ⭐ PREDECOD: LOS PNG DEL ARRANQUE SE DESCOMPRIMEN EN OTROS HILOS (render/Predecod.h)
+#include "render/Predecod.h"
 
 // ============================================================================
 // PROFILER SYSTEM - Performance monitoring
@@ -5494,6 +5397,10 @@ SoundManager* g_soundManager = nullptr;
 // marcado MEDIDO / DERIVADO / INFERIDO / ESTIMADO.
 #include "fauna/PecariMundo.h"
 #include "fauna/Colibri.h"          // el colibri: la primera criatura que vuela (generador + IA)
+#include "fauna/ColibriGargantaRubi.h" // PEDIDO 2026-12-15: el garganta rubi, una fila de la tabla de especies
+#include "fauna/ColibriPicoAncho.h"    // PEDIDO 2026-12-16: el pico ancho norteno, otra fila de la tabla
+#include "fauna/ColibriBerilo.h"       // PEDIDO 2026-12-16: el berilo, otra fila de la tabla de especies
+#include "fauna/ColibriAnim.h"         // PEDIDO 2026-12-17: animaciones y sonidos de los colibries
 
 // ============================================================================
 // PerlinNoise (LEGACY)
@@ -7619,6 +7526,113 @@ public:
                 currentWaterFrame = (currentWaterFrame + 1) % waterFrames.size();
             }
         }
+    }
+
+    // ========================================================================
+    // ⭐ EL AGUA, ANIMADA COMO SU BLOQUE (2026-12-17)
+    // ========================================================================
+    // PEDIDO: "has que el agua tenga todas sus texturas como un bloque". La
+    // textura del bloque (Agua.gif) es un GIF de 16 cuadros, pero en el mundo se
+    // veia SOLO el primero, deslizandose: el array de texturas esta lleno (256
+    // capas, el byte de la capa no da para mas) y no hay sitio para 16 capas.
+    // Se anima en SU capa: los 16 cuadros se reducen una vez al cargar (al lado
+    // del array y con sus mipmaps: 16 x 87 KB) y, cuando toca otro cuadro, se
+    // sube ese sobre la capa del agua. Al ritmo del GIF (~10 por segundo): unos
+    // 0,9 MB/s de subida, nada para la GPU. Si algo falla (sin array, sin GIF),
+    // se queda el primer cuadro, como antes.
+    std::vector<unsigned char> aguaCuadros;      // todos los cuadros, cada uno con su cadena de mipmaps
+    size_t aguaBytesCuadro = 0;
+    int aguaNCuadros = 0, aguaNiveles = 0, aguaCuadroSubido = -1;
+    double aguaRetardo = 0.1;
+    bool aguaAnimPreparada = false;
+    int aguaCuadroDe(double t) const {
+        return AguaTipo::cuadroDeAnimacion(t, aguaRetardo, aguaNCuadros);
+    }
+    void prepararAguaAnimada() {
+        aguaAnimPreparada = true;
+        std::ifstream f(resourcePath + "Agua.gif", std::ios::binary | std::ios::ate);
+        if (!f) return;
+        const std::streamsize tam = f.tellg();
+        f.seekg(0, std::ios::beg);
+        std::vector<unsigned char> datos((size_t)tam);
+        if (!f.read(reinterpret_cast<char*>(datos.data()), tam)) return;
+        int w = 0, h = 0, n = 0, canales = 0;
+        int* retardos = nullptr;
+        stbi_set_flip_vertically_on_load(false);
+        unsigned char* todos = stbi_load_gif_from_memory(datos.data(), (int)tam, &retardos, &w, &h, &n, &canales, 4);
+        stbi_set_flip_vertically_on_load(true);
+        if (!todos || n <= 1 || w <= 0 || h <= 0) {
+            if (todos) stbi_image_free(todos);
+            if (retardos) STBI_FREE(retardos);
+            return;
+        }
+        if (retardos) {
+            double suma = 0.0; int validos = 0;
+            for (int i = 0; i < n; ++i) if (retardos[i] > 0) { suma += retardos[i]; ++validos; }
+            if (validos > 0) aguaRetardo = (std::max)(0.02, suma / validos / 1000.0);
+            STBI_FREE(retardos);
+        }
+        // La cadena de mipmaps de una capa: LADO_CAPA, LADO_CAPA/2 ... 1.
+        aguaNiveles = 1;
+        if (Render::pglGenerateMipmap) for (int l = LADO_CAPA; l > 1; l /= 2) ++aguaNiveles;
+        aguaBytesCuadro = 0;
+        for (int k = 0, l = LADO_CAPA; k < aguaNiveles; ++k, l /= 2) aguaBytesCuadro += (size_t)l * l * 4;
+        aguaCuadros.assign(aguaBytesCuadro * (size_t)n, 0);
+        for (int c = 0; c < n; ++c) {
+            const unsigned char* cuadro = todos + (size_t)c * w * h * 4;
+            unsigned char* dst = aguaCuadros.data() + aguaBytesCuadro * (size_t)c;
+            // Nivel 0: reducido por AREA, como registrarCapa, y volteado como lo
+            // carga stbi_load (el primer cuadro, que es el que ya estaba en la capa).
+            for (int dy = 0; dy < LADO_CAPA; ++dy) {
+                const int sy0 = dy * h / LADO_CAPA, sy1 = (std::max)(sy0 + 1, (dy + 1) * h / LADO_CAPA);
+                for (int dx = 0; dx < LADO_CAPA; ++dx) {
+                    const int sx0 = dx * w / LADO_CAPA, sx1 = (std::max)(sx0 + 1, (dx + 1) * w / LADO_CAPA);
+                    unsigned long acum[4] = { 0, 0, 0, 0 }, cuenta = 0;
+                    for (int sy = sy0; sy < sy1 && sy < h; ++sy)
+                        for (int sx = sx0; sx < sx1 && sx < w; ++sx) {
+                            const unsigned char* p = cuadro + ((size_t)(h - 1 - sy) * w + sx) * 4;
+                            for (int q = 0; q < 4; ++q) acum[q] += p[q];
+                            ++cuenta;
+                        }
+                    if (cuenta == 0) cuenta = 1;
+                    for (int q = 0; q < 4; ++q) dst[((size_t)dy * LADO_CAPA + dx) * 4 + q] = (unsigned char)(acum[q] / cuenta);
+                }
+            }
+            // Los demas niveles: la media de cada 2 x 2 del anterior.
+            unsigned char* ant = dst;
+            for (int k = 1, l = LADO_CAPA / 2; k < aguaNiveles; ++k, l /= 2) {
+                unsigned char* sig = ant + (size_t)(l * 2) * (l * 2) * 4;
+                for (int y = 0; y < l; ++y)
+                    for (int x = 0; x < l; ++x)
+                        for (int q = 0; q < 4; ++q) {
+                            const int L2 = l * 2;
+                            const int s = ant[((size_t)(2 * y) * L2 + 2 * x) * 4 + q] + ant[((size_t)(2 * y) * L2 + 2 * x + 1) * 4 + q] +
+                                          ant[((size_t)(2 * y + 1) * L2 + 2 * x) * 4 + q] + ant[((size_t)(2 * y + 1) * L2 + 2 * x + 1) * 4 + q];
+                            sig[((size_t)y * l + x) * 4 + q] = (unsigned char)(s / 4);
+                        }
+                ant = sig;
+            }
+        }
+        stbi_image_free(todos);
+        aguaNCuadros = n;
+        std::cout << "[AGUA] textura animada: " << n << " cuadros cada " << aguaRetardo << " s, "
+                  << aguaCuadros.size() / 1024 << " KB" << std::endl;
+    }
+    // Lo llama el render (con el contexto de GL), con el reloj del mundo.
+    void animarAguaEnArray(double t) {
+        if (!arrayListo || !Render::pglTexSubImage3D) return;
+        if (!aguaAnimPreparada) prepararAguaAnimada();
+        const int capa = capaDe(getTexture("Agua.gif"));     // (sin cachear: al recargar el pack cambia)
+        const int cuadro = aguaCuadroDe(t);
+        if (capa < 0 || cuadro < 0 || cuadro == aguaCuadroSubido) return;
+        aguaCuadroSubido = cuadro;
+        glBindTexture(GL_TEXTURE_2D_ARRAY, arrayTex);
+        const unsigned char* p = aguaCuadros.data() + aguaBytesCuadro * (size_t)cuadro;
+        for (int k = 0, l = LADO_CAPA; k < aguaNiveles; ++k, l /= 2) {
+            Render::pglTexSubImage3D(GL_TEXTURE_2D_ARRAY, k, 0, 0, capa, l, l, 1, GL_RGBA, GL_UNSIGNED_BYTE, p);
+            p += (size_t)l * l * 4;
+        }
+        glBindTexture(GL_TEXTURE_2D_ARRAY, 0);
     }
 
     // ANIMACIÓN: Obtener frame actual de agua
@@ -14529,7 +14543,26 @@ public:
     // llamada por bloque (los mas cercanos) con la instancia como atributo
     // constante. Va tras el pase opaco del terreno, con su profundidad escrita.
     // VW_SIN_CESPED=1 lo apaga (A/B de rendimiento en la misma build).
-    void dibujarCespedDenso() {
+    //
+    // ⭐ EL CESPED 3D SE PREPARA ANTES DE MALLAR, NO EN EL PRIMER CUADRO
+    // (2026-12-17). PEDIDO: "has un agente que mejore el rendiminto y tiempo de
+    // carga y actualizacion".
+    // Antes se preparaba en el primer cuadro dentro del mundo: ese cuadro se
+    // alargaba (shader, tres PNG, el suelo horneado, dos capas del array), y
+    // al acabar marcaba para REMALLAR todos los chunks ya hechos en la pantalla
+    // de carga (salian con la cara verde del PNG y las briznas del mallador).
+    // O sea: todo lo cargado se mallaba dos veces justo cuando el jugador
+    // empieza a moverse, y se veia el cambio de la cara verde a la tierra.
+    // Ahora se prepara en cuanto se sabe que se entra a un mundo (la pantalla
+    // de carga, o la carga directa antes de mallar nada): cada chunk se malla
+    // UNA vez, ya con el cesped activo. Lo que se ve al final es lo mismo.
+    // Con DETALLE = 0 o VW_SIN_CESPED no hace nada, igual que el dibujo.
+    // MEDIDO (banco, UHD 620, A/B intercalado, mediana de 3): chunks a
+    // remallar al activarse 0 (antes todos los cargados, ~130); primer cuadro
+    // dentro del mundo 4,62 -> 3,27 s junto con los iconos y Predecod.
+    void prepararCespedDenso() { dibujarCespedDenso(true); }
+    // `soloPreparar`: hace la preparacion y vuelve sin dibujar.
+    void dibujarCespedDenso(bool soloPreparar = false) {
         static const bool apagado = getenv("VW_SIN_CESPED") != nullptr;
         if (apagado || g_opciones[Opciones::DETALLE] == 0) return;
         if (!Render::pglUseProgram || !glGenBuffers) return;
@@ -14552,6 +14585,7 @@ public:
         enum { A_POS = 0, A_DATOS = 1, A_LADO = 2, A_COLOR = 3, A_INST0 = 4, A_INST1 = 5, A_ANCHO = 6 };
         const GLenum ELEMENTOS = 0x8893;   // GL_ELEMENT_ARRAY_BUFFER (gl/GL.h es 1.1)
         if (!e.listo) {
+            const auto tPreparar = std::chrono::steady_clock::now();
             e.roto = true;   // si algo falla abajo, no se reintenta cada cuadro
             auto get = [](const char* n) { return (void*)wglGetProcAddress(n); };
             e.dibujar  = (PFN_DrawInst)get("glDrawArraysInstanced");
@@ -14655,14 +14689,22 @@ public:
             g_generacionTexturas.fetch_add(1);   // las caches de textura por bloque, de nuevo
             // Los chunks ya mallados llevan aun la cara verde del bloque de pasto y
             // las briznas del mallador: se rehacen una vez, ya como tierra.
-            for (auto& kv : chunks) if (kv.second && kv.second->isGenerated) kv.second->needsRebuild = true;
+            // (Preparado antes de mallar, no hay casi ninguno: ver
+            // prepararCespedDenso. `remallados` lo dice en el log.)
+            int remallados = 0;
+            for (auto& kv : chunks)
+                if (kv.second && kv.second->isGenerated) { kv.second->needsRebuild = true; ++remallados; }
             std::cout << "[CESPED] Listo: " << Cesped::FIBRAS << " fibras arriba + " << Cesped::FIBRAS_PARED
                       << " por pared" << (e.ibo ? ", de cerca hojas de 3 tramos" : ", solo triangulos") << "; verde arriba " << (int)(verdeArriba * 100) << "%, costado "
                       << (int)(verdeCostado * 100) << "%; parche en " << (int)msParche << " ms, "
                       << ((e.dibujar && e.divisor) ? "con instancing" : "SIN instancing (una llamada por bloque)")
-                      << std::endl;
+                      << "; preparado en " << (long long)std::chrono::duration<double, std::micro>(
+                             std::chrono::steady_clock::now() - tPreparar).count()
+                      << " us" << (soloPreparar ? " (antes de mallar)" : " (primer cuadro)")
+                      << ", chunks a remallar " << remallados << std::endl;
             marcaDeArranque("  cesped 3D listo (shader, suelo horneado, parche)");
         }
+        if (soloPreparar) return;
 
         // ---- Las instancias de este cuadro, repartidas por anillo ----
         // Se miran los chunks que pueden tener pasto a menos de RADIO, y de cada
@@ -15957,8 +15999,30 @@ private:
     // nivel del mar), y solo las celdas que YA son agua. En un chunk sin agua
     // en esa franja no se encola nada y el barrido es una pasada de lecturas
     // de paleta, sin escribir.
+    //
+    // ⭐ 2026-12-17: Y EL AGUA QUE ESPERABA EN LA FRONTERA. PEDIDO: "arregla que las
+    // cascadas no se actualizan de verdad, si un bloque detecta minimo un espacio de
+    // aire, lo rellenara de todas las maneras fisicas posibles [...] y esto debe ser
+    // realista y veloz". MEDIDO (banco 'C' con el censo, VOXELWORLD_BENCH_AGUA_CENSO):
+    // 648 celdas de agua dormidas en el borde de un chunk frente a aire del vecino. El
+    // motor no cruza a lo que no esta cargado; el agua que llegaba alli se paraba y, al
+    // llegar el vecino, nadie la despertaba. Ahora el motor apunta esa agua
+    // (VHFE::Motor::despertarFrontera) y el chunk que llega la despierta: solo la que
+    // se estaba moviendo.
+    // Lo de abajo (el agua sin suelo) queda como estaba, con su franja y su tope, a
+    // proposito. MEDIDO: despertar al cargar TODA el agua con aire al lado llevo el
+    // motor a 41.000 celdas activas en 24 s (el agua de cuevas y barrancos que deja el
+    // generador, inundandolos), una ola tardaba 1,9 s en vez de 1,2 ms, la cascada que
+    // abre el jugador tardaba 20 s en vez de 1 y el juego bajaba de 110 a 30 FPS; solo
+    // la de cielo abierto, 2.222 celdas y lo mismo; y quitando solo la franja del mar,
+    // un paseo del banco de cada dos acababa con 14.000 activas y 30 FPS. El agua que
+    // el generador deja quieta sigue perezosa, como el oceano: se despierta cuando
+    // alguien toca algo a su lado (romper, poner, quitar el suelo).
     void despertarAguaSinSuelo(Chunk* c) {
         if (!c || !c->isGenerated) return;
+        const size_t esperaban = vhfe.esperanEnFrontera();
+        vhfe.despertarFrontera(c->position.x * CHUNK_SIZE, c->position.z * CHUNK_SIZE, CHUNK_SIZE);
+        aguaDespiertaAlCargar += (long long)(esperaban - vhfe.esperanEnFrontera());
 
         // La franja util: del nivel del mar hacia arriba. Por debajo esta el
         // oceano, que se sostiene solo y no hay que tocar -- despertarlo seria
@@ -16086,8 +16150,8 @@ private:
             // frame siguiente.
             coserLuzConVecinos(r.pos);
 
-            // ⭐ Y despertar el agua que haya quedado sin suelo, para que caiga
-            // en vez de flotar sobre una cueva (ver despertarAguaSinSuelo).
+            // ⭐ Y despertar el agua que quedo sin suelo y la que esperaba en la frontera
+            // a que llegara este chunk, para que caiga y corra (ver despertarAguaSinSuelo).
             despertarAguaSinSuelo(r.chunk);
 
             // Los vecinos deben rehacer su mesh: sus caras hacia este chunk
@@ -22039,6 +22103,7 @@ public:
     // La cola de antes (waterUpdateQueue) ya no se usa: las celdas despiertas
     // las lleva el motor, en regiones dispersas que salen de un pool.
     VHFE::Motor vhfe;
+    long long aguaDespiertaAlCargar = 0;    // celdas despertadas al llegar chunks (despertarAguaSinSuelo)
 
     // ⭐ EL PASTO TAPADO SE MUERE. PEDIDO: "si pones un nivel o bloque encima
     // de un bloque o nivel de pasto, este en 1 minuto se vuelve tierra".
@@ -22151,7 +22216,11 @@ public:
             // primero que hay es arena o grava, esta celda esta sobre una
             // playa. Pegada a ella cabe la lamina; mas arriba, nada (el agua
             // no se amontona encima de la lamina ni pasa volando por encima).
-            for (int k = 1; k <= 6 && y - k >= 0; ++k) {
+            // ⭐ 2026-12-17: hasta 2 y no hasta 6 (ver VHFE::sitioCaida). Encima de la
+            // lamina, una celda que es DE PASO (0: por los lados no entra, pero se cae a
+            // traves); mas arriba, aire normal: una cascada que cae sobre la playa ya no
+            // se queda colgada a 6 bloques del suelo.
+            for (int k = 1; k <= 2 && y - k >= 0; ++k) {
                 const BlockType b = leer(x, y - k, z);
                 if (esArenaOGrava(b)) return k == 1 ? Compuesto::Agua::LAMINA : 0;
                 if (b != BLOCK_AIR && !(esLiquida(b) && Compuesto::Agua::volumenDe(b) <= Compuesto::Agua::LAMINA)) return VHFE::LLENO;
@@ -22181,6 +22250,73 @@ public:
 
 public:
     const VHFE::Motor& motorHidraulico() const { return vhfe; }
+
+    // ⭐ EL CENSO DEL AGUA COLGADA (banco, 2026-12-17). PEDIDO: "arregla que las
+    // cascadas no se actualizan de verdad, si un bloque detecta minimo un espacio
+    // de aire, lo rellenara". Cuenta, en todo lo cargado, el agua DORMIDA que
+    // tiene un hueco de aire al que deberia ir: aire debajo, una cornisa (aire al
+    // lado y sin suelo debajo de el) o aire al lado con agua de sobra (mas que una
+    // lamina). Es la prueba de que el agua no se queda colgada: tras el arreglo,
+    // cero fuera de los manantiales. Solo para el banco (VOXELWORLD_BENCH_AGUA_CENSO).
+    struct CensoAgua {
+        long long agua = 0, colgadas = 0, abajoAire = 0, cornisa = 0, ladoLleno = 0;
+        long long manantiales = 0, barrera = 0, bordeChunk = 0, despiertas = 0;
+    };
+    CensoAgua censarAguaColgada(std::vector<std::string>* ejemplos, int maxEjemplos) {
+        CensoAgua c;
+        MundoVHFE m(this);
+        static const int LAT[4][2] = { {1, 0}, {-1, 0}, {0, 1}, {0, -1} };
+        for (const auto& par : chunks) {
+            Chunk* ch = par.second;
+            if (!ch || !ch->isGenerated) continue;
+            const int bx = par.first.x * CHUNK_SIZE, bz = par.first.z * CHUNK_SIZE;
+            for (int s = 0; s < SUBCHUNKS_PER_CHUNK; ++s) {
+                const auto& sub = ch->subchunks[(size_t)s];
+                bool hay = false;
+                for (size_t p = 0; p < sub.getPaletteSize() && !hay; ++p) hay = esAguaCualquiera(sub.tipoDePaleta(p));
+                if (!hay) continue;
+                for (int ly = 0; ly < SUBCHUNK_HEIGHT; ++ly)
+                    for (int lx = 0; lx < CHUNK_SIZE; ++lx)
+                        for (int lz = 0; lz < CHUNK_SIZE; ++lz) {
+                            const int y = s * SUBCHUNK_HEIGHT + ly;
+                            const BlockType b = ch->getBlock(lx, y, lz);
+                            if (!MundoVHFE::esLiquida(b)) continue;
+                            ++c.agua;
+                            const int x = bx + lx, z = bz + lz;
+                            const int v = Compuesto::Agua::volumenDe(b);
+                            const bool abajo = y > 0 && m.leer(x, y - 1, z) == BLOCK_AIR;
+                            bool cornisa = false, lado = false, barrera = false, borde = false;
+                            for (const auto& d : LAT) {
+                                const int ax = x + d[0], az = z + d[1];
+                                if (!m.cargado(ax, az) || m.leer(ax, y, az) != BLOCK_AIR) continue;
+                                const bool sinSuelo = y > 0 && m.pasa(ax, y - 1, az) && m.volumen(ax, y - 1, az) < 224;
+                                if (sinSuelo) cornisa = true;
+                                else if (v > 48) lado = true;
+                                else continue;
+                                if (m.capacidad(ax, y, az) == 0) barrera = true;
+                                if ((ax >> 4) != (x >> 4) || (az >> 4) != (z >> 4)) borde = true;
+                            }
+                            if (!abajo && !cornisa && !lado) continue;
+                            if (vhfe.despierta(x, y, z)) { ++c.despiertas; continue; }
+                            if (m.manantial(x, y, z)) { ++c.manantiales; continue; }
+                            ++c.colgadas;
+                            if (abajo) ++c.abajoAire;
+                            if (cornisa) ++c.cornisa;
+                            if (lado) ++c.ladoLleno;
+                            if (barrera) ++c.barrera;
+                            if (borde) ++c.bordeChunk;
+                            if (ejemplos && (int)ejemplos->size() < maxEjemplos) {
+                                char t[200];
+                                std::snprintf(t, sizeof(t), "(%d,%d,%d) v=%d abajoAire=%d cornisa=%d lado=%d barrera=%d borde=%d agua=%s",
+                                              x, y, z, v, (int)abajo, (int)cornisa, (int)lado, (int)barrera, (int)borde,
+                                              b == BLOCK_WATER ? "BLOCK_WATER" : "compuesta");
+                                ejemplos->push_back(t);
+                            }
+                        }
+            }
+        }
+        return c;
+    }
 
     // Dejar `v` (de 256) de agua en una celda. Entre agua y agua, o entre agua
     // y aire, no cambia la luz (el agua compuesta deja pasar el cielo igual que
@@ -22513,7 +22649,7 @@ public:
                               << " reservadas=" << vhfe.regionesReservadas() << " memKB=" << vhfe.memoria() / 1024
                               << " presupuesto=" << vhfePresupuesto << " movido=" << vhfe.est.movido
                               << " emitido=" << vhfe.est.emitido << " busquedas=" << vhfe.est.busquedas
-                              << " perdidoAlDesplazar=" << vhfe.est.perdidoAlDesplazar << std::endl;
+                              << " perdidoAlDesplazar=" << vhfe.est.perdidoAlDesplazar << " alCargar=" << aguaDespiertaAlCargar << std::endl;
                 vhfeInforme = ahoraT;
                 vhfeMs = vhfeMsPeor = 0.0;
                 vhfeCeldas = 0;
@@ -30969,10 +31105,14 @@ public:
                             }
                         }
                         if (cae) {
-                            lightColorR = lightColorR * 0.45f + 0.55f;
-                            lightColorG = lightColorG * 0.45f + 0.55f;
-                            lightColorB = lightColorB * 0.45f + 0.55f;
-                            alphaLiquido = 0.78f;
+                            // ⭐ 2026-12-17, PEDIDO: "has que el agua tenga todas sus texturas
+                            // como un bloque". El chorro iba al 55% de blanco: se veia una
+                            // franja blanca, no la textura del agua. Ahora apenas aclarado
+                            // (agua aireada) y la textura se ve entera (TerrenoGL.h, uvBloque).
+                            lightColorR = lightColorR * 0.88f + 0.12f;
+                            lightColorG = lightColorG * 0.88f + 0.12f;
+                            lightColorB = lightColorB * 0.88f + 0.12f;
+                            alphaLiquido = 0.70f;
                             olaEsq[0] = olaEsq[1] = olaEsq[2] = olaEsq[3] = 0;     // el chorro que cae no ondea
                             // ⭐ Y SE MARCA (+32 en la V, sobre el tipo): el shader le hace
                             // correr la textura hacia ABAJO, con rayas de espuma. PEDIDO:
@@ -30989,6 +31129,7 @@ public:
                     // por el centro.
                     float insXa = 0.0f, insXb = 0.0f, insZa = 0.0f, insZb = 0.0f;
                     float huecoChorro = 0.0f;   // bloques de aire bajo un paquete que cae: se tapan
+                    bool pieEnAgua = false;     // y el hueco acaba en la superficie de un estanque
                     if (isWater && cae) {
                         // ⭐ UNA PARED DE AGUA (render/ChorroAgua.h). PEDIDO: "que se vea como
                         // nivel 1-8, pero que este como el modelo de las paredes pero de agua
@@ -31029,9 +31170,16 @@ public:
                         }
                         const float hTop = (aguaArriba || !alimentado) ? 1.0f : altura;
                         hEsq[0] = hEsq[1] = hEsq[2] = hEsq[3] = hTop;
-                        int hueco = 0;
-                        while (hueco < 6 && getNeighborBlockCached(x, y, z, 0, -1 - hueco, 0) == BLOCK_AIR) ++hueco;
-                        if (hueco > 0) huecoChorro = (float)hueco;
+                        // ⭐ 2026-12-17: y si debajo del hueco esta la superficie de un estanque,
+                        // hasta ella (render/ChorroAgua.h, puenteAbajo): el pie toca el agua.
+                        huecoChorro = ChorroAgua::puenteAbajo(
+                            [&](int dy) { return getNeighborBlockCached(x, y, z, 0, dy, 0) == BLOCK_AIR; },
+                            [&](int dy) -> float {
+                                const BlockType b = getNeighborBlockCached(x, y, z, 0, dy, 0);
+                                if (!esAguaCualquiera(b) || esChorroEn(0, dy, 0)) return -1.0f;
+                                return Compuesto::Agua::alturaVisual(b);
+                            },
+                            &pieEnAgua);
                     }
                     const float wxA = (float)wx + insXa, wxB = (float)wx + 1.0f - insXb;
                     const float wzA = (float)wz + insZa, wzB = (float)wz + 1.0f - insZb;
@@ -31201,7 +31349,14 @@ public:
                     // ya no tiene cara de abajo (ni paredes, ver caraLiquida): es
                     // UNA lamina, la de su nivel, que se ve por las dos caras. La
                     // unica agua con cuerpo es el chorro que cae.
-                    if (!copaSinSuelo && (!isWater || (cae && bottomNeighbor == BLOCK_AIR)) && caraLiquida(block, bottomNeighbor, -1)) {
+                    // ⭐ 2026-12-17, PEDIDO (el ultimo, que manda): "has que el agua
+                    // tenga todas sus texturas como un bloque". La cara de abajo vuelve
+                    // donde un bloque la tendria: contra lo que no es agua y no la tapa
+                    // (aire, un cristal, una hoja...). Contra lo macizo la sigue quitando
+                    // caraLiquida, y entre agua y agua no hay cara: un lago no gana ni
+                    // un triangulo, solo el agua que asoma por debajo (el chorro, un
+                    // voladizo).
+                    if (!copaSinSuelo && !pieEnAgua && (!isWater || !esAguaCualquiera(bottomNeighbor)) && caraLiquida(block, bottomNeighbor, -1)) {
                         GLuint texture = texSegura(block, 1);
                         faceBrightness = 0.5f; // Bottom = más oscuro
                         const float lightFactor = faceLightFactor(x, y, z, 0, -1, 0);
@@ -35258,6 +35413,8 @@ public:
         const double currentTime = g_relojMundo;
         float waterOffsetU = (float)fmod(currentTime * 0.05, 1.0); // Scroll horizontal lento
         float waterOffsetV = (float)fmod(currentTime * 0.03, 1.0); // Scroll vertical más lento
+        // El GIF del bloque de agua, cuadro a cuadro sobre su capa (ver animarAguaEnArray).
+        if (g_textureManager) g_textureManager->animarAguaEnArray(currentTime);
 
         tOrden = std::chrono::steady_clock::now();
 
@@ -37948,10 +38105,28 @@ struct GameState {
                         if (Colibries::solido(w->getBlock(x, y, z))) return y;
                     return -1;
                 }
+                // El habitat de cada especie (tabla de fauna/Colibri.h).
+                int bioma(int x, int z) const override { return g ? (int)g->GetBiomeAt(x, z) : -1; }
             } adC;
             adC.w = &world; adC.g = gen;
+            // El dia del ano para las migratorias (el juego no tiene estaciones:
+            // ver Colibries::diaDelAnoDeJuego). VOXELWORLD_DIA_DEL_ANO lo fija (pruebas).
+            {
+                static const char* fijo = std::getenv("VOXELWORLD_DIA_DEL_ANO");
+                colibries.diaDelAno = fijo ? (float)std::atof(fijo)
+                    : Colibries::diaDelAnoDeJuego(g_horaDelMundoSegundos / SEGUNDOS_POR_DIA);
+            }
             colibries.actualizar(deltaTime, adC, (float)horaDelMundo(),
                                  player.position.x, player.position.y, player.position.z);
+            // ⭐ LA ANIMACION (fauna/ColibriAnim.h; PEDIDO 2026-12-17: "DALE
+            // ANIMACIONES Y SONIDOS A LOS COLIBRIS"): cada cuadro, aunque la IA
+            // este en pausa (las fotos del banco). VOXELWORLD_BENCH_LENTO=k: camara
+            // lenta k veces, solo la animacion (para ver el ocho del ala).
+            {
+                static const float lento = std::getenv("VOXELWORLD_BENCH_LENTO")
+                    ? (std::max)(1.0f, (float)std::atof(std::getenv("VOXELWORLD_BENCH_LENTO"))) : 1.0f;
+                for (Colibries::Ave& a : colibries.aves) Colibries::animar(a, Colibries::especieDe(a.especie), deltaTime / lento);
+            }
         }
 
         // ⭐ COLISION CON EL JUGADOR
@@ -58465,10 +58640,23 @@ void dibujarPrecipitacion() {
 
     static Precipitacion::Techos techos;
     auto& mundo = g_gameState->world;
+    // ⭐ EL CHUNK, UNA VEZ POR COLUMNA (2026-12-17). PEDIDO: "has un agente que
+    // mejore el rendiminto". Eran 64 columnas x 31 alturas = ~2000
+    // World::getBlock por cuadro, y cada uno busca su chunk en el mapa
+    // (std::map): MEDIDO (VW_MUESTREO, banco con lluvia) 1,8 % de las muestras
+    // del hilo principal en esta lambda. La columna entera cae en un chunk: se
+    // busca una vez y se lee dentro. Las mismas cuentas que World::getBlock,
+    // asi que el techo es el mismo.
     techos.renovar(ox, oz, [&](int x, int z) {
+        const Vec3i cpos((int)floor((float)x / CHUNK_SIZE), 0, (int)floor((float)z / CHUNK_SIZE));
+        Chunk* ch = mundo.getChunk(cpos);
+        if (!ch) return -100000;                       // sin chunk, getBlock daba aire
+        int lx = x - cpos.x * CHUNK_SIZE, lz = z - cpos.z * CHUNK_SIZE;
+        if (lx < 0) lx += CHUNK_SIZE;
+        if (lz < 0) lz += CHUNK_SIZE;
         for (int y = oy + 18; y >= oy - 12; --y) {
             if (y < 0 || y >= CHUNK_HEIGHT) continue;
-            const BlockType b = mundo.getBlock(x, y, z);
+            const BlockType b = ch->getBlock(lx, y, lz);
             if (b != BLOCK_AIR && !isCrossSprite(b)) return y + 1;
         }
         return -100000;
@@ -59367,17 +59555,49 @@ struct CargaDeArranque {
                 g_textureManager->precargarTodasLasCaras();     // lo que quede (las tunas...)
                 fase = 3;
             } else if (fase == 3) {
-                // Ya estan todas las texturas de bloque: los mipmaps, al dia, y
-                // desde aqui cada textura que llegue tarde los rehace como siempre.
-                g_textureManager->mipmapsPorTandas = false;
-                if (g_textureManager->mipmapsPendientes) g_textureManager->rehacerMipmapsDelArray();
-                if (!enMenu) marcaDeArranque("  fase 3: mipmaps del array");
+                // ⭐ LOS ICONOS TAMBIEN VAN CON LOS MIPMAPS POR TANDAS (2026-12-17).
+                // PEDIDO: "has un agente que mejore el rendiminto y tiempo de
+                // carga y actualizacion".
+                // Antes `mipmapsPorTandas` se apagaba ANTES de los iconos, y
+                // cada icono (~230, casi todos con capa en el array) rehacia
+                // los mipmaps del array ENTERO: una espera a la GPU por icono
+                // (NtGdiDdDDIWaitForSynchronizationObject en VW_MUESTREO).
+                // Ahora se apaga DESPUES: se rehacen cada MIPMAPS_CADA capas y
+                // una ultima vez aqui, con todas las capas ya puestas. El array
+                // queda identico (glGenerateMipmap parte siempre del nivel 0).
+                // MEDIDO ([CARGA] "fase 3: iconos", banco, UHD 620, A/B
+                // intercalado, mediana de 3): 738 -> 157 ms.
                 g_prewarmLimite = enMenu ? t0 + segundos : 0.0;
                 prewarmItemTextures();
                 g_prewarmLimite = 0.0;
                 if (!enMenu) marcaDeArranque("  fase 3: iconos de los items (prewarm)");
                 if (g_prewarmFalta) return false;
+                // Ya estan todas las texturas de bloque e iconos: los mipmaps,
+                // al dia, y desde aqui cada textura que llegue tarde los rehace
+                // como siempre.
+                g_textureManager->mipmapsPorTandas = false;
+                if (g_textureManager->mipmapsPendientes) g_textureManager->rehacerMipmapsDelArray();
+                if (!enMenu) marcaDeArranque("  fase 3: mipmaps del array");
+                // Entrando directo a un mundo: el cesped 3D antes de mallar
+                // nada (ver World::prepararCespedDenso). Despues de los iconos:
+                // el del bloque de pasto sigue siendo su PNG, como siempre.
+                if (!enMenu && g_gameState) g_gameState->world.prepararCespedDenso();
+                // ⭐ EL ORIGEN YA NO SE GENERA AQUI, EN SERIE (2026-12-17).
+                // PEDIDO: "has un agente que mejore el rendiminto y tiempo de
+                // carga". Las fases 4 y 5 generaban y mallaban los chunks de
+                // alrededor de (0,0,0) en ESTE hilo, uno detras de otro, con los
+                // hilos de trabajo aun parados (arrancan en la fase 6). Y solo
+                // sirven si el jugador esta en el origen: en un mundo guardado
+                // lejos de alli eran trabajo tirado. Ahora se salta a la 6 (como
+                // ya hacia el menu): los hilos generan, en paralelo y por
+                // prioridad, lo que rodea al jugador de verdad. Mismo generador,
+                // mismo terreno. VW_CARGA_ORIGEN=1 deja lo de antes (A/B).
+                // MEDIDO (banco, entrada directa, mismo .exe, mediana de 3):
+                // texturas listas 2260 -> 1731 ms, chunks de alrededor listos
+                // 2934 -> 2770 ms, primer cuadro 3575 -> 3313 ms.
+                static const bool conOrigen = getenv("VW_CARGA_ORIGEN") != nullptr;
                 fase = enMenu ? 6 : 4;
+                if (!conOrigen) fase = 6;
             } else if (fase == 4) {
                 // El terreno de alrededor del origen, chunk a chunk (lo que
                 // hacia generateInitialChunks(2) de un tiron, con la ventana
@@ -60155,6 +60375,10 @@ int main() {
     double grifoHasta = 0.0;   // hasta cuando repone (glfwGetTime)
     Vec3i pozoP(0, -1, 0);    // escena 'P': lo alto del pozo (y < 0: ninguno)
     int pozoFondoP = 0;
+    // Escena 'C' (2026-12-17): las cascadas que se despiertan (ver mas abajo).
+    Vec3i escenaC(0, -1, 0);  // x0, base, z0 de la escena (y < 0: ninguna)
+    double escenaCT0 = 0.0;   // cuando se abren los huecos (glfwGetTime)
+    int escenaCPaso = 0;      // que eventos ya se hicieron
     // VOXELWORLD_BENCH_FOTO_SEG=N: a los N segundos en vez de a los 17 (el arranque
     // se come casi todos: a los 17 el mundo apenas ha empezado a cargar).
     const double benchFotoSeg = getenv("VOXELWORLD_BENCH_FOTO_SEG") ? atof(getenv("VOXELWORLD_BENCH_FOTO_SEG")) : 17.0;
@@ -60357,6 +60581,94 @@ int main() {
                     std::cout << "[POZO] t=" << glfwGetTime() << " " << perfil << std::endl;
                 }
             }
+            // ⭐ LA ESCENA 'C': LAS CASCADAS QUE SE DESPIERTAN (2026-12-17). PEDIDO:
+            // "arregla que las cascadas no se actualizan de verdad, si un bloque detecta
+            // minimo un espacio de aire, lo rellenara de todas las maneras fisicas
+            // posibles, cayendo y creando cascadas". Cuatro estanques DORMIDOS en lo
+            // alto de una torre; a los 6 s se les abre un hueco: A y B rompen la pared
+            // del borde (B cae sobre ARENA), C quita el suelo (el agua baja por un pozo
+            // y sale por un tunel), D tiene un grifo y su hueco se tapa y se destapa.
+            // Al log, cada 0,25 s, el agua de arriba, la de abajo y la que cae.
+            if (escenaC.y > 0 && g_gameState) {
+                World& w = g_gameState->world;
+                const int x0 = escenaC.x, base = escenaC.y, z0 = escenaC.z;
+                const double tC = glfwGetTime() - escenaCT0;
+                auto aguaEn = [&](int x, int y, int z) {
+                    const BlockType b = w.getBlock(x, y, z);
+                    return (Compuesto::Agua::esAgua(b) || b == BLOCK_WATER) ? Compuesto::Agua::volumenDe(b) : 0;
+                };
+                if (escenaCPaso == 0 && tC >= 0.0) {
+                    escenaCPaso = 1;
+                    for (int s = 0; s < 4; ++s) {
+                        if (s == 2) continue;
+                        const int zs = z0 + 4 * s;
+                        for (int fz = 0; fz <= 1; ++fz)
+                            for (int y = base + (s == 3 ? 8 : 7); y <= base + 8; ++y) w.setBlock(x0 + 6, y, zs + fz, BLOCK_AIR);
+                    }
+                    w.setBlock(x0 + 3, base + 6, z0 + 8, BLOCK_AIR);         // C: el suelo de debajo
+                    std::cout << "[AGUA3] huecos abiertos t=" << glfwGetTime() << std::endl;
+                }
+                if (escenaCPaso == 1 && tC >= 3.0) {                          // D: se tapa...
+                    escenaCPaso = 2;
+                    for (int fz = 0; fz <= 1; ++fz) w.setBlock(x0 + 6, base + 8, z0 + 12 + fz, BLOCK_STONE);
+                    std::cout << "[AGUA3] D tapado t=" << glfwGetTime() << std::endl;
+                }
+                if (escenaCPaso == 2 && tC >= 6.0) {                          // ...y se destapa
+                    escenaCPaso = 3;
+                    for (int fz = 0; fz <= 1; ++fz) w.setBlock(x0 + 6, base + 8, z0 + 12 + fz, BLOCK_AIR);
+                    std::cout << "[AGUA3] D destapado t=" << glfwGetTime() << std::endl;
+                }
+                // El grifo de D: hasta los 20 s repone la celda del fondo del estanque.
+                static double ultimoGrifoC = 0.0;
+                if (tC > -6.0 && tC < 20.0 && glfwGetTime() - ultimoGrifoC > 0.25) {
+                    ultimoGrifoC = glfwGetTime();
+                    if (aguaEn(x0 + 1, base + 8, z0 + 12) < 256) {
+                        w.ponerVolumenDeAgua(x0 + 1, base + 8, z0 + 12, 256);
+                        w.notifyWaterPlaced(x0 + 1, base + 8, z0 + 12);
+                    }
+                }
+                static double ultimoC = 0.0;
+                if (tC > -1.0 && tC < 30.0 && glfwGetTime() - ultimoC > 0.25) {
+                    ultimoC = glfwGetTime();
+                    std::cout << "[AGUA3] t=" << tC << " activas=" << w.motorHidraulico().celdasActivas();
+                    for (int s = 0; s < 4; ++s) {
+                        const int zs = z0 + 4 * s;
+                        long long sup = 0, inf = 0, total = 0;
+                        int cae = 0, pie = 99;
+                        for (int dx = -1; dx <= 17; ++dx)
+                            for (int dz = -1; dz <= 2; ++dz)
+                                for (int y = base - 1; y <= base + 12; ++y) {
+                                    const int v = aguaEn(x0 + dx, y, zs + dz);
+                                    if (v <= 0) continue;
+                                    total += v;
+                                    if (dx >= 1 && dx <= 5 && y >= base + 7) sup += v;
+                                    else if (dx >= 7 && dx <= 15 && y <= base + 2) inf += v;
+                                    if ((dx == 6 || dx == 7) && y > base) { ++cae; if (y - base < pie) pie = y - base; }
+                                }
+                        std::cout << " | " << (char)('A' + s) << " sup=" << sup << " inf=" << inf << " cae=" << cae
+                                  << " pie=" << pie << " total=" << total;
+                    }
+                    std::cout << std::endl;
+                }
+            }
+            // El censo del agua colgada (VOXELWORLD_BENCH_AGUA_CENSO=s1,s2,...).
+            if (const char* cs = getenv("VOXELWORLD_BENCH_AGUA_CENSO")) {
+                static size_t hechos = 0;
+                std::vector<double> ts;
+                for (const char* p = cs; *p;) { ts.push_back(atof(p)); while (*p && *p != ',') ++p; if (*p) ++p; }
+                if (hechos < ts.size() && g_gameState && glfwGetTime() - benchInicio > ts[hechos]) {
+                    ++hechos;
+                    const double tCen = glfwGetTime();
+                    std::vector<std::string> ej;
+                    const auto c = g_gameState->world.censarAguaColgada(&ej, 12);
+                    std::cout << "[CENSO] t=" << (glfwGetTime() - benchInicio) << " agua=" << c.agua << " colgadas=" << c.colgadas
+                              << " (abajoAire=" << c.abajoAire << " cornisa=" << c.cornisa << " ladoLleno=" << c.ladoLleno
+                              << " barreraArena=" << c.barrera << " bordeChunk=" << c.bordeChunk << ") manantiales=" << c.manantiales
+                              << " despiertas=" << c.despiertas << " activasMotor=" << g_gameState->world.motorHidraulico().celdasActivas()
+                              << " ms=" << (glfwGetTime() - tCen) * 1000.0 << std::endl;
+                    for (const auto& e : ej) std::cout << "[CENSO]   " << e << std::endl;
+                }
+            }
             // El grifo de la escena 'K': repone el agua de origen cada 0,5 s.
             // (Solo los primeros 20 s: un grifo sin fin inunda la plataforma y el banco
             // acaba midiendo la inundacion, no la cascada.)
@@ -60491,6 +60803,11 @@ int main() {
                             benchFijoPos = Vec3((float)cx - 3.0f, (float)yt + 7.0f, (float)cz + 0.5f);
                             benchFijoYaw = 270.0f;
                             benchFijoPitch = -68.0f;
+                        } else if (lado == 2) {
+                            // =2 (2026-12-17): asomado a la ranura, mirando el chorro y su pie en el estanque.
+                            benchFijoPos = Vec3((float)cx - 0.5f, (float)yb + 15.0f, (float)cz - 5.5f);
+                            benchFijoYaw = 200.0f;
+                            benchFijoPitch = -45.0f;
                         } else {
                             benchFijoPos = Vec3((float)cx + 1.0f, (float)yt - 14.0f, (float)cz - 22.0f);
                             benchFijoYaw = 180.0f;
@@ -60498,6 +60815,42 @@ int main() {
                         }
                         benchFijoHasta = glfwGetTime() + 60.0;
                         benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 8.0);
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'C') {
+                        // ⭐ LAS CASCADAS QUE SE DESPIERTAN (2026-12-17; ver escenaC, arriba).
+                        // Una torre de piedra de 9 de alto con cuatro estanques de 5 x 2 x 2
+                        // arriba, DORMIDOS, y debajo cuatro pilas. La pared del borde (x0 + 6)
+                        // cae justo en la frontera de un chunk: el agua cruza de uno a otro.
+                        World& w = g_gameState->world;
+                        int x0 = bx + 6;
+                        while (((x0 + 6) & 15) != 15) ++x0;
+                        const int base = by + 10, z0 = bz - 6;
+                        for (int dx = -1; dx <= 17; ++dx)
+                            for (int dz = -2; dz <= 15; ++dz)
+                                for (int y = base - 1; y <= base + 14; ++y) {
+                                    BlockType q = BLOCK_AIR;
+                                    if (y == base - 1) q = (dz >= 3 && dz <= 6 && dx >= 7) ? BLOCK_SAND : BLOCK_STONE;  // B: arena
+                                    else if (dx >= 0 && dx <= 6 && dz >= -1 && dz <= 14 && y <= base + 8) q = BLOCK_STONE;   // la torre
+                                    else if (dx >= 7 && dx <= 16 && dz >= -1 && dz <= 14 && y <= base + 2 &&
+                                             (dx == 16 || ((dz + 1) & 3) == 0 || ((dz + 1) & 3) == 3)) q = BLOCK_STONE;   // las pilas
+                                    if (w.getBlock(x0 + dx, y, z0 + dz) != q) w.setBlock(x0 + dx, y, z0 + dz, q);
+                                }
+                        // C: el pozo y el tunel por los que bajara el agua cuando se quite el suelo.
+                        for (int y = base; y <= base + 5; ++y) w.setBlock(x0 + 3, y, z0 + 8, BLOCK_AIR);
+                        for (int dx = 3; dx <= 6; ++dx) w.setBlock(x0 + dx, base, z0 + 8, BLOCK_AIR);
+                        // Los estanques, llenos; se dejan dormir antes de abrirlos.
+                        for (int s = 0; s < 4; ++s)
+                            for (int dx = 1; dx <= 5; ++dx)
+                                for (int fz = 0; fz <= 1; ++fz)
+                                    for (int y = base + 7; y <= base + 8; ++y)
+                                        w.setBlock(x0 + dx, y, z0 + 4 * s + fz, Compuesto::Agua::nuevo(Compuesto::Agua::LLENA));
+                        escenaC = Vec3i(x0, base, z0);
+                        escenaCT0 = glfwGetTime() + 6.0;
+                        benchFijoPos = Vec3((float)x0 + 25.0f, (float)base + 10.0f, (float)z0 + 6.5f);
+                        benchFijoYaw = 90.0f;
+                        benchFijoPitch = -24.0f;
+                        benchFijoHasta = glfwGetTime() + 60.0;
+                        benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 10.0);
+                        std::cout << "[AGUA3] escena C en " << x0 << "," << base << "," << z0 << std::endl;
                     } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'V') {
                         // LA VEGETACION 3D (2026-12-13): una explanada de pasto en
                         // alto (lejos del agua), una fila de flores de las cuatro
@@ -60554,6 +60907,75 @@ int main() {
                         benchFijoHasta = glfwGetTime() + (crecidos ? 26.0 : 14.0);   // (los crecidos tardan en remallarse)
                         benchFotoEn = glfwGetTime() + (crecidos ? 22.0 : 10.0);
                         std::cout << "[BENCH] vegetacion 3D en " << cx << "," << base << "," << cz << std::endl;
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'H') {
+                        // LOS COLIBRIES (2026-12-15, PEDIDO: el garganta rubi). Una
+                        // explanada de pasto en alto con una fila de nochebuenas y
+                        // dalias, dos postes, y cuatro garganta rubi puestos a mano
+                        // y quietos (pausaIA): macho y hembra cerniendo junto a las
+                        // flores y macho y hembra posados en los postes. El sol de la
+                        // manana (VOXELWORLD_BENCH_HORA=9) queda a la espalda de la
+                        // camara (mira al oeste): gorguera roja; por la tarde (=16)
+                        // a contraluz: negra. VOXELWORLD_BENCH_LADO: 1 de cerca a los
+                        // que cernen, 2 de cerca a los posados, otro: a distancia de juego.
+                        World& w = g_gameState->world;
+                        const int gx = bx - 8, gz = bz, base = by + 12, gy = base + 1;
+                        for (int dx = -6; dx <= 9; ++dx)
+                            for (int dz = -7; dz <= 7; ++dz)
+                                for (int dy = -1; dy <= 8; ++dy) {
+                                    const BlockType q = dy == -1 ? BLOCK_STONE : (dy == 0 ? BLOCK_GRASS : BLOCK_AIR);
+                                    if (w.getBlock(gx + dx, base + dy, gz + dz) != q) w.setBlock(gx + dx, base + dy, gz + dz, q);
+                                }
+                        for (int k = -3; k <= 3; ++k)
+                            w.setBlock(gx, gy, gz + k, Compuesto::Flor::crear((uint16_t)((k & 1) ? Compuesto::Flor::DALIA : Compuesto::Flor::NOCHEBUENA),
+                                                                             Compuesto::Flor::ABIERTA, (uint16_t)((k + 3) * 5 & 15)));
+                        w.setBlock(gx + 1, gy, gz + 1, BLOCK_WOOD_ENCINO);
+                        w.setBlock(gx + 1, gy, gz + 2, BLOCK_WOOD_ENCINO);
+                        Colibries::Mundo& cm = g_gameState->colibries;
+                        cm.aves.clear();
+                        cm.pausaIA = true;
+                        // VOXELWORLD_BENCH_ESPECIE=<id de la tabla> ("pico_ancho", ...):
+                        // la misma escena con otra especie; sin ella, el garganta rubi.
+                        const char* espB = getenv("VOXELWORLD_BENCH_ESPECIE");
+                        const int espI = espB ? Colibries::buscarEspecie(espB) : -1;
+                        const int gr = espI > 0 ? espI : Colibries::ID_GARGANTA_RUBI;
+                        const float alPer = Colibries::especieDe(gr).alturaPercha;
+                        // yaw 0 = el pico hacia +Z; pi/2 = hacia +X (hacia la camara).
+                        // Los que cernen, junto a las flores (a la altura de sus
+                        // cabezas) y de tres cuartos hacia la camara para que se vea
+                        // la gorguera; los posados, en lo alto de los postes.
+                        // VOXELWORLD_BENCH_SIN_AVES: la misma escena sin ellos (A/B de coste).
+                        if (!getenv("VOXELWORLD_BENCH_SIN_AVES")) {
+                        cm.forzar(gr, true,  (float)gx + 0.62f, (float)gy + 1.12f, (float)gz - 1.45f, Colibries::ESTACIONARIO, 1.5708f + 0.75f);
+                        cm.forzar(gr, false, (float)gx + 0.62f, (float)gy + 1.10f, (float)gz - 0.55f, Colibries::ESTACIONARIO, 1.5708f - 0.75f);
+                        cm.forzar(gr, true,  (float)gx + 1.5f, (float)gy + 1.0f + alPer, (float)gz + 1.5f, Colibries::PERCHADO, 1.5708f + 0.6f);
+                        cm.forzar(gr, false, (float)gx + 1.5f, (float)gy + 1.0f + alPer, (float)gz + 2.5f, Colibries::PERCHADO, 1.5708f - 0.6f);
+                        // ANIMACIONES (2026-12-17). VOXELWORLD_BENCH_ANIM elige la escena:
+                        //   TORPOR   los dos posados, en torpor (esponjados, respiracion lenta)
+                        //   CORTEJO  solo un macho y una hembra: ella posada en el poste, el
+                        //            haciendo su despliegue delante (la IA corre: sin pausa)
+                        //   (sin ella) la escena de siempre, animada aunque la IA este quieta.
+                        // VOXELWORLD_BENCH_LENTO=k ralentiza la animacion k veces.
+                        if (const char* modoC = getenv("VOXELWORLD_BENCH_ANIM")) {
+                            if (std::strcmp(modoC, "TORPOR") == 0) {
+                                for (Colibries::Ave& a : cm.aves) if (a.estado == Colibries::PERCHADO) a.estado = Colibries::TORPOR;
+                            } else if (std::strcmp(modoC, "CORTEJO") == 0) {
+                                cm.aves.clear();
+                                cm.pausaIA = false;
+                                const int hembra = cm.forzar(gr, false, (float)gx + 1.5f, (float)gy + 1.0f + alPer, (float)gz + 1.5f, Colibries::PERCHADO, 1.5708f);
+                                const int macho = cm.forzar(gr, true, (float)gx + 2.7f, (float)gy + 1.6f, (float)gz + 1.5f, Colibries::ESTACIONARIO, -1.5708f);
+                                cm.forzarCortejo(macho, hembra);
+                            }
+                        }
+                        }
+                        const char* ladoC = getenv("VOXELWORLD_BENCH_LADO");
+                        const char lc = ladoC ? *ladoC : '0';
+                        if (lc == '1')      { benchFijoPos = Vec3((float)gx + 1.55f, (float)gy - 0.50f, (float)gz - 1.0f); benchFijoPitch = 0.0f; }
+                        else if (lc == '2') { benchFijoPos = Vec3((float)gx + 2.25f, (float)gy - 0.55f, (float)gz + 2.0f); benchFijoPitch = -8.0f; }
+                        else                { benchFijoPos = Vec3((float)gx + 6.5f, (float)gy, (float)gz + 0.5f); benchFijoPitch = -8.0f; }
+                        benchFijoYaw = 90.0f;     // mirando al oeste (-X)
+                        benchFijoHasta = glfwGetTime() + 14.0;
+                        benchFotoEn = glfwGetTime() + 10.0;
+                        std::cout << "[BENCH] colibries en " << gx << "," << gy << "," << gz << std::endl;
                     } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'N') {
                         // Dos nopales de Castilla sobre una explanada de pasto,
                         // para fotografiar el cubo, las espinas y las tunas.
@@ -61222,6 +61644,10 @@ int main() {
 
             // Calcular tiempo transcurrido
             float elapsed = currentTime - g_gameState->loadingStartTime;
+
+            // ⭐ El cesped 3D, antes de que se malle nada de este mundo (ver
+            // World::prepararCespedDenso). Ya preparado, no cuesta nada.
+            if (g_cargaDeArranque.hecha) g_gameState->world.prepararCespedDenso();
 
             // ⭐⭐⭐ GENERACIÓN OPTIMIZADA DE CHUNKS INICIALES
             // Generar chunks de forma GRADUAL para evitar freeze
@@ -62161,6 +62587,39 @@ int main() {
                     g_audioMixer.setLluvia(callado ? 0.0f : (std::min)(1.0f, g_clima.p.agua * oir * opF(Opciones::LLUVIA_SON)),
                                            callado ? 0.0f : (std::min)(1.0f, g_clima.p.granizo * oir * opF(Opciones::GRANIZO_SON)),
                                            abierto);
+                    // ⭐ LOS COLIBRIES (audio/ColibriSonido.h, fauna/ColibriAnim.h;
+                    // PEDIDO 2026-12-17): el zumbido de los mas cercanos (como mucho 4,
+                    // estereo, con Doppler leve y el tono de su aleteo) y sus llamadas.
+                    // OPCIONES > PAJAROS los regula como al resto de los pajaros; el
+                    // volumen general lo aplica el mezclador.
+                    {
+                        Audio::CapaColibries& capa = g_audioMixer.colibries();
+                        const float volP = (callado || enAgua) ? 0.0f : (std::min)(1.0f, opF(Opciones::PAJAROS));
+                        Colibries::Oyente oy;
+                        oy.x = cabeza.x; oy.y = cabeza.y; oy.z = cabeza.z;
+                        const float yawO = g_gameState->player.yaw * 3.14159265f / 180.0f;
+                        oy.derX = std::cos(yawO); oy.derY = 0.0f; oy.derZ = -std::sin(yawO);
+                        Audio::ObjetivoZumbido zs[Audio::CapaColibries::MAX_ZUMBIDOS];
+                        const int nz = volP > 0.0f ? Colibries::planificarZumbidos(g_gameState->colibries.aves, oy, zs, Audio::CapaColibries::MAX_ZUMBIDOS) : 0;
+                        for (int i = 0; i < nz; ++i) {
+                            const int clave = zs[i].timbre;
+                            zs[i].timbre = capa.registrarTimbre(clave, Colibries::especieDe(clave / 2).sonido, (clave & 1) != 0);
+                            zs[i].gananciaL *= volP; zs[i].gananciaR *= volP;
+                        }
+                        capa.fijarZumbidos(zs, nz);
+                        for (Colibries::Ave& a : g_gameState->colibries.aves) {
+                            if (!a.anim.evento) continue;
+                            const Audio::Llamada tipo = (Audio::Llamada)a.anim.evento;
+                            a.anim.evento = 0;
+                            float gL = 0.0f, gR = 0.0f;
+                            if (volP <= 0.0f || !Colibries::gananciaLlamada(a, oy, gL, gR)) continue;
+                            const int clave = (int)a.especie * 2 + (a.macho ? 1 : 0);
+                            const int ti = capa.registrarTimbre(clave, Colibries::especieDe(a.especie).sonido, a.macho);
+                            // cada individuo con su tono (+-4 %)
+                            const float tono = 0.96f + 0.08f * (float)(((a.ident * 2654435761u) >> 16) & 255u) / 255.0f;
+                            capa.llamar(ti, tipo, gL * volP, gR * volP, tono);
+                        }
+                    }
                 }
 
                 // ⭐⭐⭐ ACTUALIZAR ESTADO DE NIEBLA SEGÚN JUGADOR
@@ -63655,81 +64114,323 @@ int main() {
             // ================================================================
             // ⭐ LOS COLIBRIES (fauna/Colibri.h)
             // ================================================================
-            // Las cuatro mallas OBJ (perchado, estacionario, direccional,
-            // torpor) con su atlas, tal como las dejo ColibriModelo3D.h: alas y
-            // cola son tarjetas de doble cara con prueba de alfa, asi que va
-            // sin descarte de caras. ~830 triangulos cada uno y como mucho 8
-            // en el mundo: modo inmediato sobra. El aleteo (12 Hz visuales, la
-            // cifra del modelo) alterna estacionario/direccional en vuelo.
+            // Cada especie de la TABLA trae sus mallas OBJ por pose y un atlas
+            // por sexo (resourcepacks/Modelos/Animales/<carpeta>/); se cargan
+            // la primera vez que aparece un ave de esa especie. Alas y cola son
+            // tarjetas de doble cara con prueba de alfa, asi que va sin
+            // descarte de caras. Cientos de triangulos y como mucho 8 en el
+            // mundo: modo inmediato sobra.
+            //
+            // ANIMACION (2026-12-17, fauna/ColibriAnim.h). Cada malla se dibuja con
+            // una matriz global (cabeceo, alabeo, plumaje; la de OpenGL) y, de cerca,
+            // una relativa por pieza (cabeza, cola, patas) que solo pagan sus
+            // vertices. Las alas de las especies con BORRON baten de verdad: dos
+            // tarjetas (la isla del ala del atlas) en 2-3 copias a lo largo del
+            // obturador, encima del abanico.
+            //
+            // ALETEO. El generico alterna sus mallas de estacionario y
+            // direccional a 12 Hz visuales (la cifra de su modelo). Las especies
+            // con Aleteo::BORRON (PEDIDO 2026-12-15, el garganta rubi: MEDIDO
+            // 55-75 Hz, que a 60-120 FPS no se pueden dibujar) traen en la malla
+            // un abanico translucido: se dibuja al final, con mezcla y sin
+            // escribir profundidad.
+            //
+            // LUZ E IRIDISCENCIA (solo especies con normales/pesos): Lambert
+            // con el sol, y la gorguera y el dorso con su color de la tabla
+            // entre `sombra` y `sol` segun el reflejo N.H (H entre el sol y la
+            // camara). PEDIDO: la garguera "a contraluz o sin sol directo puede
+            // verse negra". Por vertice en CPU: ~2.000 vertices por ave.
             if (!g_gameState->colibries.aves.empty()) {
-                static Colibries::Malla mallas[Colibries::N_POSES];
-                static GLuint texAtlas = 0;
-                static int estadoCarga = 0;    // 0 sin intentar, 1 listo, -1 falta
-                if (estadoCarga == 0) {
-                    static const char* ARCH[Colibries::N_POSES] = {
-                        "colibri_perchado.obj", "colibri_vuelo_estacionario.obj",
-                        "colibri_vuelo_direccional.obj", "colibri_torpor.obj" };
-                    const std::string base = gamePath("resourcepacks/Modelos/Animales/Colibri/");
-                    bool ok = true;
-                    for (int i = 0; i < Colibries::N_POSES; ++i) ok = Colibries::cargarObj(base + ARCH[i], mallas[i]) && ok;
+                struct RecursosColibri {
+                    Colibries::Malla mallas[Colibries::N_POSES];
+                    Colibries::Rig rigs[Colibries::N_POSES];   // piezas y pivotes (ColibriAnim.h)
+                    Colibries::CartaAla carta[2];              // el ala abierta que bate (isla del atlas)
+                    bool alas = false;                         // hay tarjetas de ala para animar
+                    GLuint tex[2] = { 0, 0 };   // atlas del macho y de la hembra
+                    int estado = 0;             // 0 sin intentar, 1 listo, -1 falta
+                };
+                static std::vector<RecursosColibri> recursos;
+                if (recursos.size() < (size_t)Colibries::numEspecies()) recursos.resize((size_t)Colibries::numEspecies());
+                auto cargarAtlas = [](const std::string& ruta) -> GLuint {
                     int w = 0, h = 0, c = 0;
                     stbi_set_flip_vertically_on_load(true);    // uv del OBJ: origen abajo
-                    unsigned char* px = stbi_load((base + "colibri_atlas.png").c_str(), &w, &h, &c, 4);
-                    if (px && ok) {
-                        glGenTextures(1, &texAtlas);
-                        glBindTexture(GL_TEXTURE_2D, texAtlas);
-                        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
-                        if (Render::pglGenerateMipmap) Render::pglGenerateMipmap(GL_TEXTURE_2D);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
-                                        Render::pglGenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
-                        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                        if (g_textureManager) g_textureManager->invalidateBindCache(texAtlas);
-                    }
-                    if (px) stbi_image_free(px);
-                    estadoCarga = (ok && texAtlas) ? 1 : -1;
-                    std::cout << "[COLIBRI] mallas " << (ok ? "cargadas" : "FALTAN")
-                              << " (" << mallas[0].v.size() / 15 << " triangulos)" << std::endl;
-                }
-                if (estadoCarga == 1) {
-                    glEnable(GL_TEXTURE_2D);
-                    glBindTexture(GL_TEXTURE_2D, texAtlas);
-                    if (g_textureManager) g_textureManager->invalidateBindCache(texAtlas);
-                    glEnable(GL_ALPHA_TEST);
-                    glAlphaFunc(GL_GREATER, 0.5f);
-                    glDisable(GL_CULL_FACE);
-                    const float sol = luzSolarClima();
-                    const float tAleteo = (float)glfwGetTime();
-                    for (const Colibries::Ave& a : g_gameState->colibries.aves) {
-                        Colibries::Pose pose = Colibries::poseDe(a.estado);
-                        const bool vuela = a.estado != Colibries::PERCHADO && a.estado != Colibries::TORPOR;
-                        if (vuela) {
-                            // 12 Hz visuales: medio ciclo en cada malla de vuelo.
-                            const int medio = (int)((tAleteo + a.fase) * 24.0f) & 1;
-                            pose = medio ? Colibries::P_ESTACIONARIO : Colibries::P_DIRECCIONAL;
+                    unsigned char* px = stbi_load(ruta.c_str(), &w, &h, &c, 4);
+                    if (!px) return 0;
+                    GLuint t = 0;
+                    glGenTextures(1, &t);
+                    glBindTexture(GL_TEXTURE_2D, t);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+                    if (Render::pglGenerateMipmap) Render::pglGenerateMipmap(GL_TEXTURE_2D);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                                    Render::pglGenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    if (g_textureManager) g_textureManager->invalidateBindCache(t);
+                    stbi_image_free(px);
+                    return t;
+                };
+                auto preparar = [&](int id) -> RecursosColibri& {
+                    RecursosColibri& R = recursos[(size_t)id];
+                    if (R.estado != 0) return R;
+                    const Colibries::Especie& E = Colibries::especieDe(id);
+                    const std::string base = gamePath(std::string("resourcepacks/Modelos/Animales/") + E.carpeta + "/");
+                    bool ok = true;
+                    for (int i = 0; i < Colibries::N_POSES; ++i) ok = Colibries::cargarObj(base + E.mallas[i], R.mallas[i]) && ok;
+                    R.tex[0] = cargarAtlas(base + E.macho.atlas);
+                    R.tex[1] = std::strcmp(E.hembra.atlas, E.macho.atlas) == 0 ? R.tex[0] : cargarAtlas(base + E.hembra.atlas);
+                    R.estado = (ok && R.tex[0] && R.tex[1]) ? 1 : -1;
+                    // El rig (2026-12-17): las islas del JSON del atlas de la especie
+                    // (el "*_atlas.json" de su carpeta) dicen que triangulo es
+                    // cabeza, cola, ala, patas o borron; sin JSON, por posicion.
+                    Colibries::Islas islas;
+                    bool hayIslas = false;
+                    {
+                        std::error_code ec;
+                        for (const auto& fe : std::filesystem::directory_iterator(base, ec)) {
+                            const std::string nom = fe.path().filename().string();
+                            if (nom.size() > 11 && nom.compare(nom.size() - 11, 11, "_atlas.json") == 0 &&
+                                Colibries::cargarIslas(fe.path().string(), islas)) { hayIslas = true; break; }
                         }
-                        const Colibries::Malla& M = mallas[pose];
-                        if (M.v.empty()) continue;
-                        const int lx = (int)std::floor(a.x), ly = (int)std::floor(a.y), lz = (int)std::floor(a.z);
-                        const float luz = (float)g_gameState->world.getLightAt(lx, ly, lz) / 15.0f;
-                        const float f = (std::min)(1.0f, 0.18f + 0.82f * luz * (0.25f + 0.75f * sol));
-                        glColor4f(f, f, f, 1.0f);
-                        glPushMatrix();
-                        glTranslatef(a.x, a.y, a.z);
-                        glRotatef(a.yaw * 57.29578f, 0.0f, 1.0f, 0.0f);
+                    }
+                    for (int i = 0; i < Colibries::N_POSES; ++i) Colibries::construirRig(R.mallas[i], hayIslas ? &islas : nullptr, R.rigs[i]);
+                    Colibries::ajustarHombros(R.rigs, E.anim);
+                    if (hayIslas)
+                        for (int l = 0; l < 2; ++l) R.carta[l] = Colibries::construirCarta(islas, l, E.anim.largoAlaM / Colibries::LADO_BLOQUE_M);
+                    R.alas = R.carta[0].ok && R.carta[1].ok;
+                    std::cout << "[COLIBRI] " << E.id << ": mallas " << (ok ? "cargadas" : "FALTAN")
+                              << " (" << R.mallas[0].triangulos() << " triangulos), rig " << (hayIslas ? "por islas" : "por posicion")
+                              << ", alas " << (R.alas ? "animadas" : "fijas") << std::endl;
+                    return R;
+                };
+                glEnable(GL_TEXTURE_2D);
+                glEnable(GL_ALPHA_TEST);
+                glAlphaFunc(GL_GREATER, 0.5f);
+                glDisable(GL_CULL_FACE);
+                const float sol = luzSolarClima();
+                float solX, solY, solZ;
+                Colibries::direccionDelSol((float)horaDelMundo(), solX, solY, solZ);
+                const Vec3 camC = ojoDeLaCapsula(g_gameState->player);
+                const float tAleteo = (float)glfwGetTime();
+                struct Borron { const Colibries::Ave* a; const RecursosColibri* R; Colibries::PoseDibujo D; GLuint tex; float f, escala, d; };
+                static std::vector<Borron> borrones;
+                borrones.clear();
+                for (const Colibries::Ave& a : g_gameState->colibries.aves) {
+                    RecursosColibri& R = preparar(a.especie);
+                    if (R.estado != 1) continue;
+                    const Colibries::Especie& E = Colibries::especieDe(a.especie);
+                    const Colibries::Aspecto& A = Colibries::aspectoDe(E, a.macho);
+                    const Colibries::Animacion& an = a.anim;
+                    // La malla la elige la animacion (con histeresis en vuelo).
+                    int pose = an.iniciada ? (int)an.pose : (int)Colibries::poseDe(a.estado);
+                    const bool vuela = pose == Colibries::P_ESTACIONARIO || pose == Colibries::P_DIRECCIONAL;
+                    if (vuela && E.aleteo == Colibries::Aleteo::ALTERNA_MALLAS) {
+                        // medio ciclo en cada malla de vuelo
+                        const int medio = (int)((tAleteo + a.fase) * 2.0f * E.aleteoVisualHz) & 1;
+                        pose = medio ? Colibries::P_ESTACIONARIO : Colibries::P_DIRECCIONAL;
+                    }
+                    const Colibries::Malla& M = R.mallas[pose];
+                    if (M.v.empty()) continue;
+                    const Colibries::Rig& RG = R.rigs[pose];
+                    Colibries::PoseDibujo D;
+                    Colibries::prepararDibujo(a, E, pose, R.rigs, R.alas, D);
+                    const float yawD = an.iniciada ? an.yawDibujo : a.yaw;
+                    const int lx = (int)std::floor(a.x), ly = (int)std::floor(a.y), lz = (int)std::floor(a.z);
+                    const float luz = (float)g_gameState->world.getLightAt(lx, ly, lz) / 15.0f;
+                    const float f = (std::min)(1.0f, 0.18f + 0.82f * luz * (0.25f + 0.75f * sol));
+                    const GLuint tex = R.tex[a.macho ? 0 : 1];
+                    glBindTexture(GL_TEXTURE_2D, tex);
+                    if (g_textureManager) g_textureManager->invalidateBindCache(tex);
+                    glPushMatrix();
+                    glTranslatef(a.x, a.y, a.z);
+                    glRotatef(yawD * 57.29578f, 0.0f, 1.0f, 0.0f);
+                    if (A.escala != 1.0f) glScalef(A.escala, A.escala, A.escala);
+                    // La matriz GLOBAL de la animacion (cabeceo, alabeo, plumaje, pico
+                    // en la flor): la aplica OpenGL; los vertices del cuerpo no se tocan.
+                    float g16[16];
+                    D.G.aGL(g16);
+                    glMultMatrixf(g16);
+                    const size_t nTri = M.triangulos();
+                    // Luz, iridiscencia y piezas solo de cerca: a mas de 12 bloques el ave
+                    // mide unos pocos pixeles y el color plano y el cuerpo rigido bastan.
+                    const float dcx = camC.x - a.x, dcy = camC.y - a.y, dcz = camC.z - a.z;
+                    const float d2 = dcx * dcx + dcy * dcy + dcz * dcz;
+                    const bool cerca = d2 < 12.0f * 12.0f;
+                    const bool porVertice = cerca && !M.n.empty() && (E.sombreado || A.gorguera.activa || A.dorso.activa);
+                    // De cerca, la malla POSADA (cabeza, cola y patas con su matriz y su
+                    // peso; la gorguera desplegada): posarMalla transforma una vez cada
+                    // vertice unico que se mueve. De lejos, la malla tal cual.
+                    static std::vector<float> posC, norC, tmpC;
+                    const bool posada = cerca && RG.base.size() == nTri * 9;
+                    if (posada) Colibries::posarMalla(M, RG, D, posC, porVertice ? &norC : nullptr, tmpC);
+                    // nr: su normal (se cambia por la posada), o nullptr.
+                    auto posar = [&](size_t iv, float* p, float* nr) {
+                        const float* s = posada ? &posC[iv * 3] : &M.v[iv * 5];
+                        p[0] = s[0]; p[1] = s[1]; p[2] = s[2];
+                        if (nr && posada && porVertice && norC.size() == nTri * 9) { nr[0] = norC[iv * 3]; nr[1] = norC[iv * 3 + 1]; nr[2] = norC[iv * 3 + 2]; }
+                    };
+                    auto oculto = [&](size_t t) {
+                        return (!M.borron.empty() && M.borron[t]) || (t < RG.pieza.size() && D.ocultar[RG.pieza[t]]);
+                    };
+                    if (!porVertice) {
+                        const float fp = E.sombreado ? f * 0.82f : f;   // 0,82: el sombreado medio de cerca
+                        glColor4f(fp, fp, fp, 1.0f);
                         glBegin(GL_TRIANGLES);
-                        for (size_t k = 0; k + 4 < M.v.size(); k += 5) {
-                            glTexCoord2f(M.v[k + 3], M.v[k + 4]);
-                            glVertex3f(M.v[k], M.v[k + 1], M.v[k + 2]);
+                        for (size_t t = 0; t < nTri; ++t) {
+                            if (oculto(t)) continue;
+                            for (size_t q = 0; q < 3; ++q) {
+                                const size_t iv = t * 3 + q;
+                                float p[3]; posar(iv, p, nullptr);
+                                glTexCoord2f(M.v[iv * 5 + 3], M.v[iv * 5 + 4]);
+                                glVertex3f(p[0], p[1], p[2]);
+                            }
+                        }
+                        glEnd();
+                    } else {
+                        // Sol y vista al marco de la MALLA: deshacer el yaw y el giro de la animacion.
+                        const float cy = std::cos(yawD), sy = std::sin(yawD);
+                        auto aLocal = [&](float x, float y, float z, float* o) {
+                            const float yx = x * cy - z * sy, yy = y, yz = x * sy + z * cy;
+                            const float* r = D.rot.m;   // giro^-1 = traspuesta
+                            o[0] = r[0] * yx + r[4] * yy + r[8] * yz;
+                            o[1] = r[1] * yx + r[5] * yy + r[9] * yz;
+                            o[2] = r[2] * yx + r[6] * yy + r[10] * yz;
+                        };
+                        float L[3], V[3], H[3];
+                        aLocal(solX, solY, solZ, L);
+                        float vx = camC.x - a.x, vy = camC.y - a.y, vz = camC.z - a.z;
+                        const float vl = std::sqrt(vx * vx + vy * vy + vz * vz) + 1e-6f;
+                        aLocal(vx / vl, vy / vl, vz / vl, V);
+                        for (int e = 0; e < 3; ++e) H[e] = L[e] + V[e];
+                        const float hl = std::sqrt(H[0] * H[0] + H[1] * H[1] + H[2] * H[2]) + 1e-6f;
+                        for (int e = 0; e < 3; ++e) H[e] /= hl;
+                        // Sol DIRECTO: de dia, sobre el horizonte y con el ave a la luz del cielo.
+                        const float directo = (solY > 0.02f ? 1.0f : 0.0f) * (std::min)(1.0f, sol) *
+                                              (std::max)(0.0f, (std::min)(1.0f, (luz - 0.55f) / 0.35f));
+                        glBegin(GL_TRIANGLES);
+                        for (size_t t = 0; t < nTri; ++t) {
+                            if (oculto(t)) continue;
+                            for (size_t q = 0; q < 3; ++q) {
+                                const size_t iv = t * 3 + q, k = iv * 5;
+                                float n[3] = { M.n[iv * 3], M.n[iv * 3 + 1], M.n[iv * 3 + 2] };
+                                float p[3]; posar(iv, p, n);
+                                float c[3] = { f, f, f };
+                                if (E.sombreado) {
+                                    const float ndl = std::fabs(n[0] * L[0] + n[1] * L[1] + n[2] * L[2]);
+                                    const float sh = 0.82f + ((0.56f + 0.58f * ndl) - 0.82f) * directo;
+                                    for (int e = 0; e < 3; ++e) c[e] *= sh;
+                                }
+                                const float wg = M.w[iv * 2], wd = M.w[iv * 2 + 1];
+                                if ((A.gorguera.activa && wg > 0.0f) || (A.dorso.activa && wd > 0.0f)) {
+                                    const float s = (std::max)(0.0f, n[0] * H[0] + n[1] * H[1] + n[2] * H[2]);
+                                    for (int z = 0; z < 2; ++z) {
+                                        const Colibries::Iridiscencia& I = z == 0 ? A.gorguera : A.dorso;
+                                        const float w = z == 0 ? wg : wd;
+                                        if (!I.activa || w <= 0.0f) continue;
+                                        const float brillo = Colibries::potencia(s, I.exponente) * directo;
+                                        for (int e = 0; e < 3; ++e) {
+                                            const float m = I.sombra[e] + (I.sol[e] - I.sombra[e]) * brillo;
+                                            c[e] *= 1.0f + w * (m - 1.0f);
+                                        }
+                                    }
+                                }
+                                glColor4f((std::min)(1.0f, c[0]), (std::min)(1.0f, c[1]), (std::min)(1.0f, c[2]), 1.0f);
+                                glTexCoord2f(M.v[k + 3], M.v[k + 4]);
+                                glVertex3f(p[0], p[1], p[2]);
+                            }
+                        }
+                        glEnd();
+                    }
+                    // Las patas al despegar y al aterrizar: las de la malla posada, que
+                    // se recogen hacia atras (las mallas de vuelo no las traen).
+                    if (cerca && D.patasPrestadas) {
+                        const Colibries::Malla& MP = R.mallas[Colibries::P_PERCHADO];
+                        const Colibries::Rig& RP = R.rigs[Colibries::P_PERCHADO];
+                        glColor4f(f * 0.82f, f * 0.82f, f * 0.82f, 1.0f);
+                        glBegin(GL_TRIANGLES);
+                        for (size_t t = 0; t < MP.triangulos(); ++t) {
+                            if (RP.pieza[t] != Colibries::PZ_PATAS) continue;
+                            for (size_t q = 0; q < 3; ++q) {
+                                const float* v = &MP.v[(t * 3 + q) * 5];
+                                float p[3]; D.relPatas.aplicar(v, p);
+                                glTexCoord2f(v[3], v[4]);
+                                glVertex3f(p[0], p[1], p[2]);
+                            }
+                        }
+                        glEnd();
+                    }
+                    // El ala que se estira (posado): la tarjeta abierta en lugar de la plegada.
+                    if (cerca && D.ladoEstira >= 0 && R.alas) {
+                        float q[20];
+                        Colibries::alaEstirada(RG, R.carta[D.ladoEstira], D, D.ladoEstira, q);
+                        glColor4f(f * 0.82f, f * 0.82f, f * 0.82f, 1.0f);
+                        glBegin(GL_TRIANGLES);
+                        static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+                        for (int i : idx) { glTexCoord2f(q[i * 5 + 3], q[i * 5 + 4]); glVertex3f(q[i * 5], q[i * 5 + 1], q[i * 5 + 2]); }
+                        glEnd();
+                    }
+                    glPopMatrix();
+                    if (vuela && E.aleteo == Colibries::Aleteo::BORRON) borrones.push_back({ &a, &R, D, tex, f, A.escala, std::sqrt(d2) });
+                }
+                // Las alas que baten: el abanico de la malla (translucido) y, de cerca,
+                // 2-3 copias de cada ala a lo largo del obturador (ColibriAnim.h).
+                // Con mezcla y sin escribir profundidad.
+                if (!borrones.empty()) {
+                    glPushAttrib(GL_ENABLE_BIT | GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
+                    glEnable(GL_BLEND);
+                    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+                    glAlphaFunc(GL_GREATER, 0.02f);
+                    glDepthMask(GL_FALSE);
+                    for (const Borron& b : borrones) {
+                        glBindTexture(GL_TEXTURE_2D, b.tex);
+                        if (g_textureManager) g_textureManager->invalidateBindCache(b.tex);
+                        const Colibries::Animacion& an = b.a->anim;
+                        const Colibries::Especie& E = Colibries::especieDe(b.a->especie);
+                        const float abre = an.iniciada ? (std::min)(1.0f, (std::max)(0.0f, an.alas.x)) : 1.0f;
+                        // Un temblor leve de opacidad: el ojo ve el aleteo como un parpadeo.
+                        const float alfa = (b.D.alfaBorron + 0.07f * std::sin((tAleteo + b.a->fase) * 37.0f)) * abre;
+                        glColor4f(b.f, b.f, b.f, alfa);
+                        glPushMatrix();
+                        glTranslatef(b.a->x, b.a->y, b.a->z);
+                        glRotatef((an.iniciada ? an.yawDibujo : b.a->yaw) * 57.29578f, 0.0f, 1.0f, 0.0f);
+                        if (b.escala != 1.0f) glScalef(b.escala, b.escala, b.escala);
+                        float g16[16];
+                        b.D.G.aGL(g16);
+                        glMultMatrixf(g16);
+                        const Colibries::Malla& M = b.R->mallas[b.D.malla];
+                        glBegin(GL_TRIANGLES);
+                        const size_t nTri = M.triangulos();
+                        for (size_t t = 0; t < nTri; ++t) {
+                            if (M.borron.empty() || !M.borron[t]) continue;
+                            for (size_t k = t * 15; k < t * 15 + 15; k += 5) {
+                                glTexCoord2f(M.v[k + 3], M.v[k + 4]);
+                                glVertex3f(M.v[k], M.v[k + 1], M.v[k + 2]);
+                            }
+                        }
+                        if (b.D.alasQueSeMueven && b.d < 12.0f) {
+                            const int K = b.d < 5.0f ? 3 : 2;
+                            const float obturador = an.pasoVisual < 0.25f ? an.pasoVisual * 0.6f : 0.30f;
+                            static const float alfaCopia[3] = { 0.85f, 0.45f, 0.25f };
+                            static const int idx[6] = { 0, 1, 2, 0, 2, 3 };
+                            for (int k = 0; k < K; ++k) {
+                                glColor4f(b.f * 0.9f, b.f * 0.9f, b.f * 0.9f, alfaCopia[k] * abre);
+                                const float fase = an.faseVisual - obturador * (float)k / (float)K;
+                                for (int lado = 0; lado < 2; ++lado) {
+                                    float q[20];
+                                    Colibries::alaQueBate(*b.a, E, b.R->rigs[b.D.malla], b.R->carta[lado], b.D, lado, fase, q);
+                                    for (int i : idx) { glTexCoord2f(q[i * 5 + 3], q[i * 5 + 4]); glVertex3f(q[i * 5], q[i * 5 + 1], q[i * 5 + 2]); }
+                                }
+                            }
                         }
                         glEnd();
                         glPopMatrix();
                     }
-                    glDisable(GL_ALPHA_TEST);
-                    glEnable(GL_CULL_FACE);
-                    glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
-                    glDisable(GL_TEXTURE_2D);   // como lo dejo la fauna de arriba
-                    glAlphaFunc(GL_GREATER, 0.1f);   // el umbral de siempre (ver arranque)
+                    glPopAttrib();
+                    glAlphaFunc(GL_GREATER, 0.5f);
                 }
+                glDisable(GL_ALPHA_TEST);
+                glEnable(GL_CULL_FACE);
+                glColor4f(1.0f, 1.0f, 1.0f, 1.0f);
+                glDisable(GL_TEXTURE_2D);   // como lo dejo la fauna de arriba
+                glAlphaFunc(GL_GREATER, 0.1f);   // el umbral de siempre (ver arranque)
             }
 
             // ================================================================

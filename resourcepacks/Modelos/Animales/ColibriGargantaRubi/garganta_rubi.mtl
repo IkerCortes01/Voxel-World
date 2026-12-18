@@ -1,0 +1,4 @@
+# GENERADO por tools/colibri/exportar_garganta_rubi.cpp
+newmtl garganta_rubi
+Kd 1 1 1
+map_Kd garganta_rubi_atlas_macho.png

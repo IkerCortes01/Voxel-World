@@ -1,0 +1,39 @@
+{
+  "_meta": "GENERADO por tools/colibri_pico_ancho/ConstruirPicoAncho.ps1 a partir de AI simulator/63_COLIBRI_PICO_ANCHO_ANATOMIA.json. No editar a mano.",
+  "texturas": { "macho": "pico_ancho_macho.png", "hembra": "pico_ancho_hembra.png", "iridiscencia": "pico_ancho_iridiscencia.png (R = macho, G = hembra, a la mitad de lado)" },
+  "px": [1024, 1024],
+  "escala_desde_lamina": 0.5,
+  "origen_uv": "arriba-izquierda; v crece hacia abajo. Para OpenGL usar 1 - v.",
+  "piezas": {
+    "cabeza": { "uv": [0.365234, 0.301758, 0.854492, 0.528320], "lamina_px": [91, 184, 1091, 647] },
+    "pico": { "uv": [0.003906, 0.789063, 0.351563, 0.868164], "lamina_px": [1211, 181, 1922, 341] },
+    "pata": { "uv": [0.370117, 0.574219, 0.436523, 0.698242], "lamina_px": [1181, 397, 1315, 650] },
+    "cuerpo": { "uv": [0.003906, 0.003906, 0.944336, 0.293945], "lamina_px": [61, 730, 1986, 1322] },
+    "ala": { "uv": [0.003906, 0.301758, 0.357422, 0.566406], "lamina_px": [809, 1424, 1532, 1964] },
+    "cola": { "uv": [0.003906, 0.574219, 0.257813, 0.781250], "lamina_px": [1471, 1546, 1990, 1968] },
+    "ala_plegada": { "uv": [0.549805, 0.574219, 0.903320, 0.659180], "lamina_px": [8, 2056, 731, 2229] },
+    "cola_cerrada": { "uv": [0.265625, 0.574219, 0.362305, 0.781250], "lamina_px": [756, 2056, 953, 2478] },
+    "nido": { "uv": [0.444336, 0.574219, 0.541992, 0.671875], "lamina_px": [978, 2056, 1177, 2255] },
+    "huevo": { "uv": [0.359375, 0.789063, 0.398438, 0.828125], "lamina_px": [1202, 2056, 1281, 2135] }
+  },
+  "medidas_de_la_lamina": {
+    "cuerpo_v_centro": 1024.500,
+    "cuerpo_u_cuello": 1020.000,
+    "cuerpo_u_popa_dorsal": 71.000,
+    "cuerpo_u_popa_ventral": 1976.000,
+    "cabeza_u_centro": 594.500,
+    "ojo_der_u": 394.040,
+    "ojo_der_v": 337.579,
+    "ojo_izq_u": 787.818,
+    "ojo_izq_v": 335.405,
+    "pico_u_base": 1790.000,
+    "pico_u_punta": 1213.000,
+    "pico_v_centro": 259.000,
+    "ala_raiz_x": 815.000,
+    "ala_raiz_y": 1686.047,
+    "ala_punta_x": 1532.000,
+    "ala_punta_y": 1485.084,
+    "iridiscencia_media_macho": 0.225,
+    "iridiscencia_media_hembra": 0.071
+  }
+}

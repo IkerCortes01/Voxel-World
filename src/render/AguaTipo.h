@@ -20,6 +20,7 @@
 // fondo claro; el agua estancada, parda-verdosa por materia organica.
 // ============================================================================
 
+#include <cmath>
 #include <cstdint>
 #include "../terrain/BiomeTypes.h"
 
@@ -57,6 +58,18 @@ inline int clasificar(uint8_t bioma, bool corriente, bool cotaMar, int hondura, 
             return VERDE;
         default: return AZUL_FRIO;
     }
+}
+
+// ⭐ EL CUADRO DEL GIF DEL AGUA (2026-12-17). PEDIDO: "has que el agua tenga todas
+// sus texturas como un bloque" (y el bloque es un GIF de 16 cuadros). El que toca
+// a los `t` segundos con `retardo` por cuadro; -1 si no hay animacion. Lo usa
+// TextureManager::animarAguaEnArray (main.cpp).
+inline int cuadroDeAnimacion(double t, double retardo, int n) {
+    if (n <= 0 || !(retardo > 0.0)) return -1;
+    double c = std::fmod(t / retardo, (double)n);
+    if (c < 0.0) c += (double)n;
+    const int k = (int)c;
+    return k >= n ? 0 : k;
 }
 
 } // namespace AguaTipo

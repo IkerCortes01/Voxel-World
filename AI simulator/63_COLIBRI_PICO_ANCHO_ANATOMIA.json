@@ -1,0 +1,214 @@
+{
+  "_meta": {
+    "titulo": "Colibrí pico ancho norteño (Cynanthus latirostris) — anatomía, modelo 3D, atlas por sexo e iridiscencia",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-16",
+    "pedido": "\"ahora el [colibrí pico ancho norteño]\" con la lámina 'Colibrí pico ancho norteño Texture map.webp'.",
+    "rol": "Input data del modelo dibujable de la especie. Las cuatro capas (forma, esqueleto, órganos, encéfalo) son las de 23_COLIBRI_ANATOMIA.json, que YA modelaba C. latirostris; aquí se repiten las medidas de la forma externa (las lee la herramienta) y se añade lo propio de esta entrega: el mapeo a la lámina nueva, el atlas del macho y el de la hembra (dimorfismo fuerte), la máscara de iridiscencia y el nido.",
+    "regla": "Cada número lleva confianza: MEDIDO / DERIVADO / INFERIDO / ESTIMADO / AUSENTE.",
+    "fuente_unica_de_datos": "La sección 'modelo_3d' la lee tools/colibri_pico_ancho/ConstruirPicoAncho.ps1. ColibriPicoAnchoModelo3D.h repite los números como constexpr y la herramienta los compara."
+  },
+
+  "como_se_relaciona_con_los_otros_archivos": {
+    "23_COLIBRI_ANATOMIA.json": "Forma, esqueleto, órganos, encéfalo, posturas y aleteo: SE HEREDAN SIN CAMBIOS. Ese archivo ya era de C. latirostris; su ADVERTENCIA_DE_PLUMAJE (textura de garganta rubí sobre forma de pico ancho) queda CERRADA para esta especie con la lámina nueva.",
+    "60_COLIBRI_PICO_ANCHO_BIOLOGIA.json": "Medidas, dimorfismo y nido (MEDIDO).",
+    "61_COLIBRI_PICO_ANCHO_IA.json": "Qué postura usa cada estado (los mismos que 21_).",
+    "62_COLIBRI_PICO_ANCHO_TRAZABILIDAD.json": "Auditoría de cada parámetro nuevo.",
+    "ColibriPicoAnchoModelo3D.h": "Traducción a C++ con static_assert; compilada en el build del motor (tests/test_colibri_pico_ancho.cpp la incluye)."
+  },
+
+  "escala_del_ejemplar_modelado": {
+    "especie": "Cynanthus latirostris, macho adulto (la hembra usa la MISMA malla: dimorfismo de color, no de forma)",
+    "masa_g": { "valor": 3.3, "rango_fuentes": [3.0, 6.0], "confianza": "MEDIDO", "fuentes": "AnAge 3.3 g; All About Birds 3-4 g; Audubon 3-6 g; ficha del usuario 3-6 g" },
+    "largo_total_m": { "objetivo": [0.09, 0.10], "modelo": 0.097, "confianza": "MEDIDO (rango: Audubon 9-10 cm, ficha del usuario 9-10 cm); DERIVADO (el valor del modelo)" },
+    "envergadura_m": { "valor": 0.13, "confianza": "MEDIDO (Audubon 10-13 cm; 20_COLIBRI_BIOLOGIA 13 cm)" },
+    "dimorfismo_de_tamano": { "valor": "machos ligeramente mayores; las fuentes generales lo tratan como 'sexos parecidos'", "decision": "Una sola malla. La hembra se dibuja a escala 0.97 (ESTIMADO, por debajo de lo que el jugador distingue).", "confianza": "INFERIDO" }
+  },
+
+  "capa_1_forma_externa": {
+    "nota": "Copia literal de 23_COLIBRI_ANATOMIA.json (mismas medidas). Si una cambia allí, cambiarla aquí y volver a construir.",
+    "partes": {
+      "tronco": {
+        "centro_m": [0.0, 0.0, 0.0],
+        "semiejes_m": { "x": 0.0085, "y": 0.0095, "z": 0.019 },
+        "abultamiento_pectoral": { "valor": 0.14, "confianza": "ESTIMADO" },
+        "exponente_popa": { "valor": 1.6, "confianza": "ESTIMADO" },
+        "confianza": "ESTIMADO (forma); calibrado para que pico+cabeza+tronco+cola sumen el largo MEDIDO"
+      },
+      "cabeza": { "centro_m": [0.0, 0.0048, 0.0235], "semiejes_m": { "x": 0.0066, "y": 0.0071, "z": 0.0078 }, "confianza": "ESTIMADO" },
+      "pico": {
+        "forma": "Cono recto de sección elíptica, ANCHO en la base y aplanado (latus + rostris = 'pico ancho')",
+        "base_m": [0.0, 0.0035, 0.0305],
+        "largo_m": 0.021,
+        "semiancho_base_m": 0.0017,
+        "semialto_base_m": 0.0012,
+        "radio_punta_m": 0.00015,
+        "curvatura": { "valor": 0.0, "confianza": "MEDIDO (cualitativo: recto)" },
+        "confianza": "MEDIDO con reserva (largo, Moore 1939); ESTIMADO (sección)"
+      },
+      "ojos": { "radio_m": 0.0013, "confianza": "ESTIMADO" },
+      "alas": {
+        "hombro_m": [0.0080, 0.0050, 0.0060],
+        "largo_extendida_m": { "valor": 0.057, "confianza": "DERIVADO de la envergadura" },
+        "largo_plegada_m": { "valor": 0.054, "confianza": "MEDIDO (cuerda alar 52.6-54.8 mm)" }
+      },
+      "cola": {
+        "cerrada": { "largo_m": 0.031 },
+        "abierta": { "largo_m": 0.031 },
+        "base_m": [0.0, 0.0010, -0.0140],
+        "forma_del_borde": "Ligeramente ahorquillada (MEDIDO cualitativo, ficha del usuario y 20_). La horquilla la da el recorte de la lámina: no se dibuja aparte.",
+        "confianza": "INFERIDO (largo); MEDIDO (forma)"
+      },
+      "patas": { "largo_visible_m": { "valor": 0.008, "confianza": "ESTIMADO" }, "posicion_m": [0.0030, -0.0085, 0.0020] }
+    }
+  },
+
+  "capa_2_esqueleto": { "ver": "23_COLIBRI_ANATOMIA.json (cajas ESTIMADO, sin cambios)" },
+  "capa_3_organos": { "ver": "23_COLIBRI_ANATOMIA.json (pectorales ~25 % de la masa, INFERIDO)" },
+  "capa_4_encefalo": { "ver": "23_COLIBRI_ANATOMIA.json" },
+
+  "LA_LAMINA_ENTREGADA": {
+    "archivo": "AI simulator/Mamiferos/Colibris/Colibrí pico ancho norteño Texture map.webp",
+    "que_es": "Una hoja de REFERENCIA de 2048x2048 (rotulada 'UV MAP 4096x4096', pero el archivo mide 2048) SIN canal alfa: fondo gris liso (50,50,48), una malla de alambre blanca pintada ENCIMA de las plumas, un contorno gris a unos píxeles de cada isla y rótulos. Las islas no son UV de ninguna malla: hay que recortarlas y mapear una malla propia a ellas.",
+    "islas_usadas": {
+      "HEAD & GORGET": "Cabeza vista DE FRENTE y desdoblada: dos lóbulos (los lados de la cabeza) que se juntan en el centro bajo la base del pico; ojos con puntito blanco detrás, antifaz oscuro, gorguera de escamas azul zafiro/turquesa abajo.",
+      "BEAK": "Pico visto desde arriba: punta negra a la izquierda, base roja ensanchada y mechón de plumas a la derecha.",
+      "FEET": "Dos patas vistas por debajo (se usa una, en espejo).",
+      "BODY (DORSAL)+(VENTRAL)": "UNA sola tira: la mitad izquierda es el dorso (popa a la izquierda, cuello en el estrechamiento central), la derecha es el vientre (cuello -> popa): garganta/pecho azul, vientre verde, infracaudales blancas.",
+      "WINGS": "Las dos alas abiertas, en espejo. Se usa la derecha (raíz a la izquierda, borde de ataque arriba, como en el genérico).",
+      "TAIL": "Cola abierta en abanico, azul negruzca con puntas grises, apenas ahorquillada."
+    },
+    "islas_no_usadas": "Parches de muestra (escamas azules y turquesa, verde, arcoíris de iridiscencia) y FEATHER DETAILS: son muestras de material, no piezas del cuerpo.",
+    "AVISO_herramientas_compartidas": "scratchpad/crop.ps1 de las otras sesiones usa $W y $w a la vez: en PowerShell son LA MISMA variable, así que recorta otro rectángulo del pedido cuando la escala no es 1. Aquí se usa una copia corregida."
+  },
+
+  "modelo_3d": {
+    "_nota": "Sección que lee tools/colibri_pico_ancho/ConstruirPicoAncho.ps1. Coordenadas en píxeles de la LÁMINA (2048x2048). Lo que la herramienta puede medir (cuello, línea media, ojos, semianchos) lo mide; aquí solo van las cajas de búsqueda y las decisiones.",
+    "lamina_fuente": "AI simulator/Mamiferos/Colibris/Colibrí pico ancho norteño Texture map.webp",
+    "limpieza": {
+      "fondo": "Relleno desde el borde por píxeles a menos de 22 (suma RGB) del gris del fondo o grises neutros (saturación <= 8) más claros que 70: así pasan contorno y rótulos pero NO el negro de la punta del pico.",
+      "apertura": "Erosión 2 + dilatación 2 + erosión 1: borra trazos de < 5 px y el borde mezclado con el fondo.",
+      "lineas_de_malla": "Cresta a 3-4 px en el canal MÍNIMO (la línea es gris claro: sube los tres canales; un brillo de pluma azul solo sube el azul) y en la luminancia; se ensancha 1 px y se repinta por difusión desde los vecinos de la misma isla.",
+      "resultado": "Ver 'medidas' en resourcepacks/Modelos/Animales/ColibriPicoAncho/pico_ancho_atlas.json."
+    },
+    "ojos_protegidos_px": [[386, 330, 30], [796, 330, 30]],
+    "franja_derivadas_px": 640,
+    "piezas": [
+      { "id": "cabeza", "caja_px": [80, 170, 1100, 660],    "parte": "HEAD & GORGET" },
+      { "id": "pico",   "caja_px": [1150, 150, 1950, 360],  "parte": "BEAK" },
+      { "id": "pata",   "caja_px": [1170, 390, 1330, 660],  "parte": "FEET (la izquierda; la otra en espejo)" },
+      { "id": "cuerpo", "caja_px": [50, 700, 2000, 1340],   "parte": "BODY dorsal + ventral" },
+      { "id": "ala",    "caja_px": [800, 1400, 1540, 1980], "parte": "WINGS (la derecha)" },
+      { "id": "cola",   "caja_px": [1460, 1530, 2000, 1980],"parte": "TAIL abierta" }
+    ],
+    "derivadas": {
+      "_nota": "Piezas que la lámina no trae y se sacan de otras, pegadas en una franja bajo la lámina.",
+      "ala_plegada_escala_vertical": 0.32,
+      "ala_plegada_razon": "Plegada, el ala de un colibrí es una cuchilla: las primarias apiladas. Se aplasta el ala abierta a lo ancho (ESTIMADO) conservando largo, color y coberteras verdes en la raíz.",
+      "cola_cerrada_escala_horizontal": 0.38,
+      "cola_cerrada_razon": "Cerrada, las rectrices se solapan; el abanico aplastado conserva la horquilla leve y las puntas grises (ESTIMADO).",
+      "nido_y_huevo": "Parches pintados por la herramienta (fibra parda con plumón claro; blanco mate) para el modelo del nido."
+    },
+    "cuerpo": { "busca_cuello_u": [850, 1200], "recorte_popa_px": 10 },
+    "cabeza": {
+      "ojo_der_aprox_px": [386, 330],
+      "ojo_izq_aprox_px": [796, 330],
+      "ojo_azimut_grados": 65,
+      "ojo_azimut_confianza": "INFERIDO: los colibríes tienen ojos laterales con campo binocular estrecho; 65° desde el frente lo reproduce. Con este dato se fija la escala horizontal del desdoblado (px por radián).",
+      "ojo_radio_px": 23,
+      "mapeo": "Azimut 0 = frente (columna central, bajo la base del pico); creciendo hacia la nuca = hacia fuera de cada lóbulo; izquierda de la imagen = lado DERECHO del ave. Elevación +90° = borde superior de la columna (coronilla), -90° = borde inferior (garganta). Las columnas centrales, tapadas por el pico, toman la cima de sus vecinas."
+    },
+    "pico": { "u_base_px": 1790, "mapeo": "Vista desde arriba. Mandíbula superior -> mitad de arriba de la pieza; inferior -> mitad de abajo (así la hembra puede llevar roja solo la base de la inferior). El mechón de plumas de la base (u > 1790) queda fuera del cono." },
+    "hembra": {
+      "_nota": "La lámina es del MACHO. La hembra se DERIVA con lo que dicen las fuentes (60_, dimorfismo, MEDIDO); cuánto se cambia cada tono es ESTIMADO.",
+      "gris_inferior_rgb": { "r": 150, "g": 150, "b": 145 },
+      "gris_razon": "Gris claro uniforme, no blanco (revisión del coordinador, 2026-12-17: la primera versión, 168 sin tope de luminancia, se veía blanca en el juego). La luminancia de la pluma solo modula 0.70-1.09.",
+      "garganta_rgb": { "r": 158, "g": 157, "b": 152 },
+      "garganta_razon": "Garganta y mejilla baja gris PÁLIDO (no blanco puro): la gorguera azul del macho pasa a gris liso.",
+      "antifaz_rgb": { "r": 66, "g": 62, "b": 56 },
+      "antifaz_atras_px": 55,
+      "antifaz_baja_px": 70,
+      "antifaz_semi_u_px": 140,
+      "antifaz_semi_v_px": 55,
+      "antifaz_razon": "Mejilla/antifaz oscuro bajo y detrás del ojo, por debajo de la lista blanca (hembra de C. latirostris: \u0027dark ear patch\u0027 bordeado por la línea blanca postocular). Elipse en px de la lámina, relativa a cada ojo; tamaño ESTIMADO.",
+      "saturacion_dorso": 0.72,
+      "giro_tono_dorso_grados": 14,
+      "dorso_razon": "'Dorso verdoso' / 'golden-green above' (All About Birds): verde algo más dorado y apagado que el del macho.",
+      "lista_postocular_largo_px": 125,
+      "lista_postocular_ancho_px": 6,
+      "lista_postocular_sube_px": 10,
+      "lista_razon": "'Franja blanca marcada detrás o sobre el ojo' (ficha del usuario; Audubon 'white face stripe'; All About Birds 'white line behind the eye'). El antifaz oscuro de la lámina se conserva debajo (la hembra lo tiene: 'dark ear patch').",
+      "pico_fraccion_base_rojiza": 0.45,
+      "pico_razon": "'Menos rojo en el pico (suele tener solo la base rojiza o anaranjada)' (ficha); USGS: 'reddish lower mandible'. Superior oscura; inferior roja-anaranjada en la base.",
+      "cola_razon": "Plumas externas con punta blanca (Birdzilla: 'females have white-tipped tails'; 20_: 'plumas de la cola con puntas blancas'). Las centrales no.",
+      "gorguera": "Sin azul: garganta gris pálida como el vientre."
+    },
+    "iridiscencia": {
+      "que_es": "La plumas verdes y azules del macho son ESTRUCTURALES: su color depende del ángulo entre luz, pluma y ojo. 'A la distancia puede verse muy oscuro' (ficha del usuario).",
+      "dato": "pico_ancho_iridiscencia.png, la mitad de lado del atlas (512x512), MISMAS UV: canal R = macho, G = hembra, 0..255 = cuánto de iridiscente es esa pluma. Sale del tono (verde-azul 65-265°) y la saturación de cada texel.",
+      "en_el_motor_2026_12_17": "La tabla de especies (fauna/Colibri.h) hace la iridiscencia POR VÉRTICE: cada vértice de las mallas trae dos pesos ('v x y z wGorguera wDorso'), y el color del atlas se multiplica por un color entre 'sombra' (sin sol directo, a contraluz) y 'sol' según pow(max(0, N·H), exponente). La herramienta saca los pesos de esta misma máscara (media 5x5 px del atlas del macho alrededor de la UV del vértice) y los reparte por ZONA mirando el atlas de la hembra: si ahí la hembra es GRIS (garganta, pecho, vientre) el peso va a 'gorguera'; si sigue verde (corona, espalda, coberteras) va a 'dorso'. Colores en fauna/ColibriPicoAncho.h: gorguera del macho azul zafiro al sol (×1.10, 1.18, 1.45) y casi negra a contraluz (×0.16, 0.18, 0.26); dorso del macho ×(1.05, 1.22, 1.15) / ×(0.42, 0.48, 0.50); hembra sin gorguera y con el dorso más suave ×(1.06, 1.18, 1.02) / ×(0.70, 0.72, 0.66). ESTIMADO, como en el rubí. A más de 12 bloques el motor dibuja color plano (ahí el ave mide pocos píxeles).",
+      "como_debe_usarse_en_un_shader_futuro": "Con un shader por píxel se podría muestrear la máscara (R macho / G hembra) en vez de los pesos por vértice: color = textura * mix(1.0, brillo, m), brillo entre sombra y sol según pow(max(0, N·H), e).",
+      "aproximacion_anterior_retirada": "La primera entrega oscurecía los texeles iridiscentes en mipmaps hechos a mano (enganche VOXELWORLD_BENCH_PICOANCHO). Se retiró al pasar a la tabla: el motor común genera sus mipmaps con glGenerateMipmap y la iridiscencia por vértice ya da el 'de lejos muy oscuro' sin sol directo.",
+      "confianza": "INFERIDO (física de la iridiscencia estructural); ESTIMADO (umbrales y factores)"
+    },
+    "atlas_motor_px": [1024, 1024],
+    "atlas_motor_escala": 0.5,
+    "atlas_motor_margen_px": 4,
+    "teselado": {
+      "LOD0": { "tronco_anillos": 14, "tronco_segmentos": 16, "cabeza_anillos": 9, "cabeza_segmentos": 14, "pico_lados": 8, "ojo_lados": 10 },
+      "LOD1": { "tronco_anillos": 7, "tronco_segmentos": 8, "cabeza_anillos": 5, "cabeza_segmentos": 8, "pico_lados": 4, "ojo_lados": 0 },
+      "presupuesto": "LOD0 ≈ 800-850 triángulos como el genérico; un atlas de 1024² por sexo."
+    },
+    "tarjetas": { "_nota": "Los ejes raíz->punta de ala, cola y pata se MIDEN en la lámina (ver pico_ancho_atlas.json)." },
+    "posturas": {
+      "_nota": "Iguales a 23_COLIBRI_ANATOMIA.json.",
+      "PERCHADO":           { "inclinacion_cuerpo": 25, "cabeza": -20, "alas": "plegadas", "cola": "plegada", "cola_inclinacion": -15, "patas": true,  "plumaje_ahuecado": 1.0 },
+      "VUELO_ESTACIONARIO": { "inclinacion_cuerpo": 45, "cabeza": -40, "alas": "fase_a",   "cola": "abierta", "cola_inclinacion": -25, "patas": false, "plumaje_ahuecado": 1.0 },
+      "VUELO_DIRECCIONAL":  { "inclinacion_cuerpo": 5,  "cabeza": 0,   "alas": "fase_b",   "cola": "plegada", "cola_inclinacion": 0,   "patas": false, "plumaje_ahuecado": 1.0 },
+      "TORPOR":             { "inclinacion_cuerpo": 30, "cabeza": 40,  "alas": "plegadas", "cola": "plegada", "cola_inclinacion": -10, "patas": true,  "plumaje_ahuecado": 1.12 }
+    },
+    "nido": {
+      "alto_m": 0.025,
+      "diametro_interior_m": 0.019,
+      "pared_m": 0.006,
+      "profundidad_copa_m": 0.013,
+      "huevo_largo_m": 0.012,
+      "huevo_ancho_m": 0.008,
+      "confianza": "MEDIDO (alto 2.5 cm, diámetro interior 1.9 cm, huevos 12 x 8 mm: 20_COLIBRI_BIOLOGIA.json); ESTIMADO (pared y profundidad de la copa)",
+      "aspecto": "Taza suelta de gramíneas, fibras y telaraña forrada de plumón; por fuera trocitos de hoja o corteza y CASI NUNCA líquenes (Audubon; 20_). Se pinta pardo-gris con plumón claro, sin manchas verde-grisáceas de liquen.",
+      "uso": "pico_ancho_nido.obj (~250 triángulos). Sin uso en el juego todavía: ver 61_ (la anidación necesita estaciones y la tabla de especies)."
+    }
+  },
+
+  "derivados_para_el_motor": {
+    "metros_por_bloque": 0.60,
+    "largo_en_bloques": 0.162,
+    "envergadura_en_bloques": 0.217,
+    "memoria_textura": "1024x1024 RGBA = 4 MiB por sexo, 5.3 MiB con mipmaps; 2 sexos = 10.7 MiB de VRAM. Máscara de iridiscencia 512x512: solo la usa la herramienta para los pesos por vértice de las mallas; el juego no la carga.",
+    "mallas": "Las 4 posturas se COMPARTEN entre sexos: la tabla de especies carga una malla por postura y especie y elige el atlas por sexo."
+  },
+
+  "trazabilidad_anatomica": [
+    { "parametro": "forma, medidas y posturas", "origen": "23_COLIBRI_ANATOMIA.json (ya era C. latirostris)", "confianza": "la de cada número allí" },
+    { "parametro": "plumaje del macho", "origen": "lámina entregada por el usuario, limpia", "confianza": "Dato de arte; coherente con la descripción MEDIDA de la especie (gorguera azul zafiro, pico rojo punta negra, infracaudales blancas, cola azul negruzca)" },
+    { "parametro": "plumaje de la hembra", "origen": "derivado del macho con 60_ (dimorfismo MEDIDO)", "confianza": "INFERIDO (qué cambia); ESTIMADO (cuánto)" },
+    { "parametro": "azimut del ojo 65°", "origen": "ojos laterales de Trochilidae", "confianza": "INFERIDO" },
+    { "parametro": "ala plegada 0.32 y cola cerrada 0.38 de ancho", "origen": "reconstrucción", "confianza": "ESTIMADO" },
+    { "parametro": "nido", "origen": "20_ y Audubon", "confianza": "MEDIDO (medidas exteriores, huevos); ESTIMADO (pared)" }
+  ],
+
+  "lagunas_declaradas": [
+    "No hay lámina de la HEMBRA: se deriva. Si llega una, sustituye a la derivada sin tocar mallas (mismas UV si se recorta con esta herramienta).",
+    "La lámina no trae la cara inferior de la cola ni las alas por debajo: las tarjetas muestran la cara de arriba por los dos lados.",
+    "Juvenil y polluelo (plumón anaranjado, pico anaranjado según 20_) no modelados.",
+    "La iridiscencia es por vértice (unos 2.500 vértices por ave): sin detalle dentro de un triángulo; uno por píxel necesitaría shader."
+  ],
+  "animacion_y_sonido": {
+    "_pedido": "2026-12-17: \"DALE ANIMACIONES Y SONIDOS A LOS COLIBRIS\". Ver src/fauna/ColibriAnim.h.",
+    "rig": "Automatico al cargar por las islas de pico_ancho_atlas.json (cabeza, pico, cola, ala, pata, borron). Las tarjetas de ala fijas de las mallas de vuelo se ocultan y se dibujan las que baten.",
+    "posturas_horneadas_grados": "las del generico (25/45/5/30 de cabeceo, -20/-40/0/40 de cabeza): los valores por defecto de ParamAnim",
+    "hombros_en_vuelo": "el abanico de estas mallas no pasa por el hombro: se usa el del ala plegada de la malla posada, girado por la diferencia de cabeceo (ajustarHombros)",
+    "ala_que_bate": { "isla": "ala", "hombro_y_punta": "ala_raiz_x/y y ala_punta_x/y de pico_ancho_atlas.json", "largo_m": { "valor": 0.057, "confianza": "ALA_LARGO_EXTENDIDA_M (DERIVADO)" } }
+  }
+}

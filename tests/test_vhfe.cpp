@@ -412,9 +412,11 @@ struct RejillaConArena : Rejilla {
     std::vector<uint8_t> arena;         // las celdas de arena o grava (son solidas)
     RejillaConArena(int x, int y, int z) : Rejilla(x, y, z), arena((size_t)(x * y * z), 0) {}
     int capacidad(int x, int y, int z) const {
-        // La misma regla que el juego (MundoVHFE::capacidad en main.cpp).
+        // La misma regla que el juego (MundoVHFE::capacidad en main.cpp). 2026-12-17: la
+        // barrera mira 2 celdas, no 6 (encima de la lamina, una celda DE PASO, 0, por la que
+        // el agua cae y la arena bebe; mas arriba, aire normal: la cascada ya no cuelga).
         if (volumen(x, y + 1, z) >= VHFE::LLENO / 2) return VHFE::LLENO;     // con agua honda encima es fondo
-        for (int k = 1; k <= 6; ++k) {
+        for (int k = 1; k <= 2; ++k) {
             if (!dentro(x, y - k, z)) return VHFE::LLENO;
             if (arena[i(x, y - k, z)]) return k == 1 ? 40 : 0;               // la lamina, y encima nada
             if (!pasa(x, y - k, z) || volumen(x, y - k, z) > 40) return VHFE::LLENO;
@@ -442,7 +444,8 @@ TEST_CASE("VHFE: sobre arena o grava de la superficie solo cabe una lamina") {
     }
     // (asentar() toma una Rejilla a secas y no veria la barrera: se asienta aqui.)
     for (int p = 0; p < 6000 && m.celdasActivas() > 0; ++p) m.paso(r, 1 << 20);
-    CHECK(r.total() == echado);                     // no se crea ni se pierde agua
+    // No se crea ni se pierde agua: lo que no esta, lo bebio la arena (VHFE::Motor, A2).
+    CHECK(r.total() + m.est.infiltrado == echado);
     // En la playa, como mucho la lamina; y no se amontona nada encima.
     int mojadas = 0;
     for (int x = 6; x <= 14; ++x) for (int z = 1; z <= 3; ++z) {

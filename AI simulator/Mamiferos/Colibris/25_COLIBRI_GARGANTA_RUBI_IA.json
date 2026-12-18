@@ -1,0 +1,94 @@
+{
+  "_meta": {
+    "titulo": "Colibrí garganta rubí — IA y comportamiento en el juego",
+    "version": "1.0",
+    "fecha": "2026-12-15",
+    "implementacion": "src/fauna/Colibri.h (motor común, tabla de especies) + src/fauna/ColibriGargantaRubi.h (la fila de esta especie)",
+    "regla": "La IA del genérico (21_COLIBRI_IA.json) se HEREDA entera: reservas de azúcar y grasa, costes por estado, memoria de 12 flores, utilidad U = recarga*calidad/(1+coste), revisita de ~25 min de juego, torpor nocturno, huida del jugador a <3 bloques, persecución de intrusos y aparición solitaria SOLO junto a flores. Aquí se documenta lo que cambia o se añade."
+  },
+
+  "estados": {
+    "heredados": ["PERCHADO", "ESTACIONARIO", "DIRECCIONAL", "PERSECUCION", "TORPOR", "HUIDA"],
+    "nuevos": {
+      "CAZA": {
+        "que": "caza al vuelo ('hawking'): sale de la percha tras insectos pequeños, hace 2-4 quiebros rápidos con frenado en seco y vuelve a la percha",
+        "por_que": "ficha: 'también caza mosquitos, pulgones, arañas y otros insectos pequeños'. El juego no tiene entidades insecto: se simula el VUELO (que es lo que el jugador ve), sin presa.",
+        "frecuencia": { "valor": "1,2 salidas por minuto de percha, de día", "confianza": "ESTIMADO (AUSENTE en la literatura)" },
+        "radio": { "valor": "≤ 3 bloques de la percha (~1,8 m)", "confianza": "ESTIMADO" },
+        "coste": { "valor": 12, "unidad": "x tasa en percha", "confianza": "INFERIDO (como la persecución: vuelo rápido con maniobras)" },
+        "energia": "no suma azúcar: los insectos aportan proteína, no combustible (INFERIDO)"
+      },
+      "RETROCESO": {
+        "que": "al terminar de libar se aparta de la flor HACIA ATRÁS y algo de LADO sin dejar de mirarla (~0,5 bloques atrás, ~0,3 de lado, 0,9 s), y solo después gira y se va",
+        "por_que": "ficha: 'frena en seco en el aire y vuela hacia atrás o de lado con mucha precisión'",
+        "coste": { "valor": 10, "confianza": "INFERIDO (cernido)" },
+        "malla": "la de vuelo estacionario"
+      }
+    }
+  },
+
+  "parametros_de_la_especie": {
+    "agilidad_1_s": { "valor": 9.0, "generico": 6.0, "confianza": "ESTIMADO", "nota": "lo rápido que iguala la velocidad deseada" },
+    "frenado": { "valor": 5.0, "generico": 3.0, "confianza": "ESTIMADO", "nota": "v ≤ frenado·d + 0,5: se clava antes al llegar" },
+    "velocidades": "las del genérico (crucero 6 m/s ESTIMADO; huida 9 m/s)",
+    "radio_territorio_bloques": { "valor": 8, "confianza": "ESTIMADO (como el genérico)" },
+    "preferencia_flores": { "nochebuena": 1.5, "dalia": 1.2, "cempasuchil": 0.7, "cosmos": 0.4, "inflorescencias": 1.0, "confianza": "INFERIDO (ver 24_)" },
+    "percha": "prefiere hojas de árbol (ramas) cerca de las flores; si no, lo más alto cerca; el centro del cuerpo a 0,03 bloques sobre la cara superior (del modelo 27_)",
+    "fraccion_machos": { "valor": 0.5, "confianza": "AUSENTE (se toma 1:1)" }
+  },
+
+  "estacionalidad": {
+    "regla": "presencia(día) ∈ [0,1]: rampa de llegada 1-sep → 21-oct, pleno invierno, rampa de salida 15-feb → 25-abr, ausente de mayo a agosto. Multiplica la probabilidad de que el generador elija esta especie. Los que quedan fuera de temporada se retiran en silencio cuando están a más de 20 bloques del jugador.",
+    "calendario_del_juego": "EL JUEGO NO TIENE ESTACIONES (el cielo usa una declinación solar fija de 8°). Se deriva un día del año del reloj del mundo: 1 día de juego = 1 día de calendario (la misma escala de la IA), empezando el 16 de noviembre (DIA_INICIAL = 319, decisión de juego: pleno invierno, para que la especie se vea desde el principio). Parametrizado en Colibries::diaDelAnoDeJuego; si un día hay estaciones, basta con pasar su día del año en Mundo::diaDelAno. VOXELWORLD_DIA_DEL_ANO lo fija para pruebas.",
+    "confianza": "INFERIDO (fechas); la escala de calendario es decisión de juego"
+  },
+
+  "habitat": {
+    "biomas_del_juego": ["PLAINS", "FOREST", "DESERT (matorral seco)", "BEACH", "MOUNTAINS (laderas)"],
+    "excluidos": ["OCEAN", "MOUNTAIN_PEAKS", "OCOTAL_BLANCO", "OCOTAL_CHINO", "OCOTAL_MIXTO"],
+    "confianza": "INFERIDO (habitat invernal de tierras bajas y medias)"
+  },
+
+  "nido": {
+    "en_mexico": "NO: en México inverna. El generador no crea nidos de esta especie (anidaEnMexico = false).",
+    "documentado": "copa de ~4,5 cm con 2 huevos blancos de 12,9 x 8,5 mm, en resourcepacks/Modelos/Animales/ColibriGargantaRubi/garganta_rubi_nido.obj (generado por ColibriGargantaRubiModelo3D.h::generarNido), listo para usarse si algún día se simula la cría en Norteamérica."
+  },
+
+  "dibujo": {
+    "aleteo": "55-75 Hz MEDIDO: a 60-120 FPS daría aliasing. En vuelo, cada ala es un BORRÓN: un abanico translúcido precalculado (el ala de la lámina girada ±60° alrededor del hombro, con más peso en los extremos del golpe, donde el ala se frena) que se dibuja con mezcla al final, con un leve parpadeo de opacidad.",
+    "iridiscencia": "gorguera del macho: color = atlas × mezcla(sombra≈negro, sol≈rojo encendido) según pow(N·H, 2) por vértice, con H entre el sol y la cámara y solo con sol directo. Dorso verde de ambos sexos: igual, más suave. Pesos por vértice en el OBJ.",
+    "sonido": "PENDIENTE: el zumbido de las alas. El juego no tiene sonidos de fauna y no se añaden assets inventados."
+  },
+
+  "patrones_de_validacion": [
+    { "patron": "Sin flores no aparece ningún colibrí", "test": "tests/test_colibri_especies.cpp" },
+    { "patron": "En verano (julio) no aparece ningún garganta rubí; en invierno sí", "test": "tests/test_colibri_especies.cpp" },
+    { "patron": "No aparece en pinares altos", "test": "tests/test_colibri_especies.cpp" },
+    { "patron": "Saciado en la percha, sale a cazar al vuelo", "test": "tests/test_colibri_especies.cpp" },
+    { "patron": "Al dejar la flor retrocede sin girar", "test": "tests/test_colibri_especies.cpp" }
+  ],
+  "animacion_y_sonido": {
+    "_pedido": "2026-12-17: \"DALE ANIMACIONES Y SONIDOS A LOS COLIBRIS\". Motor: src/fauna/ColibriAnim.h (animacion por estado) y src/audio/ColibriSonido.h (sintesis). Tests: tests/test_colibri_anim.cpp.",
+    "estado_a_animacion": {
+      "PERCHADO": "giros rapidos de cabeza vigilando (1,2/s, ESTIMADO), cola que sube y baja (~20/min, ESTIMADO), respiracion (~4 Hz, ESTIMADO), gestos: acicalarse, estirar un ala, sacudir las plumas (1 / 0,5 / 0,5 por minuto, ESTIMADO); chips de contacto (2/min, ESTIMADO)",
+      "ESTACIONARIO": "cernido: cuerpo que se mece (+-3 grados, 1,1 Hz) con la cabeza estabilizada, cola que abre y cierra (1,6 Hz), pico que entra y sale de la flor (~1,3/s, ESTIMADO)",
+      "DIRECCIONAL": "cabeceo mezclado entre cernido y avance segun la velocidad; alabeo de viraje coordinado tan(a) = v*giro/g (DERIVADO); patas recogidas al despegar y bajadas al aterrizar",
+      "PERSECUCION": "picados (cabeceo con la trayectoria), cola abierta, gorguera desplegada a medias en el macho, aleteo x1,12 (ESTIMADO); parloteo agresivo al empezar",
+      "CAZA": "quiebros con alabeo (salen del giro) y golpes de cabeza; chip al salir",
+      "HUIDA": "como la persecucion; llamada de alarma",
+      "TORPOR": "plumaje esponjado (x1,12), cabeza recogida con el pico arriba (malla de torpor), respiracion lenta (0,35 Hz, ESTIMADO); entra en ~3 s",
+      "CORTEJO": "nuevo estado: U ancha en pendulo delante de la hembra (Audubon / Birds of the World, MEDIDO cualitativo; 5 x 3 bloques y 1,4 s por pasada ESTIMADO), mirandola con la gorguera desplegada; zumbido de alas en cada picado. En Mexico NO anida: no se ve en el juego (solo banco: VOXELWORLD_BENCH_ANIM=CORTEJO)"
+    },
+    "aleteo": { "cernido_hz": { "valor": 53, "confianza": "MEDIDO (National Geographic; Audubon ~50)" }, "macho_factor": { "valor": 1.15, "confianza": "ESTIMADO (ala del macho 0,87 de la hembra; queda en 61 Hz, dentro de los 55-75 Hz de la ficha)" }, "amplitud_grados": { "valor": 111, "confianza": "MEDIDO en Selasphorus rufus (Tobalske et al. 2007), transferido" }, "plano_golpe_grados": { "cernido": 15, "avance": 55, "confianza": "cernido MEDIDO (S. rufus); avance ESTIMADO" }, "ocho_de_la_punta": "INFERIDO (elevacion al doble de frecuencia, 9 grados)" },
+    "sonido": {
+      "zumbido": "fundamental = frecuencia de aleteo, H1 = H2 y caida 0,62 por armonico hasta el 10.o (MEDIDO en Calypte anna: Hightower et al. 2021, eLife); se oye hasta 6 bloques (ESTIMADO); estereo y Doppler leve",
+      "macho": "primarias internas estrechas (MEDIDO, Western Birds); zumbido mas agudo INFERIDO: parcial extra en el armonico 36 (ESTIMADO)",
+      "chip": "3,6 -> 2,6 kHz, 45 ms, muchos armonicos (llamadas de las mas graves del grupo: comparacion de espectrogramas, earbirding.com; Xeno-canto como REFERENCIA). Cifras ESTIMADO",
+      "parloteo": "12 notas/s, 0,9 s, ~4,2 kHz (\"chirridos rapidos\" de amenaza, Audubon). ESTIMADO",
+      "alarma": "5,2 -> 4,6 kHz, 2 x 120 ms. ESTIMADO",
+      "cortejo": "silbido de alas en cada picado de la U + chip 4,5 -> 3,5 kHz (Audubon: \"twittering sound accompanied by the male's voice\"). ESTIMADO",
+      "llamadas_se_oyen_hasta_bloques": 12,
+      "grabaciones": "NINGUNA: todo se sintetiza (sin licencias de terceros)"
+    }
+  }
+}

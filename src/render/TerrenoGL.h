@@ -437,29 +437,33 @@ void main() {
     if (uSoloProf > 0.5) { colorSalida = vec4(0.0); return; }
     // El repetido (GL_REPEAT) actua sobre s y t DENTRO de la capa, que es lo
     // que permite conservar el greedy meshing con UV de 0 a 7.
-    // ⭐ EL AGUA QUE CAE (+32 en la V, el mallador): su textura corre hacia ABAJO,
-    // deprisa, y no con el deslizar lento de la superficie.
+    // ⭐ EL AGUA, TEXTURIZADA COMO UN BLOQUE (2026-12-17). PEDIDO: "has que el agua
+    // tenga todas sus texturas como un bloque". MEDIDO (foto del banco 'K',
+    // casc10.png): habia dos agua distintas. La de la superficie y sus paredes
+    // llevaban la UV de la malla (0..1 por cara: la pared de un escalon de 3 px
+    // estiraba la textura ENTERA en esos 3 px) y el chorro, la del mundo con hilos
+    // de espuma encima y un 55% de blanco en el vertice: se veian rayas blancas,
+    // no agua. Ahora TODAS las caras del agua (arriba, abajo, los lados y el
+    // chorro) toman la textura con su posicion, como un bloque: tapas en x y z,
+    // paredes en la horizontal de su cara y la altura. Un texel mide lo mismo en
+    // todas, un escalon muestra su trozo de bloque y las caras se cosen sin
+    // costura (2026-12-15: ya se hacia asi solo en el chorro, por los paquetes
+    // estirados de huecoChorro). Lo quieto se desliza despacio (uScroll, como
+    // antes); el chorro corre hacia ABAJO. La textura es el GIF del bloque,
+    // animado en su capa (TextureManager::animarAguaEnArray). (Solo en el pase
+    // del agua: uOla es uniforme, asi que las derivadas no caen en una rama por
+    // fragmento.)
     float caeAgua = 0.0;
     vec2 uvT = vUV + uScroll;
-    // ⭐ EL AGUA QUE CAE, EN COORDENADAS DEL MUNDO (2026-12-15). PEDIDO: "que la
-    // animacion apunte hacia abajo y la espuma tambien". MEDIDO (capturas del
-    // usuario y foto del banco 'P'): la UV de las caras del chorro va de 0 a 1 por
-    // casilla, pero un paquete que tapa su hueco (huecoChorro) estira esa misma UV
-    // hasta 7 bloques, y las tapas (arriba y abajo) la llevan en horizontal: la
-    // textura salia estirada a franjas y las tapas en damero. Ahora el chorro se
-    // texturiza con la posicion: en las paredes, U = x + z y V = y (un texel mide
-    // lo mismo en todas las casillas y se cosen sin costura); en las tapas, x y z.
-    // La V corre hacia abajo con el tiempo. (Solo en el pase del agua: uOla es
-    // uniforme, asi que las derivadas no caen en una rama por fragmento.)
-    vec2 uvCae = vec2(0.0);
-    float tapaCae = 0.0;
     if (uOla.x > 0.0) {
         caeAgua = step(7.5, floor((vUV.y + 0.001) / 4.0));
         vec3 pm = vec3(vMundo.x, vAlto, vMundo.y);
         vec3 nm = cross(dFdx(pm), dFdy(pm));
-        tapaCae = step(max(abs(nm.x), abs(nm.z)), abs(nm.y));
-        uvCae = mix(vec2(pm.x + pm.z, pm.y), pm.xz, tapaCae);
-        uvT = mix(uvT, uvCae + vec2(0.0, uOla.y * 1.8 * (1.0 - tapaCae)), caeAgua);
+        float tapa = step(max(abs(nm.x), abs(nm.z)), abs(nm.y));     // arriba o abajo
+        float caraX = step(abs(nm.z), abs(nm.x));                     // pared que mira a X
+        vec2 uvBloque = mix(vec2(mix(pm.x, pm.z, caraX), pm.y), pm.xz, tapa);
+        vec2 corre = mix(uScroll, vec2(0.0, uOla.y * 1.8), caeAgua * (1.0 - tapa));
+        uvT = uvBloque + corre;
     }
     vec4 t = texture(uTexturas, vec3(uvT, vCapa));
 
@@ -567,25 +571,12 @@ void main() {
         // LA ESPUMA DE LA CRESTA. PEDIDO: "[que las olas] saquen espuma". En lo
         // alto de la ola el agua se vuelve blanca, a granos de un octavo de
         // bloque que cambian un par de veces por segundo (burbujas, no pintura).
-        // La cascada: rayas de espuma que bajan con ella (agua aireada).
+        // La cascada: el agua aireada, apenas mas clara y algo mas opaca. Sin los
+        // hilos de espuma de antes (2026-12-15): tapaban la textura del bloque
+        // (2026-12-17, PEDIDO: "que el agua tenga todas sus texturas como un bloque").
         if (caeAgua > 0.5) {
-            // ⭐ LA ESPUMA DEL CHORRO, EN HILOS QUE BAJAN (2026-12-15). MEDIDO (las dos
-            // capturas): la raya de antes iba a escalones -- seis columnas por casilla
-            // con la fase corrida 0,37 cada una y corte seco (step) --: franjas en
-            // ESCALERA en las paredes y DAMERO en las tapas. Ahora cada columna de
-            // pixel (16 por bloque, como la textura) lleva su hilo de espuma con fase,
-            // largo y velocidad propios (un hash de la columna, sin orden entre
-            // vecinas: no hay escalera posible). Los hilos bajan a 2-6 bloques/s con
-            // el borde suave; las tapas llevan solo el blanco de fondo.
-            float colE = mod(floor(uvCae.x * 16.0), 512.0);
-            float h1 = fract(sin(colE * 12.9898 + 4.1) * 43758.5453);
-            float h2 = fract(sin(colE * 78.233 + 1.7) * 24634.6345);
-            float filaE = floor(uvCae.y * 16.0) / 16.0;
-            float s = fract(filaE * (0.30 + 0.25 * h1) + uOla.y * (1.1 + 0.8 * h2) + h1 * 7.0);
-            float hilo = smoothstep(0.0, 0.10, s) * (1.0 - smoothstep(0.30, 0.55, s));
-            float blancoC = 0.26 + (1.0 - tapaCae) * 0.46 * hilo * (0.6 + 0.4 * h2) + tapaCae * 0.14;
-            c = mix(c, min(luz * uBrillo, vec3(1.0)) * 0.97, blancoC);
-            alfa = max(alfa, 0.72 + 0.2 * blancoC);
+            c = mix(c, min(luz * uBrillo, vec3(1.0)) * 0.97, 0.10);
+            alfa = max(alfa, 0.66);
         }
         if (vEspuma > 0.02) {
             vec2 grano = floor(fract(vMundo / 64.0) * 512.0);

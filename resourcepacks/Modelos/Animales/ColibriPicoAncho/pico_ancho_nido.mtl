@@ -1,0 +1,7 @@
+newmtl pico_ancho
+Ka 1 1 1
+Kd 1 1 1
+Ks 0.15 0.15 0.15
+Ns 40
+map_Kd pico_ancho_hembra.png
+map_d pico_ancho_hembra.png

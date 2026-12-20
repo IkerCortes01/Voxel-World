@@ -294,6 +294,14 @@ body::before {
 /* Descargar (PC) y, debajo, la version Mobile */
 #compra .descargas { flex: 0 1 380px; display: flex; flex-direction: column; gap: 16px; }
 #compra .descargas .boton { flex: none; }
+/* Parte del telefono: solo Instalar y, debajo, su change log desplegable */
+#movil { display: flex; flex-direction: column; gap: 10px; }
+#movil .movil-nota { margin: 0; font-size: 0.9em; opacity: 0.8; }
+#movil-cambios { margin: 4px 0 0; padding-left: 18px; max-height: 320px; overflow-y: auto; font-size: 0.9em; }
+#movil-cambios li { margin-bottom: 8px; }
+#movil-cambios time { font-weight: bold; }
+#movil-cambios-btn { padding: 0; background: none; border: 0; cursor: pointer; font: inherit; width: 100%; }
+#movil-cambios-btn span { padding: 14px 20px; font-size: clamp(16px, 1.8vw, 20px); }
 #compra img {
     width: clamp(96px, 16vw, 128px);
     height: auto;

@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="color-scheme" content="dark">
     <title>Adquirir Voxel World</title>
-    <link rel="stylesheet" href="estilo.css?v=13">
+    <link rel="stylesheet" href="estilo.css?v=14">
     <script src="cuenta.js?v=2"></script>
 </head>
 <body>
@@ -53,8 +53,17 @@
         <div id="compra">
             <div class="descargas">
                 <a id="adquirir-btn" class="boton" href="dist/VoxelWorld-Instalador.exe" download><span>Descargar</span></a>
-                <!-- Version para telefono: se abre en Chrome y se instala como app desde su menu. -->
-                <a id="movil-btn" class="boton" href="jugar/"><span>Descargar versión Mobile</span></a>
+                <!-- Version para telefono: se juega en el navegador (jugar/) y se instala como app.
+                     Aqui solo va el boton de Instalar y, debajo, su change log. -->
+                <div id="movil">
+                    <p class="movil-nota">Versión de teléfono: se juega en el navegador y se instala como app.</p>
+                    <a id="movil-btn" class="boton" href="jugar/?instalar=1"><span>Instalar</span></a>
+                    <button type="button" id="movil-cambios-btn" class="boton chico" aria-expanded="false" aria-controls="movil-cambios"><span>Change log</span></button>
+                    <ul id="movil-cambios" hidden>
+                        <li><time datetime="2026-12-12">12 dic 2026</time> — Móvil 1.1: barras de vida, resistencia y energía como en el PC (caídas, ahogo y embestidas hacen daño; correr, nadar, saltar y golpear cansan); recetario táctil con «Hacer» (troncos → tablones, tablones → palos, hojas y palos → techo de hojas, tierra → pasto) y el objeto Palo; el pecarí defiende a sus crías y la manada acude.</li>
+                        <li><time datetime="2026-12-12">12 dic 2026</time> — Primera versión para teléfono: Voxel World se juega en el navegador y se instala como app en Android, y funciona sin conexión tras la primera visita. Joystick y botones de salto, vuelo e inventario, mundo por semilla con biomas, cuevas y flora mexicana, y pecaríes y colibríes que reaccionan al jugador, a la hora y al clima.</li>
+                    </ul>
+                </div>
             </div>
             <img src="icono.png" alt="" width="128" height="128">
         </div>
@@ -88,7 +97,7 @@
             <li>Pisadas que suenan según el material, música y sonidos de ambiente.</li>
         </ul>
         <p><span class="etiqueta">Requisitos:</span> Windows 10/11 de 64 bits y una tarjeta gráfica con OpenGL.</p>
-        <p><span class="etiqueta">Teléfono y navegador:</span> <a href="jugar/">versión jugable en línea</a> para Android (Chrome) y cualquier navegador con WebGL2: joystick y botones táctiles, mundo por semilla, pecaríes y colibríes con la misma IA documentada en el simulador. En Android se instala desde el menú del juego (“Instalar en el teléfono”) y después funciona sin internet.</p>
+        <p><span class="etiqueta">Teléfono:</span> se juega en el navegador (Android con Chrome, o cualquier navegador con WebGL2). Para tenerlo como app, usa el botón «Instalar» de arriba; su change log está debajo de ese botón.</p>
     </section>
     <section id="actualizaciones" class="panel seccion">
         <h2>Change logs</h2>
@@ -299,6 +308,17 @@
         // Al llegar: con sesion, la insignia; sin ella, el formulario delante.
         if (Portal.sesion()) Portal.pintarInsignia();
         else bloquear(true);
+
+        // ⭐ CHANGE LOG DEL TELEFONO: el boton de abajo de «Instalar» lo abre y lo cierra.
+        (() => {
+            const btn = document.getElementById("movil-cambios-btn");
+            const lista = document.getElementById("movil-cambios");
+            if (!btn || !lista) return;
+            btn.addEventListener("click", () => {
+                lista.hidden = !lista.hidden;
+                btn.setAttribute("aria-expanded", String(!lista.hidden));
+            });
+        })();
     </script>
 </body>
 </html>

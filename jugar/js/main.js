@@ -698,6 +698,16 @@ let promptInstalar = null;
 addEventListener('beforeinstallprompt', ev => { ev.preventDefault(); promptInstalar = ev; $('instalar').hidden = false; });
 $('instalar').addEventListener('click', async () => { if (!promptInstalar) return; promptInstalar.prompt(); await promptInstalar.userChoice; promptInstalar = null; $('instalar').hidden = true; });
 addEventListener('appinstalled', () => { $('instalar').hidden = true; aviso('Voxel World instalado en tu teléfono'); });
+// PEDIDO: en la pagina, la parte del telefono solo tiene el boton «Instalar», que trae aqui con ?instalar=1.
+// El navegador solo deja instalar tras un toque: si ofrece instalar, el boton queda a la vista; si no,
+// se explica como hacerlo desde su menu.
+if (new URLSearchParams(location.search).get('instalar') === '1') {
+  setTimeout(() => {
+    if (promptInstalar) { $('instalar').hidden = false; $('instalar').focus(); aviso('Toca «Instalar en el teléfono» para tener Voxel World como app'); }
+    else if (/iphone|ipad|ipod/i.test(navigator.userAgent)) aviso('En iPhone: toca Compartir y «Añadir a pantalla de inicio»');
+    else if (!matchMedia('(display-mode: standalone)').matches) aviso('Abre el menú ⋮ del navegador y toca «Instalar app» o «Añadir a pantalla de inicio»');
+  }, 1500);
+}
 if (/iphone|ipad|ipod/i.test(navigator.userAgent) && !navigator.standalone) $('nota-ios').hidden = false;
 if ('serviceWorker' in navigator && location.protocol !== 'file:' && !PRUEBA) navigator.serviceWorker.register('sw.js').catch(() => {});
 

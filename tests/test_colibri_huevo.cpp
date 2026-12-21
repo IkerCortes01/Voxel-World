@@ -4,8 +4,8 @@
 // PEDIDO (2026-12-17): "anade el generador de colibri". Como el huevo del
 // pecari: un item del creativo POR ESPECIE (garganta rubi, pico ancho, berilo)
 // que no se coloca: al usarlo suelta un colibri de esa especie delante del
-// jugador (Colibries::Mundo::soltar), con el sexo al azar de su tabla, sin
-// pasar de MAX_VIVOS, y que la IA trata como a uno normal.
+// jugador (Colibries::Mundo::soltar), con el sexo al azar de su tabla, SIN
+// TOPE (2026-12-20), y que la IA trata como a uno normal.
 
 #include <doctest/doctest.h>
 #include <cmath>
@@ -21,6 +21,7 @@
 #include "fauna/ColibriGargantaRubi.h"
 #include "fauna/ColibriPicoAncho.h"
 #include "fauna/ColibriBerilo.h"
+#include "fauna/ColibriAnim.h"
 
 namespace C = Colibries;
 
@@ -121,7 +122,7 @@ TEST_CASE("Huevo de colibri: el sexo sale de la fraccionMachos de la especie") {
         C::Mundo m;
         int machos = 0, total = 0;
         for (int k = 0; k < 400; ++k) {
-            if ((int)m.aves.size() >= C::MAX_VIVOS) m.aves.clear();
+            if (m.aves.size() >= 50) m.aves.clear();   // sin tope: solo para no crecer sin fin
             const int i = m.soltar(ll, e, 1.5f, 2.5f, 1.5f, 0.0f, 0.0f, 0.0f);
             REQUIRE(i >= 0);
             machos += m.aves[(size_t)i].macho ? 1 : 0;
@@ -133,12 +134,49 @@ TEST_CASE("Huevo de colibri: el sexo sale de la fraccionMachos de la especie") {
     }
 }
 
-TEST_CASE("Huevo de colibri: no pasa de MAX_VIVOS") {
+// ⭐ BUG (PEDIDO 2026-12-20): "cuando pongo muchos y paro y quiero volver a
+// poner mas, ya no me deja, elimina cualquier limite de generar". Al llegar a
+// MAX_VIVOS (8) soltar devolvia -1. Ahora no hay tope: se ponen muchos, se
+// juega un rato (la IA corre) y se pueden poner mas.
+TEST_CASE("Huevo de colibri: sin limite; se ponen muchos, se para y se ponen mas") {
     Llano ll;
     C::Mundo m;
-    for (int k = 0; k < C::MAX_VIVOS; ++k) CHECK(m.soltar(ll, C::ID_BERILO, 1.5f + k, 2.5f, 1.5f, 0.0f, 0.0f, 0.0f) == k);
-    CHECK(m.soltar(ll, C::ID_BERILO, 1.5f, 2.5f, 1.5f, 0.0f, 0.0f, 0.0f) == -1);
-    CHECK((int)m.aves.size() == C::MAX_VIVOS);
+    const int especies[3] = { C::ID_GARGANTA_RUBI, C::ID_PICO_ANCHO, C::ID_BERILO };
+    for (int k = 0; k < 60; ++k)
+        REQUIRE(m.soltar(ll, especies[k % 3], 18.5f + (float)(k % 8), 3.0f, 18.5f + (float)(k / 8), 0.0f, 22.0f, 22.0f) == k);
+    CHECK((int)m.aves.size() == 60);
+    CHECK((int)m.aves.size() > C::MAX_VIVOS);
+    // El jugador para: 10 s de juego con todos vivos cerca.
+    for (int i = 0; i < 600; ++i) m.actualizar(1.0f / 60.0f, ll, 12.0f, 22.0f, 2.0f, 22.0f);
+    CHECK((int)m.aves.size() == 60);
+    // Y vuelve a poner mas: siempre entra.
+    for (int k = 0; k < 40; ++k)
+        CHECK(m.soltar(ll, especies[k % 3], 20.5f, 3.0f, 20.5f, 0.0f, 22.0f, 22.0f) == 60 + k);
+    CHECK((int)m.aves.size() == 100);
+    for (int i = 0; i < 60; ++i) m.actualizar(1.0f / 60.0f, ll, 12.0f, 22.0f, 2.0f, 22.0f);
+    CHECK((int)m.aves.size() == 100);
+}
+
+// Con muchas aves el sonido sigue eligiendo las MAS FUERTES (antes, pasadas
+// MAX_VIVOS*4 candidatas, las demas se ignoraban aunque estuvieran al lado).
+TEST_CASE("Huevo de colibri: con muchas aves suenan las mas cercanas") {
+    C::Mundo m;
+    for (int k = 0; k < 100; ++k) {
+        // La 0 la mas lejana; la 99 la mas cercana. Todas entre 1.5 y 5.5
+        // bloques: dentro de 1 (OIDO_ZUMBIDO_REF) suenan igual y gana el desempate.
+        const int i = m.forzar(C::ID_BERILO, true, 1.5f + (float)(99 - k) * 0.04f, 0.0f, 0.0f, C::ESTACIONARIO, 0.0f);
+        m.aves[(size_t)i].anim.alas.x = 1.0f;
+        m.aves[(size_t)i].anim.hz = 50.0f;
+    }
+    C::Oyente o;
+    Audio::ObjetivoZumbido out[4];
+    const int n = C::planificarZumbidos(m.aves, o, out, 4);
+    REQUIRE(n == 4);
+    // Las 4 mas cercanas son las ultimas: identidades 100, 99, 98, 97.
+    CHECK(out[0].ave == m.aves[99].ident);
+    CHECK(out[1].ave == m.aves[98].ident);
+    CHECK(out[2].ave == m.aves[97].ident);
+    CHECK(out[3].ave == m.aves[96].ident);
 }
 
 TEST_CASE("Huevo de colibri: sin flores no desaparece; cierne, se posa y sigue su IA") {

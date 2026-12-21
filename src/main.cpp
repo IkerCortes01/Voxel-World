@@ -46427,8 +46427,9 @@ void placeBlock(GameState* state) {
             state->inventory.consumeSelected();
             state->placeCooldown = 0.25f / opF(Opciones::RITMO_COLOCAR);
         } else {
-            // Ya hay los que caben (Colibries::MAX_VIVOS): no se gasta el huevo.
-            std::cout << "[Huevo] Ya hay " << Colibries::MAX_VIVOS << " colibries: no cabe otro" << std::endl;
+            // Sin tope desde 2026-12-20: solo falla si la especie no existe.
+            // No se gasta el huevo.
+            std::cout << "[Huevo] Especie de colibri desconocida: no se suelta" << std::endl;
         }
         return;
     }

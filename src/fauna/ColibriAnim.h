@@ -994,18 +994,30 @@ inline float factorZumbido(Estado e) {
 // out[i].timbre lleva la CLAVE (especie*2 + macho): el juego la traduce a su
 // indice en la capa de audio.
 inline int planificarZumbidos(const std::vector<Ave>& aves, const Oyente& o, Audio::ObjetivoZumbido* out, int max) {
+    // ⭐ SIN TOPE DE AVES (2026-12-20): el huevo ya no limita cuantas hay, asi
+    // que no se guardan todas las candidatas en un arreglo fijo (antes
+    // MAX_VIVOS*4: las de mas se ignoraban aunque sonaran mas fuerte). Se
+    // guardan solo las K mas fuertes por insercion: O(n*K), K <= 16.
     struct Cand { Audio::ObjetivoZumbido z; float g; };
-    Cand c[MAX_VIVOS * 4];
+    constexpr int K_MAX = 16;
+    if (max > K_MAX) max = K_MAX;
+    if (max <= 0) return 0;
+    Cand c[K_MAX];
     int nc = 0;
+    auto mejor = [](const Cand& p, const Cand& q) { return p.g > q.g || (p.g == q.g && p.z.ave < q.z.ave); };
     for (const Ave& a : aves) {
-        if (!a.vivo || a.ident == 0 || nc >= MAX_VIVOS * 4) continue;
+        if (!a.vivo || a.ident == 0) continue;
         const float dx = a.x - o.x, dy = a.y - o.y, dz = a.z - o.z;
         const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
         const float g = Audio::atenuacion(d, OIDO_ZUMBIDO_REF, OIDO_ZUMBIDO_MAX) * factorZumbido(a.estado) *
                         (std::max)(0.0f, (std::min)(1.0f, a.anim.alas.x));
         if (g < 0.002f) continue;
-        Audio::ObjetivoZumbido& z = c[nc].z;
-        c[nc].g = g;
+        Cand nuevo;
+        nuevo.g = g;
+        nuevo.z.ave = a.ident;
+        // Lleno y no supera a la mas debil: fuera, sin calcular paneo ni Doppler.
+        if (nc == max && !mejor(nuevo, c[nc - 1])) continue;
+        Audio::ObjetivoZumbido& z = nuevo.z;
         z.ave = a.ident;
         z.timbre = (int)a.especie * 2 + (a.macho ? 1 : 0);
         const float inv = d > 1e-4f ? 1.0f / d : 0.0f;
@@ -1014,12 +1026,13 @@ inline int planificarZumbidos(const std::vector<Ave>& aves, const Oyente& o, Aud
         // Doppler: la velocidad con que se acerca (m/s)
         const float acerca = -((a.vx - o.vx) * dx + (a.vy - o.vy) * dy + (a.vz - o.vz) * dz) * inv * LADO_BLOQUE_M;
         z.hz = (std::max)(10.0f, a.anim.hz) * Audio::doppler(acerca);
-        ++nc;
+        // Insercion ordenada (de mas fuerte a mas debil) en c[0..nc)
+        int i = nc < max ? nc++ : nc - 1;
+        while (i > 0 && mejor(nuevo, c[i - 1])) { c[i] = c[i - 1]; --i; }
+        c[i] = nuevo;
     }
-    std::sort(c, c + nc, [](const Cand& p, const Cand& q) { return p.g > q.g || (p.g == q.g && p.z.ave < q.z.ave); });
-    const int n = (std::min)(nc, max);
-    for (int i = 0; i < n; ++i) out[i] = c[i].z;
-    return n;
+    for (int i = 0; i < nc; ++i) out[i] = c[i].z;
+    return nc;
 }
 
 // Ganancias de una llamada de esta ave (false si no se oye).

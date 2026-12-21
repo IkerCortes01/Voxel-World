@@ -596,8 +596,14 @@ public:
 
     // ⭐ EL GENERADOR DEL CREATIVO (PEDIDO 2026-12-17: "anade el generador de
     // colibri"): suelta un colibri de la especie en (x, y, z), mirando con
-    // `yaw` (hacia el jugador, que esta en jx, jz). Devuelve su indice, o -1 si ya hay MAX_VIVOS
-    // (como el generador natural: no se pasa del tope) o la especie no existe.
+    // `yaw` (hacia el jugador, que esta en jx, jz). Devuelve su indice, o -1 si
+    // la especie no existe.
+    //
+    // ⭐ SIN TOPE (PEDIDO 2026-12-20: "cuando pongo muchos y paro y quiero volver
+    // a poner mas, ya no me deja, elimina cualquier limite de generar"). Antes
+    // devolvia -1 al llegar a MAX_VIVOS (8) y el huevo no hacia nada. Ahora el
+    // jugador suelta cuantos quiera; MAX_VIVOS solo frena al generador NATURAL
+    // (si ya hay muchos soltados a mano, no aparecen mas por su cuenta).
     //
     // Es uno NORMAL desde el primer cuadro: sexo al azar con la fraccionMachos
     // de su especie, su posadero buscado como el de los que nacen solos, y la
@@ -616,7 +622,6 @@ public:
     // temporada, la distancia de 20 bloques. Un soltado a mano en un llano sin
     // flores explora, se posa y, de noche, entra en torpor como cualquiera.
     int soltar(const IMundo& m, int especie, float x, float y, float z, float yaw, float jx, float jz) {
-        if ((int)aves.size() >= MAX_VIVOS) return -1;
         if (especie <= 0 || especie >= numEspecies()) return -1;
         const Especie& E = especieDe(especie);
         Ave a;

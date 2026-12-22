@@ -5,6 +5,7 @@
 #include <cmath>
 #include "../terrain/NoiseSystem.h"
 #include "../terrain/BiomeTypes.h"
+#include "PecariEspecies.h"
 
 // ============================================================================
 // GENERACION DE PECARI DE COLLAR (Dicotyles tajacu)
@@ -54,8 +55,8 @@
 //   INFERIDO - de especie hermana o del grupo, con la analogia declarada
 //   ESTIMADO - ajuste de diseno sin base en literatura. Se marca sin disimulo.
 //
-// Fuentes en AI simulator/Mamiferos/10_PECARI_BIOLOGIA.json y
-//              AI simulator/Mamiferos/14_PECARI_INVESTIGACION_2026.json
+// Fuentes en AI simulator/Mamiferos/Pecaris/10_PECARI_BIOLOGIA.json y
+//              AI simulator/Mamiferos/Pecaris/14_PECARI_INVESTIGACION_2026.json
 // ============================================================================
 
 namespace Fauna {
@@ -114,6 +115,7 @@ struct ManadaSpawn {
     int   centroX = 0;      // columna del centro de la manada
     int   centroZ = 0;
     float dispersionBloques = 0.0f;  // radio en el que se reparten los miembros
+    uint8_t especie = 0;    // 0 collar, 1 labios blancos (PecariEspecies.h)
 };
 
 // ============================================================================
@@ -128,6 +130,7 @@ private:
     int seedManada()  const { return seed + 3011749; }
     int seedTamano()  const { return seed + 3125507; }
     int seedBioma()   const { return seed + 3239263; }
+    int seedLabios()  const { return seed + 3352817; }   // la otra especie (2026-12-17)
 
 public:
     // ------------------------------------------------------------------------
@@ -401,6 +404,51 @@ public:
         // confianza: ESTIMADO (el valor) / MEDIDO (que debe ser pequeno)
         r.dispersionBloques = 8.0f;
 
+        r.existe  = true;
+        r.centroX = manadaX;
+        r.centroZ = manadaZ;
+        return r;
+    }
+
+    // ------------------------------------------------------------------------
+    // ⭐ LA MANADA DEL PECARI DE LABIOS BLANCOS (2026-12-17)
+    // ------------------------------------------------------------------------
+    // PEDIDO: "bioma (solo selva humeda/subhumeda ...), rareza (muy escaso)".
+    // Mismo esquema que ConsultarManada (Poisson determinista por celda), pero
+    // con los datos de la tabla de especies (PecariEspecies.h): celda de 384
+    // bloques, 35% de celdas con manada, solo BIOME_FOREST, 18-30 miembros y
+    // grupo mas compacto. Semillas PROPIAS: no correlaciona con el de collar,
+    // y el de collar no cambia en nada (sus manadas salen de ConsultarManada).
+    ManadaSpawn ConsultarManadaLabios(int worldX, int worldZ,
+                                      BiomeType biome,
+                                      float alturaTerreno,
+                                      float pendiente) const {
+        ManadaSpawn r;
+        const EspeciePecari& e = EspeciePecariDe(ESPECIE_PECARI_LABIOS);
+        if (!BiomaValidoLabios(biome)) return r;
+        constexpr float PENDIENTE_MAX = 0.55f;          // la del de collar
+        if (pendiente > PENDIENTE_MAX) return r;
+        // MEDIDO (ficha): selva de tierras bajas. Se reutiliza el tope de altitud
+        // del de collar (mas generoso) para no inventar uno.
+        if (alturaTerreno * 0.60f > PecariDatos::ALTITUD_MAX_TIPICA_M) return r;
+
+        const int C = e.celdaManada;
+        const int cellX = (worldX >= 0) ? (worldX / C) : ((worldX - C + 1) / C);
+        const int cellZ = (worldZ >= 0) ? (worldZ / C) : ((worldZ - C + 1) / C);
+        const int margen = C / 4, rango = C - 2 * margen;
+        const uint32_t hX = Noise::rawHash2D(seedLabios(),      cellX, cellZ);
+        const uint32_t hZ = Noise::rawHash2D(seedLabios() + 31, cellX, cellZ);
+        const int manadaX = cellX * C + margen + (int)(hX % (uint32_t)rango);
+        const int manadaZ = cellZ * C + margen + (int)(hZ % (uint32_t)rango);
+        if (worldX != manadaX || worldZ != manadaZ) return r;
+
+        if (Noise::valueAt2D(seedLabios() + 7, cellX, cellZ) > e.probabilidadCelda) return r;
+
+        const uint32_t hT = Noise::rawHash2D(seedLabios() + 59, cellX, cellZ);
+        r.miembros = e.manadaJuegoMin +
+                     (int)(hT % (uint32_t)(e.manadaJuegoMax - e.manadaJuegoMin + 1));
+        r.dispersionBloques = e.dispersionBloques;
+        r.especie = ESPECIE_PECARI_LABIOS;
         r.existe  = true;
         r.centroX = manadaX;
         r.centroZ = manadaZ;

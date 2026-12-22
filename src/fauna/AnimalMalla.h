@@ -143,22 +143,37 @@ enum class ZonaCuerpo : uint8_t {
     // PecariCara.h). Y la boca por dentro, que se ve al abrir la mandibula.
     PARPADO,
     BOCA,
+    // ⭐ LOS COLMILLOS (2026-12-17). PEDIDO (ficha): "colmillos rectos, afilados,
+    // hacia abajo". Marfil, sin pelo y sin relieve; van con el hueso de la
+    // CABEZA (son los caninos superiores), no con la mandibula.
+    COLMILLO,
     _COUNT
 };
 
 // ----------------------------------------------------------------------------
 // UN VERTICE
 // ----------------------------------------------------------------------------
-// Deliberadamente compacto: 3+3+3+1+1 floats = 44 bytes.
+// Deliberadamente compacto: 3+3+3+1+1+1 floats = 48 bytes.
 //
-// No hay UV porque no hay texturas: el color va por vertice. Cuando se migre a
-// shaders (fase B) se anadira UV y tangente aqui mismo.
+// ⭐ EL ATLAS (2026-12-17). PEDIDO: "has que el pecari tenga este texture map".
+// La UV NO va aqui: un vertice del anillo es compartido por dos islas en la
+// costura (el ultimo lado del anillo se cose con el primero), asi que la UV se
+// guarda POR ESQUINA de triangulo, aparte, en la cache (ver PecariTextura.h).
+// Lo que si hace falta aqui es saber DE DONDE salio cada vertice:
+//   - pieza:  que tubo lo genero (tronco, cabeza, cada pata...). Va en el hueco
+//             de relleno que ya dejaba `zona` (1 byte + 3 de relleno): gratis.
+//   - anillo: su posicion en el anillo (0..1 = angulo/2pi; -1 = centro de una
+//             tapa). Es la coordenada natural de un tubo; sacarla despues de la
+//             posicion fallaria donde el relieve y la cuadratura la deforman.
+// MEDIDO: 44 -> 48 bytes; la malla LOD 0 del adulto (1589 vertices, con colmillos) crece 6,4 KB.
 struct VerticeAnimal {
     V3    pos;
     V3    normal;
     float r, g, b;        // color base ya resuelto por zona y ruido
     ZonaCuerpo zona;
+    uint8_t pieza = 0;    // tubo de origen (lo pone el constructor de la especie)
     float pelo;           // 0 = piel desnuda, 1 = pelaje denso
+    float anillo = -1.0f; // angulo en su anillo / 2pi (0..1), -1 = centro de tapa
 };
 
 // ----------------------------------------------------------------------------
@@ -171,9 +186,26 @@ struct MallaAnimal {
     // Caja envolvente en espacio local. Para culling y colision.
     V3 minimo, maximo;
 
+    // ⭐ LA UV DEL ATLAS (2026-12-17): 2 floats por ESQUINA de triangulo
+    // (uvEsquina.size() == indices.size()*2) y 2 por vertice para el pelo, que
+    // nace de un vertice. Vacias = la malla se dibuja con su color por vertice,
+    // como antes. Las rellena quien tiene el atlas (CacheMallas con
+    // PecariTextura.h); el generador no sabe de texturas.
+    std::vector<float> uvEsquina;
+    std::vector<float> uvVertice;
+    // Los indices [0, finAtlas) van con el atlas; los de despues (los
+    // colmillos, que se construyen los ULTIMOS) con su color por vertice: la
+    // lamina no pinta marfil. Por defecto, todo con atlas.
+    size_t finAtlas = (size_t)-1;
+    bool tieneUV() const { return !uvEsquina.empty() && uvEsquina.size() == indices.size() * 2; }
+    size_t bytesUV() const { return (uvEsquina.size() + uvVertice.size()) * sizeof(float); }
+
     void limpiar() {
         vertices.clear();
         indices.clear();
+        uvEsquina.clear();
+        uvVertice.clear();
+        finAtlas = (size_t)-1;
         minimo = V3( 1e9f,  1e9f,  1e9f);
         maximo = V3(-1e9f, -1e9f, -1e9f);
     }
@@ -381,6 +413,8 @@ public:
                 v.normal = V3(0,0,0);
                 v.r = v.g = v.b = 1.0f;
                 v.pelo = 1.0f;
+                // La coordenada del tubo: el atlas la necesita (ver VerticeAnimal).
+                v.anillo = (float)i / (float)lados;
 
                 malla.vertices.push_back(v);
             }
@@ -642,6 +676,12 @@ public:
         }
     }
 
+    // De que tubo salen los vertices desde `desde` (ver VerticeAnimal::pieza).
+    static void marcarPieza(MallaAnimal& malla, size_t desde, uint8_t pieza) {
+        for (size_t i = desde; i < malla.vertices.size(); ++i)
+            malla.vertices[i].pieza = pieza;
+    }
+
     // Marca la zona y el nivel de pelo de un rango de vertices.
     static void marcarZona(MallaAnimal& malla, size_t desde,
                            ZonaCuerpo zona, float pelo) {
@@ -691,7 +731,7 @@ public:
             // globo ocular lo estropearia.
             if (v.zona == ZonaCuerpo::OJO || v.zona == ZonaCuerpo::PEZUNA ||
                 v.zona == ZonaCuerpo::PUPILA || v.zona == ZonaCuerpo::PARPADO ||
-                v.zona == ZonaCuerpo::BOCA)
+                v.zona == ZonaCuerpo::BOCA || v.zona == ZonaCuerpo::COLMILLO)
                 continue;
 
             // Dos octavas. Los divisores de indice dan la "frecuencia": al

@@ -45,7 +45,7 @@
         "nivel": 5,
         "nombre": "Capa de especie (DATOS)",
         "contenido": "El JSON de biología de cada animal. Cero código.",
-        "ejemplo": "10_PECARI_BIOLOGIA.json"
+        "ejemplo": "Pecaris/10_PECARI_BIOLOGIA.json"
       },
       {
         "nivel": 4,
@@ -499,7 +499,7 @@
       "Design_concepts": ["Principios básicos", "Emergencia", "Adaptación", "Objetivos", "Aprendizaje", "Predicción", "Percepción", "Interacción", "Estocasticidad", "Colectivos", "Observación"],
       "Details": ["Inicialización", "Datos de entrada", "Submodelos"]
     },
-    "nota": "El archivo de la especie (10_PECARI_BIOLOGIA.json) cubre 'Datos de entrada'; este archivo cubre 'Overview' y 'Design concepts'; el de IA cubre 'Submodelos'."
+    "nota": "El archivo de la especie (Pecaris/10_PECARI_BIOLOGIA.json) cubre 'Datos de entrada'; este archivo cubre 'Overview' y 'Design concepts'; el de IA cubre 'Submodelos'."
   },
 
   "rendimiento": {

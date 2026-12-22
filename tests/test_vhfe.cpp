@@ -566,7 +566,7 @@ TEST_CASE("VHFE: la caida alta es una columna vertical y el estanque de abajo no
 }
 
 // PEDIDO: "se expande super lento el agua, cada 3 segundos, debe ser cada
-// milisegundo". El juego da una ola cada VHFE_TICK_S (1/120 s): aqui, en olas.
+// milisegundo". El juego da una ola cada VHFE_TICK_S (1/420 s desde 2026-12-20): aqui, en olas.
 TEST_CASE("VHFE: un cubo de agua se extiende por el suelo en una decima de segundo") {
     Rejilla r(41, 8, 41);
     for (int x = 0; x < 41; ++x) for (int z = 0; z < 41; ++z) r.muro(x, 0, z);

@@ -136,11 +136,13 @@ TEST_CASE("Pico ancho: aparece en el desierto con flores, y en verano tambien (r
     };
     auto contar = [](float dia, int bioma) {
         MundoPA m; m.b = bioma;
-        C::Mundo w; w.diaDelAno = dia;
         int pa = 0;
-        for (int i = 0; i < 6000; ++i) {
-            w.actualizar(0.1f, m, 10.0f, 0.0f, 11.0f, 0.0f);
-            if (i % 200 == 199) { for (const C::Ave& a : w.aves) if (a.especie == (uint8_t)C::ID_PICO_ANCHO) ++pa; w.aves.clear(); }
+        // La poblacion sembrada de 12 mundos nuevos (2026-12-17).
+        for (int k = 0; k < 12; ++k) {
+            C::Mundo w; w.diaDelAno = dia; w.rng = (0x9E3779B9u * (uint32_t)(k + 1)) | 1u;
+            for (int i = 0; i < 150; ++i) w.actualizar(0.1f, m, 10.0f, 0.0f, 11.0f, 0.0f);
+            for (const C::Ave& a : w.aves) if (a.especie == (uint8_t)C::ID_PICO_ANCHO) ++pa;
+            for (const C::Ave& a : w.lejos) if (a.especie == (uint8_t)C::ID_PICO_ANCHO) ++pa;
         }
         return pa;
     };

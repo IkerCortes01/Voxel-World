@@ -167,5 +167,15 @@
       { "laguna": "Documentación técnica de Red Dead Redemption 2", "detalle": "Rockstar no publica. Lo que se cita como referencia de fauna es esencialmente inverificable.", "gravedad": "NULA" }
     ],
     "nota_sobre_el_presupuesto_de_busqueda": "Ambas investigaciones agotaron el presupuesto de búsquedas web de la sesión. La biológica se completó vía APIs bibliográficas directas (PubMed E-utilities, OpenAlex, Crossref) y fetch de SciELO México y Animal Diversity Web. La de arquitectura trabajó sobre URLs canónicas conocidas."
+  },
+
+  "fuentes_2026_12_17_pecaris": {
+    "ubicacion": "Los archivos del pecarí (10_ a 14_, PecariModelo3D.h) se movieron a Pecaris/, con la segunda especie (15_ a 18_, TayassuModelo3D.h) y las dos láminas de textura.",
+    "entradas": [
+      { "tema": "Ficha del pecarí de collar", "cita": "Ficha entregada por el usuario el 2026-12-17", "aporta": "70-110 cm, ~50 cm a la cruz, cola 2-5 cm, 15-30 kg, colmillos rectos hacia abajo, collar en V, manadas de 6-20, gestación 138-150 días, 1-4 crías, Preocupación menor.", "confianza": "MEDIDO (ficha), no contrastado con fuente primaria" },
+      { "tema": "Ficha del pecarí de labios blancos", "cita": "Ficha entregada por el usuario el 2026-12-17", "aporta": "90-130 cm, 50-60 cm, 25-45 kg, diurno, grupos de decenas a cientos, ~10 km/día, frugívoro, selva húmeda, Vulnerable (UICN), En peligro (NOM-059-SEMARNAT-2010), >80% del área histórica perdida.", "confianza": "MEDIDO (ficha), no contrastado con fuente primaria" },
+      { "tema": "Láminas de textura", "cita": "'Pecari tajacu texture map.webp' y 'Pecarí de labios blancos texture map.webp' (Pecaris/)", "aporta": "La piel de las dos especies; el atlas del juego sale de ellas con tools/pecari/ConstruirPecari.ps1.", "confianza": "Material del usuario" }
+    ],
+    "discrepancia_declarada": "La entrada de Falconi-Briones et al. (2022) de arriba habla del 'contraste con T. pecari (nocturno)'; la ficha del usuario dice DIURNO. El juego sigue la ficha (15_TAYASSU_BIOLOGIA.json)."
   }
 }

@@ -47,10 +47,11 @@
       "nota": "El rango publicado 30-50 cm es muy ancho y probablemente mezcla subadultos. 44 cm mantiene la proporción alto/largo en 0.46, que es lo que se ve en fotografía de campo."
     },
     "longitud_cola_m": {
-      "valor": 0.012,
-      "fuente": "Animal Diversity Web",
-      "confianza": "MEDIDO",
-      "nota": "1.2 cm: prácticamente inexistente. Es un rasgo visible del animal y el modelo NO debe darle cola de cerdo."
+      "valor": 0.025,
+      "fuente": "Ficha del usuario (2026-12-17): \"cola corta de 2-5 cm\"",
+      "confianza": "MEDIDO (ficha)",
+      "nota": "CORREGIDO el 2026-12-17: era 0.012 (1.2 cm, Animal Diversity Web). La ficha da 2-5 cm; se toma 2.5 cm, el extremo bajo. Sigue siendo prácticamente inexistente: el modelo NO debe darle cola de cerdo. Su grosor ya no sale del largo (0.30 del largo en vez de 0.55), para que alargarla no la engorde.",
+      "valor_anterior": 0.012
     },
     "longitud_oreja_m": {
       "valor": 0.065,
@@ -391,7 +392,7 @@
       },
       "enlace_con_la_personalidad": {
         "hallazgo": "La digestibilidad de la fibra varía entre individuos (0.41 a 0.79) y correlaciona con la audacia: los calmados digieren mejor",
-        "origen": "00_LEEME.txt — 'el hallazgo más aprovechable'",
+        "origen": "../00_LEEME.txt — 'el hallazgo más aprovechable'",
         "consecuencia_anatomica": "La microbiota del proestómago es más homogénea en los individuos calmados. Es el mismo órgano el que sostiene el rasgo de personalidad.",
         "confianza": "MEDIDO"
       },
@@ -596,6 +597,36 @@
     "lectura_honesta": "La mayoría de los NÚMEROS de este archivo son ESTIMADO, y hay que decirlo claro. Lo que está MEDIDO es lo que de verdad define a la especie: qué hay, qué falta, qué está fusionado y hacia dónde crecen los colmillos. Las coordenadas exactas de un hígado no están publicadas para Dicotyles tajacu, y fingir lo contrario rompería la regla del sistema.",
     "que_pasa_si_se_ajusta_un_ESTIMADO": "Nada se rompe: son proporciones visuales. Los static_assert impiden que un ajuste saque un órgano del cuerpo.",
     "que_pasa_si_se_ajusta_un_MEDIDO": "Se rompe el realismo y, en cinco casos, se convierte al pecarí en un cerdo. Esos cinco están protegidos por static_assert."
+  },
+
+  "revision_2026_12_17_ficha_y_texture_map": {
+    "pedido": "\"has que el pecari tenga este texture map\" + \"comprueba la geometría contra la ficha: cuerpo 70-110 cm, ~50 cm a la cruz, cola 2-5 cm, colmillos rectos hacia abajo, collar en V, glándula dorsal. Corrige SOLO lo que esté mal\".",
+    "comprobacion_contra_la_ficha": [
+      { "rasgo": "largo cabeza-cuerpo", "ficha": "70-110 cm", "modelo": "0.95 m (PecariAnatomia.h largoCuerpo)", "estado": "BIEN", "confianza": "MEDIDO (ficha) / DERIVADO (el valor)" },
+      { "rasgo": "altura a la cruz", "ficha": "~50 cm", "modelo": "0.50 m (alturaCruz)", "estado": "BIEN", "nota": "Este archivo decía 0.44 en escala_del_ejemplar_modelado; el código ya usaba 0.50, que es lo que pide la ficha. Se deja 0.50.", "confianza": "MEDIDO (ficha)" },
+      { "rasgo": "cola", "ficha": "2-5 cm", "modelo_antes": "1.2 cm", "modelo_ahora": "2.5 cm, grosor 0.30 del largo", "estado": "CORREGIDO", "confianza": "MEDIDO (ficha)" },
+      { "rasgo": "colmillos", "ficha": "rectos, afilados, hacia abajo", "modelo_antes": "NINGUNO: ConfigLOD::conColmillos existía pero ningún constructor los hacía", "modelo_ahora": "dos caninos superiores rectos y verticales, 3 cm visibles, base 0.9 cm, a un tercio de la punta de la boca, con el hueso de la CABEZA (no la mandíbula); marfil por vértice; solo LOD 0", "estado": "CORREGIDO", "confianza": "MEDIDO (forma y dirección) / ESTIMADO (cifras)" },
+      { "rasgo": "collar en V", "ficha": "blanco-amarillento, baja hacia los hombros", "modelo": "lo pinta la lámina (isla DORSAL, marca del collar en x≈552 px de la lámina) y llega a la malla por la UV del tronco; la banda geométrica (posCollarZ 0.135) sigue igual para el dibujo sin atlas", "estado": "BIEN (por textura)", "confianza": "MEDIDO (ficha)" },
+      { "rasgo": "glándula dorsal", "ficha": "almizcle en el dorso", "modelo": "posGlandulaZ -0.145 m; la lámina la pinta en (865,1020) px y el mapeo lineal de la isla DORSAL la predice en x=864 px (MEDIDO al calibrar)", "estado": "BIEN", "confianza": "MEDIDO" },
+      { "rasgo": "hocico móvil de cerdo, disco", "ficha": "sí", "modelo": "disco rinarial con fosas; isla DISCO de frente", "estado": "BIEN" }
+    ],
+    "mapa_de_texturas": {
+      "lamina": "Pecari tajacu texture map.webp, 2048x2048, islas con rótulo y rejilla de alambre dibujada",
+      "atlas": "resourcepacks/Modelos/Animales/Pecari/pecari_collar_atlas.png, 1024x1024 RGBA (escala 0.529 de la lámina); sin rejilla, sin rótulos, sin fondo gris, márgenes rellenos de 6 px",
+      "memoria": "DERIVADO: 1024x1024x4 B = 4 MB por atlas en GPU, 5.3 MB con mipmaps (x4/3). MEDIDO (test_pecari_atlas): UV de las 20 mallas de la especie 812 KB (las mallas, 930 KB).",
+      "volteo_al_cargar": "MEDIDO en el banco (2026-12-21, volcado del nivel 0 con glGetTexImage): el atlas subía VOLTEADO en vertical y cada UV caía en otra isla (el animal salía gris oscuro liso, sin collar ni hocico). Causa: el césped 3D deja puesto stbi_set_flip_vertically_on_load_thread(1) en el hilo principal y en stb_image eso manda sobre el setter global. texturaPecari (main.cpp) usa ahora el setter del hilo (0 para cargar, se deja en 1), como el césped. Ojo: los demás cargadores que usan el setter global con false después del césped tienen el mismo problema latente (no tocados).",
+      "como_se_mapea": {
+        "TRONCO y CRIN": "mitad superior del anillo -> isla DORSAL (vista desde arriba, línea media y=1020); mitad inferior -> VENTRAL. A lo largo del cuerpo, tramos lineales entre marcas: punta del hocico, orejas, collar, glándula, grupa.",
+        "CABEZA": "abanico alrededor del morro pintado: el ángulo del anillo va al ángulo alrededor del centro del morro y la distancia al disco al radio; calibrado para que el ojo de la malla caiga sobre el ojo pintado (test).",
+        "DISCO / FOSAS": "isla DISCO de frente; las fosas de la malla a las fosas pintadas.",
+        "BOCA": "isla LABIOS de lado.",
+        "PATAS, OREJAS, COLA": "perfil de la isla en 64 filas: la altura del vértice va a la fila y el ángulo del anillo a lo ancho de esa fila.",
+        "PEZUNAS": "isla PEZUNA de frente.",
+        "COLMILLOS": "sin atlas: marfil por vértice (la lámina no los pinta)."
+      },
+      "uv_por_esquina": "Una UV por ESQUINA de triángulo, no por vértice: el vértice de la costura del anillo es de dos islas. Así no se duplica ningún vértice y heridas, músculos y pesos (que van por índice de vértice) no cambian.",
+      "pelo": "Las cerdas procedurales (PecariPelo) siguen dando volumen y toman el color de la lámina en su raíz."
+    }
   },
 
   "lagunas_declaradas": [

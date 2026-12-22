@@ -488,7 +488,7 @@ inline float envolverAngulo(float a) {
     while (a < -PI_F) a += 2.0f * PI_F;
     return a;
 }
-inline bool vuela(Estado e) { return e != PERCHADO && e != TORPOR; }
+inline bool vuela(Estado e) { return estadoDeVuelo(e); }   // INCUBANDO: posada en el nido
 
 // Frecuencia de aleteo REAL en cernido de esta ave (Hz).
 inline float aleteoBaseHz(const Especie& E, bool macho) {
@@ -564,7 +564,7 @@ inline void animar(Ave& a, const Especie& E, float dt) {
     // ---- la malla, con histeresis en vuelo ----
     Pose pz;
     if (!fly) pz = poseDe(e);
-    else if (e == ESTACIONARIO || e == RETROCESO) pz = P_ESTACIONARIO;
+    else if (e == ESTACIONARIO || e == RETROCESO || e == BANO) pz = P_ESTACIONARIO;
     else if (n.pose == P_ESTACIONARIO) pz = s > 0.45f ? P_DIRECCIONAL : P_ESTACIONARIO;
     else if (n.pose == P_DIRECCIONAL) pz = s < 0.20f ? P_ESTACIONARIO : P_DIRECCIONAL;
     else pz = s > 0.30f ? P_DIRECCIONAL : P_ESTACIONARIO;
@@ -644,8 +644,19 @@ inline void animar(Ave& a, const Especie& E, float dt) {
         ahu = P.ahuecadoMalla[P_TORPOR] * (1.0f + 0.02f * std::sin(2.0f * PI_F * n.respira));
         wAhu = 1.2f;
         pat = 1.0f; al = 0.0f;
+    } else if (a.dormido) {
+        // DORMIDO (2026-12-17): de noche, normotermico. Quieto, algo esponjado
+        // y con la cabeza recogida; ni vigila, ni llama, ni se acicala
+        // (ESTIMADO, a medio camino de la malla de torpor).
+        cab = P.cabeceoMalla[P_PERCHADO];
+        cabz = 0.5f * (P.cabezaMalla[P_PERCHADO] + P.cabezaMalla[P_TORPOR]);
+        pat = 1.0f; al = 0.0f;
+        n.respira += dt * P.respiraHz * 0.7f;
+        ahu = 1.0f + 0.4f * (P.ahuecadoMalla[P_TORPOR] - 1.0f) + 0.008f * std::sin(2.0f * PI_F * n.respira);
+        wAhu = 1.5f;
+        n.gesto = Gesto::NINGUNO;
     } else {
-        // POSADO
+        // POSADO (y la hembra en el nido: INCUBANDO)
         cab = P.cabeceoMalla[P_PERCHADO];
         cabz = P.cabezaMalla[P_PERCHADO];
         pat = 1.0f; al = 0.0f;
@@ -668,7 +679,9 @@ inline void animar(Ave& a, const Especie& E, float dt) {
         // Gestos: acicalarse, estirar un ala, sacudir las plumas.
         if (n.gesto == Gesto::NINGUNO && n.tEnEstado > 1.5f) {
             n.tGestoProx -= dt;
-            const float total = P.acicalaPorMin + P.estiraPorMin + P.sacudePorMin;
+            // Mojada (lluvia o bano): se sacude mucho mas (ESTIMADO, x6).
+            const float sacude = P.sacudePorMin * (a.mojado ? 6.0f : 1.0f);
+            const float total = P.acicalaPorMin + P.estiraPorMin + sacude;
             if (n.tGestoProx <= 0.0f && total > 0.0f) {
                 const float r = r01(n) * total;
                 n.gesto = r < P.acicalaPorMin ? Gesto::ACICALAR : (r < P.acicalaPorMin + P.estiraPorMin ? Gesto::ESTIRAR_ALA : Gesto::SACUDIR);
@@ -982,7 +995,7 @@ struct Oyente {
 // Volumen del zumbido segun lo que hace (ESTIMADO): mas fuerte al acelerar.
 inline float factorZumbido(Estado e) {
     switch (e) {
-        case ESTACIONARIO: case RETROCESO: return 1.0f;
+        case ESTACIONARIO: case RETROCESO: case BANO: return 1.0f;
         case DIRECCIONAL: return 0.8f;
         case PERSECUCION: case HUIDA: case CAZA: return 1.15f;
         case CORTEJO: return 1.25f;

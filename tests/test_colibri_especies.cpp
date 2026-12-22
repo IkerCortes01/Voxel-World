@@ -7,6 +7,7 @@
 #include "fauna/ColibriGargantaRubi.h"
 #include "../AI simulator/Mamiferos/Colibris/ColibriGargantaRubiModelo3D.h"
 
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iterator>
@@ -57,6 +58,18 @@ void prado(MundoPrueba& m, uint16_t especie) {
             const int d2 = x * x + z * z;
             if (d2 >= 18 * 18 && d2 <= 38 * 38) m.flor(x, z, especie);
         }
+}
+// LA POBLACION (2026-12-17): los colibries ya no aparecen y desaparecen
+// alrededor del jugador: cada celda de 64x64 se SIEMBRA una vez segun sus flores
+// y su bioma, y desde ahi viven. Se cuenta la poblacion de varios mundos nuevos
+// (semillas distintas) recien sembrados alrededor del jugador.
+template <class Mun, class F> void censar(const Mun& m, float dia, int semillas, F&& cada) {
+    for (int k = 0; k < semillas; ++k) {
+        C::Mundo w; w.diaDelAno = dia; w.rng = (0x9E3779B9u * (uint32_t)(k + 1)) | 1u;
+        for (int i = 0; i < 150; ++i) w.actualizar(0.1f, m, 10.0f, 0.0f, 11.0f, 0.0f);
+        for (const C::Ave& a : w.aves) cada(a);
+        for (const C::Ave& a : w.lejos) cada(a);
+    }
 }
 } // namespace
 
@@ -144,52 +157,56 @@ TEST_CASE("Garganta rubi: la migracion sigue el calendario (invernante en Mexico
     CHECK(C::presencia(C::especieDe(0), 181.0f) == 1.0f);
     // El mundo nuevo empieza en invierno.
     CHECK(C::presencia(e, C::diaDelAnoDeJuego(0.0)) == doctest::Approx(1.0f));
-    CHECK(C::diaDelAnoDeJuego(365.0 + 10.0) == doctest::Approx(C::diaDelAnoDeJuego(10.0)));
+    // El calendario va x8 (FACTOR_DEMOGRAFICO): un ano = 365/8 dias de juego.
+    CHECK(C::diaDelAnoDeJuego(C::DIAS_ANO_JUEGO + 10.0) == doctest::Approx(C::diaDelAnoDeJuego(10.0)).epsilon(1e-4));
+    CHECK(C::diaDelAnoDeJuego(1.0) == doctest::Approx(std::fmod(C::DIA_INICIAL + 8.0, 365.0)));
 }
 
-TEST_CASE("Colibries: reglas de aparicion por estacion, habitat y flores") {
+TEST_CASE("Colibries: reglas de poblacion por estacion, habitat y flores") {
     auto contar = [](float dia, int bioma, bool flores) {
         MundoPrueba m; m.biomaFijo = bioma;
         if (flores) prado(m, Compuesto::Flor::NOCHEBUENA);
-        C::Mundo w; w.diaDelAno = dia;
         int rubi = 0, otros = 0;
-        for (int i = 0; i < 4000; ++i) {
-            w.actualizar(0.1f, m, 10.0f, 0.0f, 11.0f, 0.0f);
-            // se vacia de vez en cuando para que el generador siga trabajando
-            if (i % 200 == 199) {
-                for (const C::Ave& a : w.aves) (a.especie == (uint8_t)C::ID_GARGANTA_RUBI ? rubi : otros)++;
-                w.aves.clear();
-            }
-        }
+        censar(m, dia, 12, [&](const C::Ave& a) { (a.especie == (uint8_t)C::ID_GARGANTA_RUBI ? rubi : otros)++; });
         return std::pair<int, int>(rubi, otros);
     };
-    // Invierno, bosque, con flores: salen los dos.
+    // Invierno, bosque, con flores: hay de los dos.
     auto inv = contar(14.0f, TerrainGen::BIOME_FOREST, true);
     CHECK(inv.first > 0);
     CHECK(inv.second > 0);
-    // Verano: ningun garganta rubi (esta anidando en Norteamerica).
+    // Verano: ningun garganta rubi en Mexico (esta anidando en Norteamerica).
     auto ver = contar(181.0f, TerrainGen::BIOME_FOREST, true);
     CHECK(ver.first == 0);
     CHECK(ver.second > 0);
     // Pinar alto: fuera de su habitat.
     auto pin = contar(14.0f, TerrainGen::BIOME_OCOTAL_BLANCO, true);
     CHECK(pin.first == 0);
-    // Sin flores no aparece NINGUN colibri (regla dura).
+    // Sin flores no hay NINGUN colibri (regla dura).
     auto sin = contar(14.0f, TerrainGen::BIOME_FOREST, false);
     CHECK(sin.first == 0);
     CHECK(sin.second == 0);
 }
 
-TEST_CASE("Colibries: de noche no aparecen y los de la tabla salen con su sexo") {
+TEST_CASE("Colibries: de noche duermen (no desaparecen) y los hay de los dos sexos") {
     MundoPrueba m; prado(m, Compuesto::Flor::DALIA); m.biomaFijo = TerrainGen::BIOME_PLAINS;
     C::Mundo w; w.diaDelAno = 14.0f;
     for (int i = 0; i < 300; ++i) w.actualizar(0.1f, m, 23.0f, 0.0f, 11.0f, 0.0f);
-    CHECK(w.aves.empty());
-    int machos = 0, hembras = 0;
-    for (int i = 0; i < 6000; ++i) {
-        w.actualizar(0.1f, m, 10.0f, 0.0f, 11.0f, 0.0f);
-        if (i % 100 == 99) { for (const C::Ave& a : w.aves) (a.macho ? machos : hembras)++; w.aves.clear(); }
+    REQUIRE_FALSE(w.aves.empty());
+    for (const C::Ave& a : w.aves) {
+        CHECK_FALSE(C::estadoDeVuelo(a.estado));
+        CHECK((a.dormido || a.estado == C::TORPOR));
     }
+    // Al amanecer siguen siendo los mismos individuos: no se borran ni se crean.
+    std::map<uint32_t, int> antes;
+    for (const C::Ave& a : w.aves) antes[a.ident] = 1;
+    for (const C::Ave& a : w.lejos) antes[a.ident] = 1;
+    for (int i = 0; i < 600; ++i) w.actualizar(0.1f, m, 9.0f, 0.0f, 11.0f, 0.0f);
+    int siguen = 0;
+    for (const C::Ave& a : w.aves) siguen += antes.count(a.ident) ? 1 : 0;
+    for (const C::Ave& a : w.lejos) siguen += antes.count(a.ident) ? 1 : 0;
+    CHECK(siguen >= (int)antes.size() * 9 / 10);
+    int machos = 0, hembras = 0;
+    censar(m, 14.0f, 12, [&](const C::Ave& a) { (a.macho ? machos : hembras)++; });
     CHECK(machos > 0);
     CHECK(hembras > 0);
 }

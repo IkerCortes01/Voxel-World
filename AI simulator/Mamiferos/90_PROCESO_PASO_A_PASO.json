@@ -190,8 +190,8 @@
     "por_que": "Es el estándar de facto para documentar modelos basados en agentes en ecología. Adoptarlo hace que este modelo sea comparable con literatura científica en vez de ser una caja negra con formato inventado.",
     "reparto_entre_archivos": {
       "Overview_y_Design_concepts": "01_ARQUITECTURA_DEL_SISTEMA.json",
-      "Datos_de_entrada": "10_PECARI_BIOLOGIA.json",
-      "Submodelos": "11_PECARI_IA.json"
+      "Datos_de_entrada": "Pecaris/10_PECARI_BIOLOGIA.json",
+      "Submodelos": "Pecaris/11_PECARI_IA.json"
     }
   },
 
@@ -200,7 +200,7 @@
     "titulo": "Distinguir dato de invención, sin excepciones",
     "problema": "En cualquier modelo de simulación biológica hay parámetros medidos y parámetros inventados. Si no se distinguen, el modelo entero pierde credibilidad porque no se sabe qué parte creerse.",
     "solucion": "Escala de cinco niveles aplicada a TODO parámetro: MEDIDO, DERIVADO, INFERIDO, ESTIMADO, AUSENTE",
-    "regla_dura": "Si un comportamiento del juego depende de un parámetro ESTIMADO, eso debe poder verse de un vistazo. De ahí el archivo de trazabilidad (12_PECARI_TRAZABILIDAD.json).",
+    "regla_dura": "Si un comportamiento del juego depende de un parámetro ESTIMADO, eso debe poder verse de un vistazo. De ahí el archivo de trazabilidad (Pecaris/12_PECARI_TRAZABILIDAD.json).",
     "el_nivel_mas_importante": "AUSENTE. Declarar que la literatura NO tiene un dato es más valioso que rellenarlo con intuición: un hueco declarado es una invitación a mejorar el modelo; un hueco disimulado es una mentira que se propaga."
   },
 
@@ -209,7 +209,7 @@
     "titulo": "Ejecución del protocolo sobre el pecarí de collar",
     "metodo": "Dos investigaciones en paralelo: una sobre la etología y fisiología de Dicotyles tajacu, otra sobre el estado del arte en arquitecturas de IA para simulación de fauna.",
     "fuentes_priorizadas": "Journal of Mammalogy, Animal Behaviour, Theriogenology, General and Comparative Endocrinology, revistas mexicanas (Therya, Acta Zoológica Mexicana), CONABIO, IUCN, Animal Diversity Web, monografías Mammalian Species de la ASM",
-    "estado": "Resultados incorporados en 10_PECARI_BIOLOGIA.json con su nivel de confianza individual"
+    "estado": "Resultados incorporados en Pecaris/10_PECARI_BIOLOGIA.json con su nivel de confianza individual"
   },
 
   "paso_11_correcciones_impuestas_por_la_investigacion": {

@@ -125,5 +125,19 @@
     "Proporción de artrópodos en la dieta: AUSENTE.",
     "Lámina de la hembra: no entregada; se deriva del macho.",
     "Iridiscencia: el ángulo y la intensidad no están medidos; se modela su efecto cualitativo ('de lejos casi negro')."
-  ]
+  ],
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "masa_g": { "valor": "macho 3,3 / hembra ~3,1", "confianza": "MEDIDO (AnAge) / ESTIMADO (hembra algo menor)" },
+    "longevidad_maxima_anos": { "valor": 8.8, "confianza": "MEDIDO (AnAge)" },
+    "supervivencia_anual": { "valor": "machos 0,30, hembras 0,43", "confianza": "INFERIDO (las medidas del garganta rubi)" },
+    "temporada_de_nido": { "valor": "enero-agosto (dia 0-242)", "confianza": "MEDIDO" },
+    "huevos": { "valor": 2, "confianza": "MEDIDO" },
+    "incubacion_dias": { "valor": 17, "confianza": "MEDIDO" },
+    "pollo_dias": { "valor": "21-26", "confianza": "MEDIDO" },
+    "intentos_por_temporada": { "valor": 2, "confianza": "MEDIDO (norte del rango)" },
+    "altura_nido_m": { "valor": 1.1, "confianza": "MEDIDO" },
+    "exito_por_intento": { "valor": 0.26, "confianza": "MEDIDO (Nunez-Rosas et al. 2021)" }
+  }
 }

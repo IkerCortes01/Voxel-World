@@ -1,0 +1,74 @@
+{
+  "_meta": {
+    "titulo": "Pecarí de labios blancos (Tayassu pecari) — datos biológicos",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-17",
+    "pedido": "\"ahora añade otro, el Pecarí de labios blancos\" (con ficha y lámina 'Pecarí de labios blancos texture map.webp').",
+    "regla": "Cada dato lleva confianza: MEDIDO / DERIVADO / INFERIDO / ESTIMADO / AUSENTE. 'MEDIDO (ficha)' = dato de la ficha que dio el usuario; no se ha contrastado aquí con la fuente primaria.",
+    "relacion": "Es la segunda especie del motor del pecarí (10_ a 14_ son del de collar). Comparte código: ver 16_TAYASSU_IA.json."
+  },
+
+  "identidad": {
+    "nombre_cientifico": "Tayassu pecari",
+    "familia": "Tayassuidae",
+    "nombres_comunes": ["pecarí de labios blancos", "senso", "jabalí labiado"],
+    "confianza": "MEDIDO (ficha)"
+  },
+
+  "morfologia": {
+    "longitud_cabeza_cuerpo_m": { "min": 0.90, "max": 1.30, "maximo_reportado": 1.39, "confianza": "MEDIDO (ficha)" },
+    "altura_cruz_m": { "min": 0.50, "max": 0.60, "confianza": "MEDIDO (ficha)" },
+    "masa_kg": { "min": 25, "max": 45, "confianza": "MEDIDO (ficha)" },
+    "cuerpo": { "valor": "compacto, en forma de barril, cuello corto", "confianza": "MEDIDO (ficha)" },
+    "pelaje": { "valor": "largo en el dorso; negro, grisáceo o pardo oscuro", "confianza": "MEDIDO (ficha)" },
+    "marca_diagnostica": { "valor": "barbilla, comisuras de los labios y parte de las mejillas BLANCAS; sin collar", "confianza": "MEDIDO (ficha)" },
+    "cabeza": { "valor": "triangular, de perfil plano; orejas ovales y erectas", "confianza": "MEDIDO (ficha)" },
+    "cola": { "valor": "vestigial", "cifra": "AUSENTE en la ficha", "confianza": "MEDIDO (ficha), cifra AUSENTE" },
+    "patas": { "valor": "delgadas, con pezuñas", "confianza": "MEDIDO (ficha)" },
+    "sentidos": { "vista": "pobre", "olfato": "excelente", "confianza": "MEDIDO (ficha)" }
+  },
+
+  "conducta": {
+    "actividad": {
+      "valor": "DIURNO",
+      "confianza": "MEDIDO (ficha)",
+      "discrepancia_declarada": "99_FUENTES.json cita a Falconi-Briones et al. (2022, Therya) con 'el contraste con T. pecari (nocturno)' en la Selva Lacandona. Se sigue la ficha del usuario (diurno) y se deja la discrepancia escrita. El código decía NOCTURNO en un comentario (PecariAnatomia.h); se corrigió."
+    },
+    "sociabilidad": { "valor": "muy social: grupos de decenas a cientos", "confianza": "MEDIDO (ficha)" },
+    "desplazamiento_diario_km": { "valor": 10, "nota": "hasta ~10 km/día", "confianza": "MEDIDO (ficha)" },
+    "territorialidad": { "valor": "más territorial y defensivo que el pecarí de collar", "confianza": "MEDIDO (ficha)" },
+    "defensa_en_grupo": { "valor": "en grupo vocaliza fuerte y ahuyenta a depredadores grandes como el jaguar", "confianza": "MEDIDO (ficha)" },
+    "castaneteo": { "valor": "castañeteo de dientes como amenaza (común a la familia)", "confianza": "INFERIDO (del de collar, 13_PECARI_ANATOMIA.json)" }
+  },
+
+  "dieta": {
+    "valor": "principalmente frugívoro: frutos caídos, semillas, plantas; también hojas, corteza, hongos, invertebrados y pequeños vertebrados",
+    "confianza": "MEDIDO (ficha)"
+  },
+
+  "habitat_y_distribucion": {
+    "habitat": { "valor": "selva tropical húmeda y subhúmeda bien conservada", "confianza": "MEDIDO (ficha)" },
+    "mexico": {
+      "valor": "remanentes en Campeche, Chiapas, Quintana Roo, Yucatán, Oaxaca y Veracruz; más del 80% del área histórica perdida",
+      "confianza": "MEDIDO (ficha)"
+    },
+    "bioma_del_juego": {
+      "valor": "BIOME_FOREST",
+      "nota": "src/terrain/BiomeTypes.h no tiene 'selva húmeda'. El más cercano es BIOME_FOREST (bosque). Los ocotales (pino) se EXCLUYEN: la ficha dice selva, no pinar de montaña.",
+      "confianza": "DECISIÓN DE JUEGO"
+    }
+  },
+
+  "conservacion": {
+    "UICN": { "valor": "Vulnerable", "confianza": "MEDIDO (ficha)" },
+    "NOM_059_SEMARNAT_2010": { "valor": "En peligro de extinción", "confianza": "MEDIDO (ficha)" },
+    "consecuencia_en_el_juego": "MUY ESCASO: ver 17_TAYASSU_TRAZABILIDAD.json (rareza)."
+  },
+
+  "lagunas_declaradas": [
+    { "laguna": "Longitud de la cola en cm", "estado": "AUSENTE en la ficha", "uso": "Se usa 2 cm (ESTIMADO, 'vestigial')" },
+    { "laguna": "Masa al nacer y curva de crecimiento", "estado": "AUSENTE", "uso": "Se reutiliza la alometría del de collar (Especies::aplicarEdad)" },
+    { "laguna": "Gestación y camada", "estado": "AUSENTE en la ficha", "uso": "El motor no simula reproducción de esta especie" }
+  ]
+}

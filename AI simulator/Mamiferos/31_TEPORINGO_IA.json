@@ -19,7 +19,7 @@
   },
 
   "escala_temporal": {
-    "decision": "Se HEREDA sin cambios la escala de 11_PECARI_IA.json: factor de reloj 60 (1 día de juego = 24 min reales) y factor de compresión biológica 8. El factor debe ser único y global; este archivo no define otro.",
+    "decision": "Se HEREDA sin cambios la escala de Pecaris/11_PECARI_IA.json: factor de reloj 60 (1 día de juego = 24 min reales) y factor de compresión biológica 8. El factor debe ser único y global; este archivo no define otro.",
     "consecuencias": [
       { "proceso": "Gestación", "real": "39.8 días", "en_juego": "~5 días de juego (~2 h reales)" },
       { "proceso": "Estancia en el nido", "real": "14 días", "en_juego": "~1.75 días de juego (~42 min reales)" },
@@ -248,7 +248,7 @@
     },
     "acoplamiento_con_el_clima": { "regla": "La fecundidad sigue al modulador estacional de lluvias", "confianza": "MEDIDO (pico en lluvias); ESTIMADO (magnitud)" },
     "aparicion_por_bioma": {
-      "nota": "Mapeo a los biomas que el motor ya define (los mismos nombres que usa 11_PECARI_IA.json).",
+      "nota": "Mapeo a los biomas que el motor ya define (los mismos nombres que usa Pecaris/11_PECARI_IA.json).",
       "_PRINCIPIO": "ESPECIALISTA DE HÁBITAT. Lo contrario del pecarí: aparece en muy pocos sitios y solo si hay zacatonal.",
       "reglas": [
         { "bioma_motor": "BIOME_MOUNTAINS", "densidad_relativa": 1.0, "condicion": "Solo en la franja equivalente a 2,800-4,250 m y con cobertura de pasto alto", "justificacion": "Bosque abierto de pino con zacatón y zacatonal subalpino", "confianza": "MEDIDO" },

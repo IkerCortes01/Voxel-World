@@ -47,7 +47,7 @@
 // TRAZABILIDAD
 // ----------------------------------------------------------------------------
 // Misma escala del AI simulator: MEDIDO / DERIVADO / INFERIDO / ESTIMADO.
-// Datos de AI simulator/Mamiferos/, con las fuentes citadas en cada bloque.
+// Datos de AI simulator/Mamiferos/Pecaris/, con las fuentes citadas en cada bloque.
 // ============================================================================
 
 namespace Fauna {
@@ -136,8 +136,11 @@ struct ParametrosPecari {
     float separacionOjo = 0.058f;  // ESTIMADO
 
     // --- COLA ---
-    // MEDIDO: 1.2 cm. Practicamente inexistente. NO darle cola de cerdo.
-    float largoCola     = 0.012f;
+    // CORREGIDO (2026-12-17): era 1.2 cm. La ficha del usuario dice 2-5 cm
+    // ("cola corta de 2-5 cm"; 13_PECARI_ANATOMIA.json, confianza MEDIDO-ficha).
+    // Se toma 2.5 cm, el extremo bajo del rango: sigue siendo minuscula y no
+    // es cola de cerdo. Su GROSOR ya no sale del largo (ver construirCola).
+    float largoCola     = 0.025f;
 
     // --- CRIN DORSAL ---
     // De la CORONILLA a la GRUPA. Se eriza al alarmarse y el animal parece
@@ -284,28 +287,38 @@ namespace Especies {
         return ParametrosPecari{};   // los valores por defecto
     }
 
-    // Tayassu pecari â€” pecari labiado.
+    // Tayassu pecari -- pecari de labios blancos. LA SEGUNDA ESPECIE DEL JUEGO
+    // (2026-12-17). PEDIDO: "ahora anade otro, el Pecari de labios blancos".
     //
-    // ADVERTENCIA: es OTRA ESPECIE, no una variante. Manadas de 25-100+,
-    // NOCTURNO en vez de diurno, y comportamiento muy distinto. Se incluye
-    // solo para demostrar que la arquitectura admite variacion; su IA NO debe
-    // reutilizar la del pecari de collar.
+    // Es OTRA ESPECIE, no una variante: misma malla procedural, otras medidas
+    // y otro atlas (pecari_labios_blancos_atlas.png). Su tabla de datos (manada,
+    // bioma, rareza, defensa) esta en PecariEspecies.h; aqui solo el cuerpo.
+    //
+    // CORREGIDO: este comentario decia "NOCTURNO en vez de diurno". La ficha
+    // del usuario y la literatura dicen DIURNO (AI simulator/Mamiferos/Pecaris/
+    // 15_TAYASSU_BIOLOGIA.json). Ver 18_TAYASSU_ANATOMIA.json.
+    //
+    // MEDIDO (ficha): 90-130 cm de cabeza-cuerpo (hasta ~139), 50-60 cm a la
+    // cruz, 25-45 kg. Se toma el CENTRO de cada rango: 1.10 m y 0.55 m.
+    // Cuerpo compacto de barril y cuello corto: torso mas ancho y alto que el
+    // de collar y cuello 0.10 en vez de 0.12 (ESTIMADO, proporcion de la ficha).
+    // Cola vestigial: 0.020 (ESTIMADO; "vestigial", sin cifra).
     inline ParametrosPecari pecariLabiado() {
         ParametrosPecari p;
-        p.largoCuerpo = 1.05f;      // algo mayor
-        p.alturaCruz  = 0.50f;
-        p.anchoTorso  = 0.30f;
+        p.largoCuerpo = 1.10f;      // MEDIDO: centro de 90-130 cm
+        p.alturaCruz  = 0.55f;      // MEDIDO: centro de 50-60 cm
+        p.anchoTorso  = 0.30f;      // ESTIMADO: "barril compacto"
         p.altoTorso   = 0.34f;
-        // Sin collar: tiene una mancha blanca en el LABIO, de ahi el nombre.
+        p.largoCuello = 0.10f;      // ESTIMADO: "cuello corto"
+        p.largoCola   = 0.020f;     // ESTIMADO: "cola vestigial"
+        // Sin collar: el blanco esta en la BARBILLA y las comisuras (lo pinta el
+        // atlas). Esto queda para el dibujo sin atlas (VOXELWORLD_PECARI_SIN_ATLAS).
         p.colorCollar[0] = 0.82f; p.colorCollar[1] = 0.80f; p.colorCollar[2] = 0.74f;
         p.anchoCollar = 0.010f;     // casi inexistente en el hombro
-        // Se reajusta al oscurecer el pelaje del de collar: este valor era
-        // 0.205, MAS CLARO que el nuevo colorBase del de collar (0.088). Como
-        // existe precisamente para que las dos especies no se confundan, tiene
-        // que seguir siendo relativamente mas claro, no absolutamente.
-        p.colorBase[0] = 0.128f; p.colorBase[1] = 0.119f; p.colorBase[2] = 0.112f;
+        // MEDIDO (ficha): pelaje negro a pardo oscuro, largo en el dorso.
+        p.colorBase[0] = 0.070f; p.colorBase[1] = 0.062f; p.colorBase[2] = 0.058f;
         // Tampoco tiene la crin clara del de collar: su rasgo es el labio.
-        p.colorCrin[0] = 0.180f; p.colorCrin[1] = 0.172f; p.colorCrin[2] = 0.166f;
+        p.colorCrin[0] = 0.110f; p.colorCrin[1] = 0.100f; p.colorCrin[2] = 0.094f;
         return p;
     }
 
@@ -411,6 +424,27 @@ inline GeometriaCara CaraDe(const ParametrosPecari& p) {
     return g;
 }
 
+// ----------------------------------------------------------------------------
+// ⭐ DE QUE TUBO SALE CADA VERTICE (2026-12-17, para el atlas)
+// ----------------------------------------------------------------------------
+// Va en VerticeAnimal::pieza. PecariTextura.h decide con esto a que isla de la
+// lamina va cada triangulo. DERECHA/IZQUIERDA son las del ANIMAL: mira a +Z con
+// +Y arriba, asi que su derecha es -X.
+enum PiezaPecari : uint8_t {
+    PIEZA_NINGUNA = 0,
+    PIEZA_TRONCO,
+    PIEZA_CABEZA,        // cuello + cabeza + hocico: un solo tubo
+    PIEZA_PATA_DEL_DER, PIEZA_PATA_DEL_IZQ, PIEZA_PATA_TRA_DER, PIEZA_PATA_TRA_IZQ,
+    PIEZA_PEZUNA,
+    PIEZA_COLA,
+    PIEZA_OREJA_DER, PIEZA_OREJA_IZQ,
+    PIEZA_OJO,           // globo, pupila, orbita y parpado
+    PIEZA_BOCA,
+    PIEZA_NARIZ,         // las fosas
+    PIEZA_CRIN,
+    PIEZA_COLMILLO       // 2026-12-17: los colmillos (sin atlas: marfil por vertice)
+};
+
 struct ConfigLOD {
     int   ladosCuerpo;      // vertices por anillo del tronco
     int   seccionesCuerpo;  // anillos a lo largo del tronco
@@ -478,16 +512,56 @@ public:
         malla.limpiar();
         const ConfigLOD cfg = configDeLOD(lod);
 
-        construirTronco(malla, p, cfg);
-        construirCuelloYCabeza(malla, p, cfg);
-        construirPatas(malla, p, cfg);
-        construirCola(malla, p, cfg);
-        if (cfg.conOrejas)  construirOrejas(malla, p, cfg);
-        if (cfg.conOjos)    construirOjos(malla, p, cfg);
-        if (cfg.conCrin)    construirCrin(malla, p, cfg);
+        // Cada constructor deja su pieza marcada (VerticeAnimal::pieza): el
+        // atlas la necesita para saber a que isla de la lamina va cada parte.
+        // Se marca aqui, entre llamada y llamada, y no dentro de cada una:
+        // asi ningun constructor nuevo puede olvidarla sin que se note.
+        size_t desde = malla.vertices.size();
+        auto marcar = [&](uint8_t pieza) {
+            GeneradorMalla::marcarPieza(malla, desde, pieza);
+            desde = malla.vertices.size();
+        };
+        construirTronco(malla, p, cfg);         marcar(PIEZA_TRONCO);
+        construirCuelloYCabeza(malla, p, cfg);  marcar(PIEZA_CABEZA);
+        {
+            // Cuatro patas y sus pezunas en una llamada: se reparten por donde
+            // estan (lado por X, delante/detras por Z).
+            const size_t d0 = desde;
+            construirPatas(malla, p, cfg);
+            const float zMedio = (p.patasDelanteZ + p.patasTraseraZ) * 0.5f;
+            for (size_t i = d0; i < malla.vertices.size(); ++i) {
+                VerticeAnimal& v = malla.vertices[i];
+                if (v.zona == ZonaCuerpo::PEZUNA) { v.pieza = PIEZA_PEZUNA; continue; }
+                const bool delante = v.pos.z > zMedio, derecha = v.pos.x < 0.0f;
+                v.pieza = delante ? (derecha ? PIEZA_PATA_DEL_DER : PIEZA_PATA_DEL_IZQ)
+                                  : (derecha ? PIEZA_PATA_TRA_DER : PIEZA_PATA_TRA_IZQ);
+            }
+            desde = malla.vertices.size();
+        }
+        construirCola(malla, p, cfg);           marcar(PIEZA_COLA);
+        if (cfg.conOrejas) {
+            const size_t d0 = desde;
+            construirOrejas(malla, p, cfg);
+            for (size_t i = d0; i < malla.vertices.size(); ++i)
+                malla.vertices[i].pieza = malla.vertices[i].pos.x < 0.0f ? PIEZA_OREJA_DER : PIEZA_OREJA_IZQ;
+            desde = malla.vertices.size();
+        }
+        if (cfg.conOjos) {
+            const size_t d0 = desde;
+            construirOjos(malla, p, cfg);       // ojos, orbitas, parpados y la boca
+            for (size_t i = d0; i < malla.vertices.size(); ++i)
+                malla.vertices[i].pieza = malla.vertices[i].zona == ZonaCuerpo::BOCA ? PIEZA_BOCA : PIEZA_OJO;
+            desde = malla.vertices.size();
+        }
+        if (cfg.conCrin)    { construirCrin(malla, p, cfg);  marcar(PIEZA_CRIN); }
         // Las fosas nasales van con el mismo presupuesto que los ojos: son
         // detalle de cara, y se ven o no se ven juntos.
-        if (cfg.conOjos)    construirNariz(malla, p, cfg);
+        if (cfg.conOjos)    { construirNariz(malla, p, cfg); marcar(PIEZA_NARIZ); }
+
+        // Los colmillos, los ULTIMOS: sus triangulos quedan al final de los
+        // indices y el dibujo los pinta sin atlas (MallaAnimal::finAtlas).
+        malla.finAtlas = malla.indices.size();
+        if (cfg.conColmillos) { construirColmillos(malla, p, cfg); marcar(PIEZA_COLMILLO); }
 
         // Normales suaves: es lo que convierte los triangulos en una
         // superficie continua bajo el sombreado Gouraud del pipeline fijo.
@@ -1108,8 +1182,10 @@ private:
 
         a.z = -largoTronco * 0.52f;
         a.centroY = ejeY + p.altoTorso * 0.32f;
-        a.radioX = p.largoCola * 0.55f;
-        a.radioY = p.largoCola * 0.55f;
+        // 0.30 del largo: con 2.5 cm da 1.5 cm de grosor, el de antes (0.55 de
+        // 1.2 cm = 1.3 cm). Asi alargarla no la convierte en un munon gordo.
+        a.radioX = p.largoCola * 0.30f;
+        a.radioY = p.largoCola * 0.30f;
         a.zonaLomo = a.zonaFlanco = a.zonaVientre = ZonaCuerpo::COLA;
 
         b = a;
@@ -1570,6 +1646,53 @@ private:
     }
 
     // ------------------------------------------------------------------------
+    // ⭐ LOS COLMILLOS (2026-12-17)
+    // ------------------------------------------------------------------------
+    // PEDIDO (ficha): "colmillos rectos, afilados, hacia abajo". La cabecera de
+    // este archivo ya lo exigia (punto 6) y ConfigLOD tenia `conColmillos`, pero
+    // NINGUN constructor los hacia: el pecari no tenia colmillos. Se anaden.
+    //
+    // Los caninos SUPERIORES: rectos y verticales (no curvados hacia arriba
+    // como los del jabali), asoman bajo el labio a ambos lados del hocico, a
+    // un tercio de la punta de la boca. Largo visible 3 cm, base 0.9 cm.
+    // ESTIMADO (las cifras; 13_PECARI_ANATOMIA.json da el canino entero, con
+    // la raiz, no lo que asoma) / MEDIDO (que son rectos y hacia abajo).
+    // Solo en LOD 0: a mas distancia son menos de un pixel.
+    static void construirColmillos(MallaAnimal& malla,
+                                   const ParametrosPecari& p,
+                                   const ConfigLOD& cfg) {
+        const GeometriaCara cara = CaraDe(p);
+        const float esc  = p.largoCuerpo / 0.95f;          // crece con el animal
+        const float largo = 0.030f * esc;
+        const float rBase = 0.0045f * esc;
+        const float zC = cara.zPuntaBoca - (cara.zPuntaBoca - cara.zMandibula) * 0.30f;
+        const float xC = p.anchoHocico * 0.40f;
+        for (int lado = 0; lado < 2; ++lado) {
+            const float sx = (lado == 0) ? -1.0f : 1.0f;
+            // El tubo se cose a lo largo de -Z y luego se pone de pie (rotarX):
+            // asi la punta mira hacia ABAJO.
+            std::vector<SeccionCuerpo> secs;
+            SeccionCuerpo a;
+            a.z = 0.0f; a.radioX = rBase; a.radioY = rBase * 0.85f; a.centroY = 0.0f;
+            a.zonaLomo = a.zonaFlanco = a.zonaVientre = ZonaCuerpo::COLMILLO;
+            SeccionCuerpo b = a;
+            b.z = -largo * 0.6f; b.radioX = rBase * 0.70f; b.radioY = rBase * 0.60f;
+            SeccionCuerpo c = a;
+            c.z = -largo; c.radioX = rBase * 0.12f; c.radioY = rBase * 0.12f;
+            secs.push_back(a); secs.push_back(b); secs.push_back(c);
+            const size_t base = malla.vertices.size();
+            GeneradorMalla::coserTubo(malla, secs, cfg.ladosPata > 6 ? 6 : cfg.ladosPata,
+                                      p.semilla, true, true);
+            GeneradorMalla::rotarX(malla, base, -1.5707963f, V3(0.0f, 0.0f, 0.0f));
+            // Arranca un poco por encima de la comisura (metido en el labio)
+            // para que no se vea su base suelta.
+            GeneradorMalla::transformar(malla, base,
+                V3(sx * xC, cara.yBoca + largo * 0.30f, zC));
+            GeneradorMalla::marcarZona(malla, base, ZonaCuerpo::COLMILLO, 0.0f);
+        }
+    }
+
+    // ------------------------------------------------------------------------
     // LA CRIN DORSAL
     // ------------------------------------------------------------------------
     // De la CORONILLA a la GRUPA â€” no solo el lomo. Es un detalle que casi
@@ -1705,6 +1828,12 @@ private:
                 case ZonaCuerpo::BOCA: {
                     static const float BOCA[3] = { 0.30f, 0.09f, 0.09f };
                     c = BOCA;
+                    break;
+                }
+                case ZonaCuerpo::COLMILLO: {
+                    // Marfil algo sucio: el canino de un animal de monte, no un diente pulido.
+                    static const float MARFIL[3] = { 0.80f, 0.76f, 0.64f };
+                    c = MARFIL;
                     break;
                 }
                 default:                  c = p.colorBase;    break;

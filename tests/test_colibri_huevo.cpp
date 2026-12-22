@@ -57,7 +57,7 @@ TEST_CASE("Huevo de colibri: ids nuevos al FINAL del enum, sin mover nada") {
     CHECK((int)BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI == (int)BLOCK_GRANIZO_L7 + 1);
     CHECK((int)BLOCK_HUEVO_COLIBRI_PICO_ANCHO == (int)BLOCK_GRANIZO_L7 + 2);
     CHECK((int)BLOCK_HUEVO_COLIBRI_BERILO == (int)BLOCK_GRANIZO_L7 + 3);
-    CHECK((int)BLOCK_TYPE_MAX == (int)BLOCK_HUEVO_COLIBRI_BERILO);
+    CHECK((int)BLOCK_TYPE_MAX >= (int)BLOCK_HUEVO_COLIBRI_BERILO);   // (despues vinieron los cadaveres)
     CHECK((int)BLOCK_HUEVO_PECARI == 286);                    // el del pecari no se movio
     // Fuera del bucle automatico del creativo: entran UNA vez, a mano.
     for (BlockType h : HUEVOS) CHECK((int)h > (int)BLOCK_LAST_PLACEABLE);

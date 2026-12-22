@@ -4,6 +4,7 @@
 #include "AnimalMalla.h"
 #include "PecariAnatomia.h"
 #include "PecariEsqueleto.h"   // pesos de hueso: se calculan al generar
+#include "PecariTextura.h"     // la UV del atlas: tambien al generar (2026-12-17)
 #include <cstdint>
 #include <cmath>
 #include <vector>
@@ -183,6 +184,12 @@ public:
         // calculan aqui --una vez por (especie, etapa, LOD)-- y no por frame
         // ni por animal: son los mismos para todos los que compartan la malla.
         CalcularPesosPecari(nueva.malla, p, nueva.pesos);
+
+        // La UV del atlas de su especie, por esquina (PecariTextura.h). Una vez
+        // por entrada, como los pesos. MEDIDO (test_pecari_atlas, /O1): LOD 0
+        // adulto 1,7-3,8 ms (segun la carga de la maquina), una sola vez; las UV de las 20 mallas de una especie
+        // ocupan 812 KB (las mallas, 930 KB).
+        CalcularUVPecari(nueva.malla, p, AtlasPecariDe(especie == EspecieAnimal::PECARI_LABIADO ? 1 : 0));
 
         nueva.valida = true;
 

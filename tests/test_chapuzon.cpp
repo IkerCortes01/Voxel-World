@@ -172,7 +172,9 @@ TEST_CASE("Chapuzon y agua: el juego lo usa (jugador, pecaries, items, bloques q
     CHECK(m.find("c.densidad = densidadDeItem(items[i].blockType);") != std::string::npos);
     // 2026-12-15: el ritmo de Minecraft (0,25 s) lo sustituye el pedido "debe ser cada
     // milisegundo": un paso por fotograma.
-    CHECK(m.find("static constexpr double VHFE_TICK_S = 1.0 / 120.0;") != std::string::npos);
+    // 2026-12-20, PEDIDO: "la velocidad de expancion del agua, aumentala un 250%": 3,5
+    // veces mas olas por segundo (120 -> 420).
+    CHECK(m.find("static constexpr double VHFE_TICK_S = 1.0 / 420.0;") != std::string::npos);
     CHECK(m.find("hechas += vhfe.tanda(m, VHFE_TANDA, acabada);") != std::string::npos);
     // La densidad en el mallador: la pared baja hasta lo alto de la capa.
     CHECK(m.find("return (std::max)(yFondoAgua, (float)wy + alturaDe(vecino));") != std::string::npos);

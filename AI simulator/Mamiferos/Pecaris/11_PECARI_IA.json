@@ -405,7 +405,7 @@
           "lo_que_NO_cambia": "Las densidades relativas por bioma siguen intactas: el bosque sigue teniendo el doble que el desierto. Se multiplica todo por igual, así que la estructura MEDIDA se conserva.",
 
           "coste_de_rendimiento": {
-            "_ATENCION": "×30 animales NO es gratis. El presupuesto declarado del sistema es ~2 ms/frame para TODA la fauna (01_ARQUITECTURA_DEL_SISTEMA.json).",
+            "_ATENCION": "×30 animales NO es gratis. El presupuesto declarado del sistema es ~2 ms/frame para TODA la fauna (../01_ARQUITECTURA_DEL_SISTEMA.json).",
             "cuantos_hay_de_verdad_cerca_del_jugador": "A 45 ind/km², un radio de simulación de 200 m (0.126 km²) contiene ~5.7 individuos; uno de 500 m (0.785 km²), ~35. La cifra que importa NO es la del mundo entero sino la de los que están en LOD alto.",
             "por_que_es_manejable": "La arquitectura ya tiene exactamente lo que hace falta: LOD 0-3 con histéresis, time-slicing, layout SoA y decaimiento perezoso. Con LOD_3 (estadístico, coste casi nulo) fuera del mundo cargado, el número global apenas influye en el coste por frame.",
             "donde_vigilar": "El spatial hash. Con 30 veces más agentes por celda, las consultas de vecindad se encarecen si el tamaño de celda se quedó calibrado para la densidad vieja. Conviene reducir el lado de celda para mantener ~8-15 agentes por celda, que es donde el hash rinde.",
@@ -454,6 +454,13 @@
         "regla_general": "Todo umbral expresado en individuos/km² debe escalarse por el multiplicador. Los expresados en PROPORCIONES (fracción de la manada, tasas per cápita) no se tocan."
       }
     }
+  },
+
+  "nota_2026_12_17_ficha_y_segunda_especie": {
+    "pedido": "La ficha del usuario (10_PECARI_BIOLOGIA.json, ficha_del_usuario_2026_12_17) y el pecarí de labios blancos.",
+    "regla": "La IA del pecarí de collar NO cambia: \"No cambies la IA del pecarí\".",
+    "lo_que_no_se_toco": "Tamaño de manada (4-15 por bioma; la ficha dice 6-20), actividad diurna, castañeteo (ya existía como gesto, PecariCara.h), dieta. Quedan como dato.",
+    "lo_que_se_anadio_al_motor_sin_tocar_esta_IA": "PecariAgente::especie y la tabla PecariEspecies.h. Para la especie 0 (esta) todo da lo mismo que antes: sesgo de audacia 0 y sus manadas salen de la misma consulta. La segunda especie se documenta en 16_TAYASSU_IA.json."
   },
 
   "conexiones_con_el_contenido_existente_del_motor": {

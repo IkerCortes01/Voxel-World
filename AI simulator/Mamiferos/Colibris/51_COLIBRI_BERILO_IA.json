@@ -48,5 +48,12 @@
     "En el bosque salen berilos de los dos sexos, también en verano (residente); en el pinar alto sale el berilo y no el garganta rubí (test).",
     "El modelo mide 8-10 cm y 10-13 cm de envergadura (static_assert en BeriloModelo3D.h).",
     "Se ve verde con alas y cola cobrizas y el pico de base rosada (fotos del banco: VOXELWORLD_BENCH_PIEZAS=H con VOXELWORLD_BENCH_COLIBRI=berilo)."
-  ]
+  ],
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "regla": "Hereda el modelo de 21_COLIBRI_IA.json ('vida'). Lo propio del berilo:",
+    "dominancia": { "valor": "x1,5 en el RHP contra otras especies: gana casi todas las contiendas por flores y perchas", "confianza": "MEDIDO (domina a la mayoria de los colibries con que coincide) / ESTIMADO (1,5)" },
+    "reproduccion": { "valor": "anida en Mexico de junio a octubre; sin animacion de cortejo propia (Cortejo NINGUNO), asi que la copula va por la regla del resumen (~1 al dia de juego en temporada con un macho cerca)", "confianza": "MEDIDO (temporada) / ESTIMADO (tasa)" }
+  }
 }

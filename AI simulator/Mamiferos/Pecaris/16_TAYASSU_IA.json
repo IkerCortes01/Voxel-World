@@ -1,0 +1,58 @@
+{
+  "_meta": {
+    "titulo": "Pecarí de labios blancos — de la biología a la simulación",
+    "version": "1.0",
+    "fecha": "2026-12-17",
+    "pedido": "\"segunda ESPECIE sobre el mismo motor de pecarí, sin duplicar código\" ... \"IA de manada mínima SOLO si el motor ya tiene parámetros para ello; si requiere IA nueva grande, documéntalo y dilo\".",
+    "regla": "Se dice qué usa el motor HOY y qué NO. Lo que no está implementado se marca PENDIENTE, sin disimulo."
+  },
+
+  "arquitectura": {
+    "un_solo_motor": "PecariAgente::especie (0 collar, 1 labios) y Ragdoll::especie. La misma IA (PecariEntidad/PecariMundo), la misma malla procedural con otros parámetros (Especies::pecariLabiado), el mismo ragdoll, heridas, músculos, pelo y dibujo. Solo cambian DATOS.",
+    "tabla_de_especie": "src/fauna/PecariEspecies.h (EspeciePecariDe): tamaños, masa, atlas, manada real y de juego, compacidad, recorrido diario, celda de rareza, sesgo de audacia, defensa en grupo, castañeteo, vocalización en grupo, estado UICN/NOM.",
+    "la_IA_del_de_collar_no_cambia": "Todo lo nuevo se aplica solo a especie 1; para la 0 el sesgo de audacia es 0 y sus manadas salen de la misma consulta de siempre (PecariSpawn::ConsultarManada)."
+  },
+
+  "que_usa_el_motor_hoy": {
+    "aparicion": {
+      "implementado": true,
+      "como": "PecariSpawn::ConsultarManadaLabios: Poisson determinista con semilla propia, celda 384 bloques (16 veces menos celdas que la del de collar), 35% de celdas con manada, solo BIOME_FOREST, pendiente <= 0.55, por debajo de la altitud típica del de collar.",
+      "confianza": "DECISIÓN DE JUEGO sobre dato MEDIDO (escasez)"
+    },
+    "manada_mas_grande_y_compacta": {
+      "implementado": "en la APARICIÓN",
+      "como": "18-30 miembros (de collar: 4-15) en un radio de 7 bloques (de collar: 8).",
+      "pendiente": "La cohesión en marcha (RADIO_COMODO_BLOQUES, RADIO_DEAMBULAR) es GLOBAL en PecariEntidad: hacerla por especie exige tocar la IA de manada. No se hizo."
+    },
+    "defensa_mas_fuerte": {
+      "implementado": true,
+      "como": "Sesgo de audacia +0.12 al nacer (PecariMundo::AudaciaDeEspecie). La IA existente ya usa la audacia para encarar (AUDACIA_ENCARA = 0.78) y para la distancia de huida (DistanciaHuida). MEDIDO (200 000 semillas, la misma fórmula del motor): encaran el 17,8% frente al 4,9% del de collar, y los demás huyen menos lejos.",
+      "confianza": "MEDIDO (que es más defensivo) / ESTIMADO (el +0.12)"
+    },
+    "recorrido_diario_10_km": {
+      "implementado": false,
+      "estado": "PENDIENTE",
+      "motivo": "El motor no tiene un parámetro de recorrido diario ni de ámbito por especie: el deambular es un radio global alrededor del centro de la manada. Hacer que la manada viaje ~10 km/día es IA nueva (rutas, memoria de frutales). Queda como dato en la tabla (recorridoDiarioKm)."
+    },
+    "defensa_coordinada_y_coro": {
+      "implementado": false,
+      "estado": "PENDIENTE",
+      "motivo": "El motor del pecarí no tiene mobbing coordinado ni sonidos de pecarí (PecariMundo: 'No hay vocalizaciones documentadas en esta especie'). defensaEnGrupo, castaneteo y vocalizacionGrupo quedan como DATOS en la tabla para cuando exista ese sistema."
+    },
+    "dieta_frugivora": { "implementado": false, "estado": "PENDIENTE", "motivo": "El motor no simula alimentación por especie." },
+    "actividad_diurna": { "implementado": "igual que el de collar (el motor no distingue día/noche por especie)" }
+  },
+
+  "tope_de_rendimiento": {
+    "dato_real": "decenas a cientos por grupo (MEDIDO, ficha)",
+    "limite_de_juego": "18-30 por manada",
+    "por_que": "Ver 17_TAYASSU_TRAZABILIDAD.json: coste MEDIDO por pecarí cercano. Una manada de cientos a la vista no cabe en el presupuesto de la UHD 620.",
+    "tope_global": "MundoPecaries::MAX_PECARIES = 4096 (sin cambios)"
+  },
+
+  "huevo_y_cadaver": {
+    "huevo": "BLOCK_HUEVO_PECARI_LABIOS (440, detrás de los cadáveres de colibrí 437-439): suelta un adulto; con SHIFT una manada de 18 (el mínimo de juego de su especie).",
+    "cadaver": "BLOCK_CADAVER_PECARI_LABIOS (441): se recoge del ragdoll de su especie y al tirarlo vuelve a ser ragdoll de su especie.",
+    "creativo": "Sección VARIOS, junto a los del de collar."
+  }
+}

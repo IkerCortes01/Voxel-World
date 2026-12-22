@@ -1,0 +1,51 @@
+{
+  "_meta": {
+    "titulo": "Pecarí de labios blancos (Tayassu pecari) — anatomía, malla y mapa de texturas",
+    "version": "1.0",
+    "fecha": "2026-12-17",
+    "pedido": "\"ahora añade otro, el Pecarí de labios blancos\" con la lámina 'Pecarí de labios blancos texture map.webp' (misma distribución de islas que la del de collar).",
+    "regla": "Cada número lleva confianza: MEDIDO / DERIVADO / INFERIDO / ESTIMADO / AUSENTE."
+  },
+
+  "como_se_relaciona": {
+    "malla": "NO hay malla propia: es la de ConstructorPecari (src/fauna/PecariAnatomia.h) con Especies::pecariLabiado(). Misma topología que la del de collar (mismos vértices e índices), así que esqueleto, pesos, músculos, heridas, ragdoll y pelo funcionan sin una línea nueva.",
+    "capas_internas": "INFERIDO del de collar (13_PECARI_ANATOMIA.json): misma familia, mismos tres dedos traseros, mismo estómago de cámaras. Escaladas con el cuerpo.",
+    "header": "TayassuModelo3D.h ata estas medidas a la ficha con static_assert."
+  },
+
+  "medidas_del_juego": {
+    "largo_cabeza_cuerpo_m": { "valor": 1.10, "rango_ficha": "0.90-1.30", "confianza": "DERIVADO (centro del rango MEDIDO)" },
+    "altura_cruz_m": { "valor": 0.55, "rango_ficha": "0.50-0.60", "confianza": "DERIVADO (centro del rango MEDIDO)" },
+    "ancho_torso_m": { "valor": 0.30, "de_collar": 0.27, "confianza": "ESTIMADO ('barril compacto')" },
+    "alto_torso_m": { "valor": 0.34, "de_collar": 0.29, "confianza": "ESTIMADO" },
+    "largo_cuello_m": { "valor": 0.10, "de_collar": 0.12, "confianza": "ESTIMADO ('cuello corto')" },
+    "largo_cola_m": { "valor": 0.020, "confianza": "ESTIMADO ('vestigial', sin cifra)" },
+    "masa_kg": { "rango_ficha": "25-45", "uso": "No se usa en la malla; el ragdoll es el mismo que el del de collar escalado con el cuerpo.", "confianza": "MEDIDO (ficha)" },
+    "colores_sin_atlas": "Solo para el dibujo sin atlas (VOXELWORLD_PECARI_SIN_ATLAS=1): base casi negra 0.070/0.062/0.058, crin 0.110/0.100/0.094."
+  },
+
+  "malla_MEDIDA": {
+    "LOD0": { "triangulos": 2916, "vertices": 1589, "nota": "con los dos colmillos (72 tri, 40 vert)" },
+    "LOD3_icono": { "triangulos": 422 },
+    "uv_por_especie_KB": 812,
+    "fuente": "test_pecari_atlas.cpp, 'coste MEDIDO de las UV'"
+  },
+
+  "mapa_de_texturas": {
+    "lamina": "Pecarí de labios blancos texture map.webp (2048x2048)",
+    "atlas": "resourcepacks/Modelos/Animales/Pecari/pecari_labios_blancos_atlas.png (1024x1024 RGBA, escala 0.527 de la lámina)",
+    "islas": "Las mismas que el de collar (src/fauna/PecariTextura.h): CABEZA (abanico alrededor del morro, con los ojos de la malla sobre los ojos pintados), DISCO, LABIOS (la boca; aquí lleva el blanco de las comisuras), OREJA_D/I, COLA, PEZUNA, DORSAL, VENTRAL, PATA_DD/DI/TD/TI, CERDAS.",
+    "rasgos_que_debe_leer": [
+      "pelaje negro a pardo oscuro, largo en el dorso",
+      "SIN collar claro",
+      "barbilla y comisuras blancas",
+      "pezuñas oscuras"
+    ],
+    "herramienta": "tools/pecari/ConstruirPecari.ps1 (la misma que la del de collar)"
+  },
+
+  "lagunas_declaradas": [
+    { "laguna": "Proporciones de cabeza, hocico y patas propias de T. pecari", "estado": "AUSENTE en la ficha", "uso": "Se heredan las del de collar (relativas al cuerpo)" },
+    { "laguna": "Pelo largo del dorso como volumen", "estado": "PARCIAL", "uso": "Lo pinta el atlas; el pelo procedural (PecariPelo) es el mismo que el del de collar, coloreado por la lámina" }
+  ]
+}

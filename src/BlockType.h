@@ -1068,7 +1068,24 @@ enum BlockType {
     // estos numeros.
     BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI,   // 434 Archilochus colubris
     BLOCK_HUEVO_COLIBRI_PICO_ANCHO,      // 435 Cynanthus latirostris
-    BLOCK_HUEVO_COLIBRI_BERILO           // 436 Saucerottia beryllina
+    BLOCK_HUEVO_COLIBRI_BERILO,          // 436 Saucerottia beryllina
+    // Los cadaveres de los colibries (2026-12-17, PEDIDO: "que puedan morir y
+    // tener cadaveres"): se recogen con F, como el del pecari, y al tirarlos
+    // (Q) vuelven a caer como cuerpo.
+    BLOCK_CADAVER_COLIBRI_GARGANTA_RUBI, // 437
+    BLOCK_CADAVER_COLIBRI_PICO_ANCHO,    // 438
+    BLOCK_CADAVER_COLIBRI_BERILO,         // 439
+
+    // ========================================================================
+    // ⭐ EL PECARI DE LABIOS BLANCOS (Tayassu pecari), 2026-12-17
+    // ========================================================================
+    // PEDIDO: "su propio huevo de spawn en creativo (VARIOS, junto al de collar)
+    // y su propio cadaver". Mismo comportamiento que BLOCK_HUEVO_PECARI y
+    // BLOCK_CADAVER_PECARI, con la otra especie (fauna/PecariEspecies.h).
+    // AL FINAL DEL ENUM, sin mover nada: los mundos guardados guardan numeros.
+    // (2026-12-21) Detras de los cadaveres de colibri (437-439), que entraron antes.
+    BLOCK_HUEVO_PECARI_LABIOS,           // 440
+    BLOCK_CADAVER_PECARI_LABIOS          // 441
 };
 
 // ============================================================================
@@ -3659,7 +3676,22 @@ inline bool esTazon(BlockType t) {
 // preguntar por dos, y siempre se olvida uno.
 inline bool esHuevoDeSpawn(BlockType t) {
     return t == BLOCK_HUEVO_PECARI || t == BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI ||
-           t == BLOCK_HUEVO_COLIBRI_PICO_ANCHO || t == BLOCK_HUEVO_COLIBRI_BERILO;
+           t == BLOCK_HUEVO_COLIBRI_PICO_ANCHO || t == BLOCK_HUEVO_COLIBRI_BERILO ||
+           t == BLOCK_HUEVO_PECARI_LABIOS;
+}
+
+// ⭐ LOS PECARIES (2026-12-17): las dos especies comparten motor. Estas
+// preguntas sustituyen a las comparaciones sueltas con BLOCK_HUEVO_PECARI y
+// BLOCK_CADAVER_PECARI, por la misma razon que esHuevoDeSpawn.
+inline bool esHuevoDePecari(BlockType t) {
+    return t == BLOCK_HUEVO_PECARI || t == BLOCK_HUEVO_PECARI_LABIOS;
+}
+inline bool esCadaverDePecari(BlockType t) {
+    return t == BLOCK_CADAVER_PECARI || t == BLOCK_CADAVER_PECARI_LABIOS;
+}
+// La especie (PecariAgente::especie): 0 de collar, 1 de labios blancos.
+inline int especieDePecariItem(BlockType t) {
+    return (t == BLOCK_HUEVO_PECARI_LABIOS || t == BLOCK_CADAVER_PECARI_LABIOS) ? 1 : 0;
 }
 
 // La especie de colibri que suelta un huevo de spawn: su id en la tabla de
@@ -3674,6 +3706,26 @@ inline const char* especieDeHuevoColibri(BlockType t) {
     }
 }
 inline bool esHuevoDeColibri(BlockType t) { return especieDeHuevoColibri(t) != nullptr; }
+// Lo mismo para sus cadaveres (2026-12-17).
+inline const char* especieDeCadaverColibri(BlockType t) {
+    switch (t) {
+        case BLOCK_CADAVER_COLIBRI_GARGANTA_RUBI: return "garganta_rubi";
+        case BLOCK_CADAVER_COLIBRI_PICO_ANCHO:    return "pico_ancho";
+        case BLOCK_CADAVER_COLIBRI_BERILO:        return "berilo";
+        default:                                  return nullptr;
+    }
+}
+inline bool esCadaverColibri(BlockType t) { return especieDeCadaverColibri(t) != nullptr; }
+// Y al reves: el item del cadaver de una especie (por su id de texto).
+inline BlockType cadaverColibriDe(const char* id) {
+    if (!id) return BLOCK_AIR;
+    for (int t = BLOCK_CADAVER_COLIBRI_GARGANTA_RUBI; t <= BLOCK_CADAVER_COLIBRI_BERILO; ++t) {
+        const char* a = especieDeCadaverColibri((BlockType)t); const char* b = id;
+        while (*a && *a == *b) { ++a; ++b; }
+        if (*a == *b) return (BlockType)t;
+    }
+    return BLOCK_AIR;
+}
 
 // El mismo tazon, lleno de AGUAMIEL. Devuelve BLOCK_AIR si no era un tazon
 // vacio.
@@ -3967,7 +4019,7 @@ inline int desgasteHerramienta(BlockType herramienta, BlockType bloque) {
 // ve hasta que alguien recarga un mundo. Por eso hay un test que ata este
 // valor al ultimo del enum (test_agave_azul.cpp), para que la proxima vez que
 // se olvide falle el build de tests en vez de salir a produccion.
-constexpr int BLOCK_TYPE_MAX = BLOCK_HUEVO_COLIBRI_BERILO;
+constexpr int BLOCK_TYPE_MAX = BLOCK_CADAVER_PECARI_LABIOS;
 
 // ============================================================================
 //  CARAS OCULTAS Y VISION DEL INTERIOR

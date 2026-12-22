@@ -1,0 +1,33 @@
+{
+  "_meta": {
+    "titulo": "Pecarí de labios blancos — trazabilidad de cada parámetro",
+    "version": "1.0",
+    "proyecto": "Voxel World — AI simulator",
+    "fecha": "2026-12-21",
+    "pedido": "\"tamaño de manada con tope de rendimiento (documenta MEDIDO vs límite de juego)\" y la tabla de especie como DATOS (src/fauna/PecariEspecies.h).",
+    "como_leer": "Cada parámetro del juego, de dónde sale y con qué confianza. MEDIDO (ficha) = dato de la ficha del usuario; DECISIÓN DE JUEGO = elegido para jugar o para el rendimiento, y se dice por qué."
+  },
+
+  "parametros": [
+    { "parametro": "largo cabeza-cuerpo", "codigo": "PecariEspecies.h largoMinM/largoMaxM = 0.90-1.30; Especies::pecariLabiado largoCuerpo = 1.10", "dato": "90-130 cm (hasta ~139)", "confianza": "MEDIDO (ficha)" },
+    { "parametro": "altura a la cruz", "codigo": "cruzMinM/cruzMaxM = 0.50-0.60; alturaCruz = 0.55", "dato": "50-60 cm", "confianza": "MEDIDO (ficha)" },
+    { "parametro": "masa", "codigo": "masaMinKg/masaMaxKg = 25-45", "dato": "25-45 kg", "confianza": "MEDIDO (ficha)", "uso": "Documental: el motor no usa la masa del pecarí en la física." },
+    { "parametro": "cola", "codigo": "largoCola = 0.020", "dato": "vestigial", "confianza": "MEDIDO (ficha) / ESTIMADO (los 2 cm)" },
+    { "parametro": "pelaje", "codigo": "pecari_labios_blancos_atlas.png (de la lámina del usuario) + colores por vértice más oscuros para el dibujo sin atlas", "dato": "pelo largo negro/pardo; mentón y comisuras blancos", "confianza": "MEDIDO (ficha + lámina)" },
+    { "parametro": "manada real", "codigo": "manadaRealMin/Max = 30-300", "dato": "decenas a cientos", "confianza": "MEDIDO (ficha)", "uso": "Solo documental." },
+    { "parametro": "manada del juego", "codigo": "manadaJuegoMin/Max = 18-30", "dato": "—", "confianza": "DECISIÓN DE JUEGO (tope de rendimiento)",
+      "por_que": "Cada pecarí cercano (LOD 0-1) cuesta su skinning en la CPU, sus músculos y su pelo cada cuadro. El de collar ya llega a 15 por manada; 30 es el doble (se lee como 'enorme') sin que una manada a la vista multiplique por 20 el coste de la fauna.",
+      "medido": "NO MEDIDO en el juego en esta entrega: el banco compartido (scratchpad\\bench.lock) quedó bloqueado por un candado huérfano de otro agente y el coordinador pidió no esperarlo. Lo que sí está MEDIDO es el coste por malla fuera del juego (test_pecari_atlas: LOD 0 2916 triángulos / 1589 vértices) y que la escena del banco VOXELWORLD_BENCH_PECARI_MANADA=30 existe para medirlo (ver 'como_medir').",
+      "como_medir": "VOXELWORLD_BENCH_PECARI=2 + VOXELWORLD_BENCH_PECARI_MANADA=30 contra =0 (un solo animal), mismo exe: comparar la línea [TRAMOS] fauna= (ms/cuadro) del log." },
+    { "parametro": "compacidad al nacer", "codigo": "dispersionBloques = 7 (collar 8)", "dato": "manadas cohesivas", "confianza": "MEDIDO (que es más apretada) / ESTIMADO (el 7)" },
+    { "parametro": "recorrido diario", "codigo": "recorridoDiarioKm = 10", "dato": "~10 km/día", "confianza": "MEDIDO (ficha)", "uso": "PENDIENTE: la IA no tiene un parámetro de recorrido por especie (ver 16_TAYASSU_IA.json)." },
+    { "parametro": "rareza", "codigo": "celdaManada = 384, probabilidadCelda = 0.35 (collar: celda 96)", "dato": "Vulnerable (UICN), En peligro en México, >80% del área perdida", "confianza": "DECISIÓN DE JUEGO sobre dato MEDIDO",
+      "medido": "test_pecari_labios: en 3072x3072 bloques de bosque salen 1024 manadas del de collar y 22 de labios blancos." },
+    { "parametro": "bioma", "codigo": "BiomaValidoLabios: solo TerrainGen::BIOME_FOREST", "dato": "selva/bosque húmedo y subhúmedo", "confianza": "MEDIDO (ficha) / APROXIMADO", "nota": "El motor no tiene 'selva húmeda': BIOME_FOREST es el más cercano. Los pinares quedan fuera." },
+    { "parametro": "defensa", "codigo": "sesgoAudacia = +0.12", "dato": "más territorial y defensivo", "confianza": "MEDIDO (que es más defensivo) / ESTIMADO (el +0.12)",
+      "medido": "200 000 semillas con la fórmula de AudaciaDeSemilla: encaran (audacia > 0.78) el 17,8% frente al 4,9% del de collar." },
+    { "parametro": "castañeteo / vocalización en grupo", "codigo": "castaneteo = true, vocalizacionGrupo = true", "dato": "sí", "confianza": "MEDIDO (ficha)", "uso": "El castañeteo ya existe como gesto (PecariCara.h). El coro de grupo es PENDIENTE: no hay sonido de pecarí en el motor." },
+    { "parametro": "actividad", "codigo": "diurno = true", "dato": "diurno", "confianza": "MEDIDO (ficha)", "discrepancia": "99_FUENTES.json cita a T. pecari como nocturno (Falconi-Briones 2022); se sigue la ficha." },
+    { "parametro": "ids de bloque", "codigo": "BLOCK_HUEVO_PECARI_LABIOS = 440, BLOCK_CADAVER_PECARI_LABIOS = 441", "dato": "—", "confianza": "ESTRUCTURAL", "nota": "Al final del enum, detrás de los cadáveres de colibrí (437-439). Los mundos guardados guardan estos números: no se pueden mover." }
+  ]
+}

@@ -205,11 +205,14 @@ TEST_CASE("Anatomia: TRES dedos traseros, no cuatro") {
 }
 
 TEST_CASE("Anatomia: la cola es MINUSCULA") {
-    // MEDIDO: 1.2 cm. El error mas visible seria darle cola de cerdo.
+    // CORREGIDO 2026-12-17: era 1.2 cm; la ficha del usuario dice 2-5 cm. Se usa
+    // 2.5 cm. El error mas visible seguiria siendo darle cola de cerdo.
     ParametrosPecari p = Especies::pecariDeCollar();
-    CHECK(p.largoCola == doctest::Approx(0.012f));
-    // Menos del 2% del largo del cuerpo.
-    CHECK(p.largoCola < p.largoCuerpo * 0.02f);
+    CHECK(p.largoCola == doctest::Approx(0.025f));
+    CHECK(p.largoCola >= 0.02f);                 // dentro de la ficha: 2-5 cm
+    CHECK(p.largoCola <= 0.05f);
+    // Menos del 3% del largo del cuerpo.
+    CHECK(p.largoCola < p.largoCuerpo * 0.03f);
 }
 
 TEST_CASE("Anatomia: el hocico es MAS ESTRECHO que la cabeza") {

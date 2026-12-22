@@ -93,7 +93,7 @@ inline int seccionDe(BlockType t) {
     }
 
     // Recipientes y fauna.
-    if (esTazon(t) || esHuevoDeSpawn(t) || t == BLOCK_CADAVER_PECARI || t == BLOCK_AGUAMIEL) return VARIOS;
+    if (esTazon(t) || esHuevoDeSpawn(t) || esCadaverDePecari(t) || esCadaverColibri(t) || t == BLOCK_AGUAMIEL) return VARIOS;
 
     // Vegetacion: arboles enteros y plantas.
     if (esTroncoDeArbol(t) || esHojaDeArbol(t) || esRaiz(t) || esItemDeFlor(t) || esPencaDeMaguey(t) ||
@@ -102,6 +102,7 @@ inline int seccionDe(BlockType t) {
     switch ((int)t) {
         case BLOCK_RAMA_PINO: case BLOCK_RAMA_ENCINO: case BLOCK_RAMA_OYAMEL: case BLOCK_RAMA_OCOTE:
         case BLOCK_TALLGRASS: case BLOCK_ORANGE_FLOWER: case BLOCK_PINA_PINO:
+        case BLOCK_HOJA_ARBOL:      // la Hoja, item (2026-12-20: las hojas ya no son bloques)
         case BLOCK_NOPAL_BASE_PASTO: case BLOCK_NOPAL_BASE_TIERRA: case BLOCK_NOPAL_BASE_ARENA:
         case BLOCK_NOPAL_BASE_T_ARCILLA: case BLOCK_NOPAL_BASE_A_ARCILLA: case BLOCK_NOPAL_TALLO:
         case BLOCK_NOPAL_FRUTO: case BLOCK_NOPAL_MOJADO: case BLOCK_NOPAL_TIRAS: case BLOCK_NOPAL_SIN_BABA:
@@ -127,7 +128,7 @@ inline bool esComida(BlockType t) {
     if (esTuna(t) || esTazonConAgua(t) || esTazonConAguamiel(t)) return true;
     switch ((int)t) {
         case BLOCK_NOPAL_FRUTO: case BLOCK_NOPAL_TIRAS: case BLOCK_NOPAL_SIN_BABA: case BLOCK_NOPAL_BABA:
-        case BLOCK_NOPAL_CLADODIO: case BLOCK_PINA_PINO: case BLOCK_CADAVER_PECARI: case BLOCK_PENCA_AGAVE_AZUL:
+        case BLOCK_NOPAL_CLADODIO: case BLOCK_PINA_PINO: case BLOCK_CADAVER_PECARI: case BLOCK_CADAVER_PECARI_LABIOS: case BLOCK_PENCA_AGAVE_AZUL:
             return true;
         default: return false;
     }

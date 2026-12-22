@@ -386,6 +386,7 @@ struct Vec3i {
 #include "Espuma.h"                    // la espuma: copos que van con la corriente y gotas que salpican
 #include "render/Flora3D.h"            // las flores en 3D de verdad: tallo, hojas y petalos (2026-12-13)
 #include "render/Follaje3D.h"          // las hojas de los arboles, hojas de verdad con sus ramitas (2026-12-13)
+#include "FollajeArbol.h"              // las hojas ya no son bloques: el follaje del arbol (2026-12-20)
 #include "CrecimientoArbol.h"          // los arboles de hoja ancha CRECEN (colonizacion del espacio, 2026-12-13)
 #include "GranizoSuelo.h"
 #include "render/ChorroAgua.h"              // el granizo se acumula en el suelo y se derrite en 10 min (2026-12-13)
@@ -1547,10 +1548,85 @@ void avatarAlModelo(const ModeloJugador::Proporciones& prop) {
 }
 // El modelo importado en la GPU: shader, texturas (de resourcepacks/Modelos)
 // y malla. Se prepara una vez; si algo falla, se dibuja en la CPU.
+// ⭐ LA CACHE DEL CUERPO SE LLENA EN OTRO HILO, MIENTRAS SE CARGA (2026-12-20).
+// PEDIDO: "mejora el rendimiento,tiempo de carga".
+// MEDIDO ([CARGA] "cuerpo del jugador en la GPU", banco, UHD 620): sin la
+// cache de texturas comprimidas (la primera vez, otro driver, o la cache
+// borrada) eran 3,4-4,8 s en el hilo principal justo antes del primer cuadro:
+// el driver comprimiendo a DXT1 las tres de 2048x2048 y sus mipmaps.
+// Ahora, si falta alguna en la cache, en cuanto hay ventana se abre un
+// contexto GL COMPARTIDO (una ventana oculta) en otro hilo que hace
+// exactamente lo mismo que subirTextura (mismo glTexImage2D a DXT1, mismo
+// glGenerateMipmap, del mismo driver) y lo guarda con CacheTexturas::guardar.
+// Cuando el cuerpo se prepara, espera a ese hilo y lo lee de la cache, que es
+// lo mismo que hace siempre que la cache ya esta: el resultado es identico.
+// Con la cache llena no se hace nada (ni ventana ni hilo).
+// VW_CUERPO_SIN_FONDO=1 lo apaga (A/B en el mismo .exe).
+namespace CuerpoEnFondo {
+    inline GLFWwindow* ventana = nullptr;
+    inline std::thread hilo;
+    inline int pendientes = 0;
+    // Las tres que van a DXT1 (la mascara es RGBA y no se comprime).
+    inline const char* const ARCHIVOS[3] = { "jugador_color.jpg", "jugador_normal.png", "jugador_rugosidad.jpg" };
+
+    inline void empezar(GLFWwindow* principal) {
+        if (std::getenv("VW_CUERPO_SIN_FONDO") || !Render::pglGenerateMipmap) return;
+        const char* ext = (const char*)glGetString(GL_EXTENSIONS);
+        if (!ext || !std::strstr(ext, "GL_EXT_texture_compression_s3tc")) return;
+        struct Trabajo { std::string archivo, cache; };
+        std::vector<Trabajo> trabajos;
+        for (const char* a : ARCHIVOS) {
+            const std::string archivo = gamePath(std::string("resourcepacks/Modelos/") + a);
+            // La clave, con el contexto PRINCIPAL (su GL_RENDERER y GL_VERSION).
+            const std::string cache = CuerpoGL::CacheTexturas::ruta(archivo);
+            std::error_code ec;
+            if (!cache.empty() && !std::filesystem::exists(cache, ec)) trabajos.push_back({ archivo, cache });
+        }
+        if (trabajos.empty()) return;
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        ventana = glfwCreateWindow(16, 16, "", nullptr, principal);
+        glfwWindowHint(GLFW_VISIBLE, GLFW_TRUE);
+        if (!ventana) return;
+        pendientes = (int)trabajos.size();
+        hilo = std::thread([trabajos] {
+            glfwMakeContextCurrent(ventana);
+            for (const Trabajo& t : trabajos) {
+                int w = 0, h = 0, c = 0;
+                stbi_set_flip_vertically_on_load_thread(0);   // como prepararCuerpoGPU
+                unsigned char* px = stbi_load(t.archivo.c_str(), &w, &h, &c, 3);
+                if (!px) continue;
+                GLuint tex = 0;
+                glGenTextures(1, &tex);
+                glBindTexture(GL_TEXTURE_2D, tex);
+                glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+                glTexImage2D(GL_TEXTURE_2D, 0, (GLint)CuerpoGL::DXT1, w, h, 0, GL_RGB, GL_UNSIGNED_BYTE, px);
+                stbi_image_free(px);
+                Render::pglGenerateMipmap(GL_TEXTURE_2D);
+                while (glGetError() != GL_NO_ERROR) {}
+                CuerpoGL::CacheTexturas::guardar(t.cache, w, h);
+                glBindTexture(GL_TEXTURE_2D, 0);
+                glDeleteTextures(1, &tex);
+            }
+            glFinish();
+            glfwMakeContextCurrent(nullptr);
+        });
+    }
+    // Espera al hilo (si lo hay) y cierra su ventana. En el hilo principal.
+    inline void esperar() {
+        if (hilo.joinable()) hilo.join();
+        if (ventana) { glfwDestroyWindow(ventana); ventana = nullptr; }
+    }
+}
+
 bool prepararCuerpoGPU() {
     static int estado = 0;               // 0 sin probar, 1 listo, -1 no se puede
     if (estado != 0) return estado > 0;
     estado = -1;
+    // Si la cache se estaba llenando en otro hilo, se espera a que acabe.
+    if (CuerpoEnFondo::pendientes > 0) {
+        CuerpoEnFondo::esperar();
+        marcaDeArranque("    cuerpo: espera al hilo de la cache comprimida");
+    }
     if (!modeloImportado().cargada || modeloImportado().formato != 2 || !CuerpoGL::iniciar()) return false;
     struct { CuerpoGL::Textura t; const char* archivo; int canales; bool comprimir; } T[] = {
         { CuerpoGL::T_COLOR, "jugador_color.jpg", 3, true },
@@ -1965,8 +2041,16 @@ struct TramoStream {
     double peor[6] = { 0, 0, 0, 0, 0, 0 };
     long long n = 0;
     std::chrono::high_resolution_clock::time_point t;
-    void empezar() { t = std::chrono::high_resolution_clock::now(); ++n; }
-    void corte(int k) {
+    // ⭐ SOLO SE CUENTA ENTRE empezar() Y EL ULTIMO corte (2026-12-20).
+    // El "hud" del [STREAM] salia de cientos de segundos por cuadro: su corte
+    // corre tambien en el menu y en la pantalla de carga, donde no hay
+    // empezar(), y medía desde un `t` viejo (o sin poner: el cero del reloj,
+    // que es el arranque de Windows). `ultimo` cierra el tramo del cuadro.
+    bool abierto = false;
+    void empezar() { t = std::chrono::high_resolution_clock::now(); ++n; abierto = true; }
+    void corte(int k, bool ultimo = false) {
+        if (!abierto) return;
+        if (ultimo) abierto = false;
         const auto ahora = std::chrono::high_resolution_clock::now();
         const double d = std::chrono::duration<double, std::milli>(ahora - t).count();
         ms[k] += d;
@@ -4176,6 +4260,13 @@ bool isBlockSolid(BlockType type) {
     // ramaHitbox), asi que el jugador choca justo donde ve el bloque.
     if (type == BLOCK_TALLGRASS || type == BLOCK_ORANGE_FLOWER) return false;
 
+    // ⭐ EL FOLLAJE DEL ARBOL NO FRENA (FollajeArbol.h, 2026-12-20). PEDIDO:
+    // "que las hojas no sean bloques [...] y no ocupen casillas". Un nodo de
+    // la copa son ramillas y hojas: el jugador, los items y lo que cae la
+    // atraviesan (y la apartan, en el shader). Con VOXELWORLD_HOJAS_BLOQUE=1,
+    // como antes.
+    if (Follaje::esNodoFollaje(type)) return false;
+
     // Los niveles parciales SI frenan: son terreno, solo que mas bajo. Su
     // caja la da nopalHitboxCon(), asi que el jugador se sube encima como en
     // un escalon en vez de atravesarlos.
@@ -5393,7 +5484,7 @@ SoundManager* g_soundManager = nullptr;
 //   PecariEntidad.h     estado, movimiento en manada y cuerpo 3D
 //   PecariMundo.h       el registro que lo une todo
 //
-// Los datos biologicos salen de AI simulator/Mamiferos/, con cada numero
+// Los datos biologicos salen de AI simulator/Mamiferos/Pecaris/, con cada numero
 // marcado MEDIDO / DERIVADO / INFERIDO / ESTIMADO.
 #include "fauna/PecariMundo.h"
 #include "fauna/Colibri.h"          // el colibri: la primera criatura que vuela (generador + IA)
@@ -7143,6 +7234,7 @@ public:
     }
 
     ~TextureManager() {
+        if (aguaHilo.joinable()) aguaHilo.join();   // ver prepararAguaAnimadaEnFondo
         // Exclusivo aunque en teoria aqui ya no queda nadie leyendo: destruir
         // el gestor mientras un worker sigue vivo seria un fallo aparte, y
         // este candado al menos no lo empeora en silencio.
@@ -7548,7 +7640,21 @@ public:
     int aguaCuadroDe(double t) const {
         return AguaTipo::cuadroDeAnimacion(t, aguaRetardo, aguaNCuadros);
     }
-    void prepararAguaAnimada() {
+    // ⭐ LOS CUADROS DEL AGUA SE PREPARAN EN OTRO HILO, MIENTRAS SE CARGA
+    // (2026-12-20). PEDIDO: "mejora el rendimiento,tiempo de carga".
+    // prepararAguaAnimada es solo CPU (descomprimir el GIF, reducir los 16
+    // cuadros y sus mipmaps) y se hacia en el PRIMER cuadro dentro del mundo.
+    // MEDIDO (sondas por tramo, banco, UHD 620): ese tramo del render del
+    // primer cuadro, 156-388 ms. Ahora se lanza al acabar la carga de texturas
+    // y animarAguaEnArray solo espera (join) si aun no ha acabado. Los cuadros
+    // son los mismos bytes: el mismo codigo, en otro hilo.
+    // `aguaHilo` solo lo toca el hilo principal; los datos, el hilo hasta el join.
+    std::thread aguaHilo;
+    void prepararAguaAnimadaEnFondo() {
+        if (aguaAnimPreparada || aguaHilo.joinable() || !arrayListo || !Render::pglTexSubImage3D) return;
+        aguaHilo = std::thread([this] { prepararAguaAnimada(true); });
+    }
+    void prepararAguaAnimada(bool enHilo = false) {
         aguaAnimPreparada = true;
         std::ifstream f(resourcePath + "Agua.gif", std::ios::binary | std::ios::ate);
         if (!f) return;
@@ -7558,9 +7664,11 @@ public:
         if (!f.read(reinterpret_cast<char*>(datos.data()), tam)) return;
         int w = 0, h = 0, n = 0, canales = 0;
         int* retardos = nullptr;
-        stbi_set_flip_vertically_on_load(false);
+        // En otro hilo, el volteo de ESE hilo (el global es del principal).
+        if (enHilo) stbi_set_flip_vertically_on_load_thread(0);
+        else stbi_set_flip_vertically_on_load(false);
         unsigned char* todos = stbi_load_gif_from_memory(datos.data(), (int)tam, &retardos, &w, &h, &n, &canales, 4);
-        stbi_set_flip_vertically_on_load(true);
+        if (!enHilo) stbi_set_flip_vertically_on_load(true);
         if (!todos || n <= 1 || w <= 0 || h <= 0) {
             if (todos) stbi_image_free(todos);
             if (retardos) STBI_FREE(retardos);
@@ -7621,6 +7729,7 @@ public:
     // Lo llama el render (con el contexto de GL), con el reloj del mundo.
     void animarAguaEnArray(double t) {
         if (!arrayListo || !Render::pglTexSubImage3D) return;
+        if (aguaHilo.joinable()) aguaHilo.join();          // si se preparaba en otro hilo
         if (!aguaAnimPreparada) prepararAguaAnimada();
         const int capa = capaDe(getTexture("Agua.gif"));     // (sin cachear: al recargar el pack cambia)
         const int cuadro = aguaCuadroDe(t);
@@ -10518,6 +10627,10 @@ const int ALTURA_LEGACY = 128;
 // ⭐⭐⭐ INCLUIR SISTEMA DE PALETAS ⭐⭐⭐
 #include "PalettedStorage.h"
 
+// Bytes que ocupan en la GPU las mallas de los chunks (sus vboUnico). Solo el hilo
+// principal los toca. MEDIDO con esto el A/B del follaje (FollajeArbol.h, 2026-12-21).
+static long long g_bytesMallasGPU = 0;
+
 struct Chunk {
     Vec3i position;
 
@@ -10615,6 +10728,7 @@ struct Chunk {
     // El buffer con TODA la geometria del chunk. 0 = todavia no hay malla.
     // Solo lo tocan el hilo principal y solo con contexto de GL.
     GLuint vboUnico = 0;
+    size_t bytesVbo = 0;   // lo que ocupa (para g_bytesMallasGPU)
 
     // Suelta la malla del chunk: los rangos y el buffer de la GPU.
     // Tiene que llamarse desde el hilo principal (borra un buffer de GL).
@@ -10624,6 +10738,8 @@ struct Chunk {
         if (vboUnico) {
             glDeleteBuffers(1, &vboUnico);
             vboUnico = 0;
+            g_bytesMallasGPU -= (long long)bytesVbo;
+            bytesVbo = 0;
         }
     }
 
@@ -11041,9 +11157,14 @@ struct Chunk {
         // listarlas otra vez: si manana se añade otra variante, entra sola.
         if (Acicula_esFollajeOcote(b)) return true;
 
-        return b == BLOCK_LEAVES ||
-               b == BLOCK_LEAVES_ENCINO ||
-               b == BLOCK_LEAVES_OYAMEL;
+        // ⭐ 2026-12-20: Y LAS OTRAS NUEVE (patula, pinonero, de las alturas,
+        // pseudostrobus, mezquite, dalbergia, campeche, parkinsonia, guayacan).
+        // Faltaban aqui, asi que caian al `return 0` de lightCost: OPACAS, la
+        // sombra de un cubo macizo -- el mismo bug que el comentario de arriba
+        // cuenta del ocote. Ahora que la copa es follaje de ramas y hojas
+        // (FollajeArbol.h), filtra la luz como todas: bajo un mezquite hay
+        // sombra (3 niveles por capa), no noche.
+        return esHojaDeArbol(b);
     }
 
     // Coste de atravesar este bloque, en niveles de luz.
@@ -12183,7 +12304,12 @@ public:
                 BLOCK_LEAVES,         // pino
                 BLOCK_LEAVES_ENCINO,
                 BLOCK_LEAVES_OYAMEL,
-                BLOCK_LEAVES_OCOTE
+                BLOCK_LEAVES_OCOTE,
+                // ⭐ 2026-12-20: Y LA HOJA, item. Es lo unico que suelta la copa
+                // desde que las hojas no son bloques (FollajeArbol.h): sin ella
+                // el techo de hojas no se podia fabricar en supervivencia. Las
+                // de arriba se quedan para los inventarios que aun las tengan.
+                BLOCK_HOJA_ARBOL
             };
             for (BlockType h : HOJAS) {
                 CraftingRecipe recipe(BLOCK_TECHO_HOJAS, 8, true);
@@ -13052,6 +13178,10 @@ static std::atomic<long long> g_diagBalizaCeldas{0};    // celdas procesadas
 static long long g_diagIntegradas         = 0;   // mallas subidas a GPU
 static long long g_diagDescartadasPos     = 0;   // descartadas: el chunk ya no esta
 static long long g_diagDescartadasNoOk    = 0;   // descartadas: !ok o !valida
+// Sube cada vez que el mapa `chunks` de un World quita, vacia o cambia un
+// chunk (ver World::getChunk): lo que recuerda la busqueda anterior ya no vale.
+#include "UltimoBuscado.h"
+inline std::atomic<uint32_t> g_epocaChunks{ 1 };
 
 class World {
 private:
@@ -14958,7 +15088,10 @@ public:
     // ⭐⭐ EL MUSGO Y LAS ENREDADERAS (render/MusgoGPU.h): 9000 fibras por cara,
     // forma y crecimiento en el shader. Igual que el cesped: un parche fijo en
     // la GPU, una instancia por cara cubierta, por anillos de distancia.
-    void dibujarMusgoGPU() {
+    // Solo lo de una vez (programa, parche), sin dibujar: la pantalla de
+    // carga lo adelanta para que no caiga en el primer cuadro del mundo.
+    void prepararMusgoGPU() { dibujarMusgoGPU(true); }
+    void dibujarMusgoGPU(bool soloPreparar = false) {
         static const bool apagado = getenv("VW_SIN_MUSGO") != nullptr;
         if (apagado || !g_cespedActivo.load() || g_opciones[Opciones::DETALLE] == 0) return;
         typedef void (APIENTRY *PFN_DrawInst)(GLenum, GLint, GLsizei, GLsizei);
@@ -15003,6 +15136,7 @@ public:
             std::cout << "[MUSGO] Listo: " << MusgoGPU::FIBRAS << " fibras por cara, formas y crecimiento en el shader" << std::endl;
             marcaDeArranque("  musgo listo (shader)");
         }
+        if (soloPreparar) return;
 
         const float px = g_hojaJugadorX, py = g_hojaJugadorY, pz = g_hojaJugadorZ;
         static std::vector<float> anillo[MusgoGPU::NUM_ANILLOS];
@@ -16130,6 +16264,7 @@ private:
             }
 
             chunks[r.pos] = r.chunk;
+            g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
             addToCache(r.pos, r.chunk, true);
             r.chunk->needsRebuild = true;
             // Terreno listo, geometria no: es GENERADO, no LISTO. La distincion
@@ -16800,6 +16935,7 @@ public:
         // 3) Soltar los chunks en memoria.
         for (auto& pair : chunks) delete pair.second;
         chunks.clear();
+        g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
         chunkCache.clear();
         {
             std::lock_guard<std::mutex> lock(pendingMutex);
@@ -16832,6 +16968,7 @@ public:
             delete pair.second;
         }
         chunks.clear();
+        g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
 
         // Limpiar caché de chunks
         chunkCache.clear();
@@ -16861,12 +16998,15 @@ public:
         );
     }
 
+    // ⭐ EL ULTIMO CHUNK BUSCADO SE RECUERDA (2026-12-20, ver UltimoBuscado.h).
+    // PEDIDO: "mejora el rendimiento". MEDIDO (VW_MUESTREO, vuelo del banco):
+    // esta busqueda, dentro de World::getBlock, era la linea mas vista del
+    // hilo principal (2,35 %) mas el _Find del arbol (0,8 %).
+    // Por hilo; vale mientras no cambie g_epocaChunks, que sube en cada
+    // erase/clear/asignacion de `chunks`. Devuelve lo mismo que el find.
     Chunk* getChunk(const Vec3i& chunkPos) {
-        auto it = chunks.find(chunkPos);
-        if (it != chunks.end()) {
-            return it->second;
-        }
-        return nullptr;
+        thread_local UltimoBuscado<Vec3i, Chunk> ultimo;
+        return ultimo.buscar(chunks, this, g_epocaChunks.load(std::memory_order_relaxed), chunkPos);
     }
 
     // ¿Este chunk se grabo con el generador que escribia bloques
@@ -17089,6 +17229,7 @@ public:
         if (chunk) {
             // Mover del caché a chunks activos
             chunks[chunkPos] = chunk;
+            g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
             return chunk;
         }
 
@@ -17104,6 +17245,7 @@ public:
                 g_perfCargaDisco += msDisco;
                 g_perfCargaLuz   += msLuz;
                 chunks[chunkPos] = chunk;
+                g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
                 loaded = true;
                 totalChunksLoaded++;
 
@@ -17131,6 +17273,7 @@ public:
         if (!loaded) {
             chunk = allocateChunk(chunkPos);  // Usar pool
             chunks[chunkPos] = chunk;
+            g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
             generateChunk(chunk);
             poblacion(chunk);  // Añadir vegetación y decoraciones
         } else if (!chunk) {
@@ -22151,19 +22294,38 @@ public:
     // el hilo principal nadie descarga chunks a mitad), y se crea uno por paso.
     struct MundoVHFE {
         World* w;
-        static constexpr int RANURAS = 16;
+        // ⭐ 2026-12-20, PEDIDO: "mejora el rendimiento [...] y la velocidad de expancion
+        // del agua, aumentala un 250%". MEDIDO (escena 'D' del banco, un derrame de 96
+        // bloques): 48 lecturas por celda y ola, a ~240 ns cada una -- el 80 % del tiempo
+        // del agua (14 us por celda; en las pruebas, con una rejilla, 1-4 us). Dos culpas:
+        //   - el chunk de cada lectura salia de una tabla de 16 ranuras por hash: en un
+        //     derrame que pisa 4 x 4 chunks dos de ellos chocaban en la misma ranura y
+        //     cada lectura alterna volvia a buscar el chunk en el mapa del mundo (dos
+        //     busquedas). Ahora la ranura es (cx & 7, cz & 7): dentro de una ventana de
+        //     8 x 8 chunks no choca ninguno;
+        //   - cada celda se vuelve a leer varias veces por ola (ella, sus vecinas, la de
+        //     debajo de cada vecina, la busqueda de caidas...). Ahora las lecturas pasan
+        //     por un cache de celdas (4096, por coordenada) que vale durante el reparto
+        //     de un fotograma: `poner` lo corrige, y nadie mas escribe mientras tanto.
+        static constexpr int RANURAS = 64;
         int cxDe[RANURAS], czDe[RANURAS];
         Chunk* chunkDe[RANURAS];
         bool cargadoDe[RANURAS];
         bool hay[RANURAS];
         int ux = 0, uy = -1, uz = 0;        // la ultima celda leida
         BlockType ub = BLOCK_AIR;
+        struct Leida { int x, y, z; uint32_t gen; BlockType b; };
+        static constexpr int CELDAS_CACHE = 4096;
+        static inline Leida cache[CELDAS_CACHE] = {};
+        static inline uint32_t generacion = 0;   // un cache nuevo por fotograma sin borrar nada
+        const uint32_t gen;
 
-        explicit MundoVHFE(World* mundo) : w(mundo) { for (int i = 0; i < RANURAS; ++i) hay[i] = false; }
+        explicit MundoVHFE(World* mundo) : w(mundo), gen(++generacion == 0 ? ++generacion : generacion) { for (int i = 0; i < RANURAS; ++i) hay[i] = false; }
+        static int celdaCache(int x, int y, int z) { return ((x & 15) << 8) | ((y & 15) << 4) | (z & 15); }
 
         static bool esLiquida(BlockType b) { return b == BLOCK_WATER || Compuesto::Agua::esAgua(b); }
         int ranura(int cx, int cz) {
-            const int r = (int)(((uint32_t)cx * 73856093u) ^ ((uint32_t)cz * 19349663u)) & (RANURAS - 1);
+            const int r = ((cx & 7) << 3) | (cz & 7);
             if (!hay[r] || cxDe[r] != cx || czDe[r] != cz) {
                 hay[r] = true; cxDe[r] = cx; czDe[r] = cz;
                 chunkDe[r] = w->getChunk(Vec3i(cx, 0, cz));
@@ -22173,9 +22335,12 @@ public:
         }
         BlockType leer(int x, int y, int z) {
             if (x == ux && y == uy && z == uz) return ub;
-            const int r = ranura(x >> 4, z >> 4);
             ux = x; uy = y; uz = z;
+            Leida& e = cache[celdaCache(x, y, z)];
+            if (e.gen == gen && e.x == x && e.y == y && e.z == z) { ub = e.b; return ub; }
+            const int r = ranura(x >> 4, z >> 4);
             ub = chunkDe[r] ? chunkDe[r]->getBlock(x & 15, y, z & 15) : BLOCK_AIR;
+            e = Leida{ x, y, z, gen, ub };
             return ub;
         }
         int volumen(int x, int y, int z) {
@@ -22231,6 +22396,8 @@ public:
             const int r = ranura(x >> 4, z >> 4);
             if (chunkDe[r]) w->ponerVolumenDeAguaEn(chunkDe[r], Vec3i(x >> 4, 0, z >> 4), x, y, z, v);
             uy = -1;                        // lo leido ya no vale
+            cache[celdaCache(x, y, z)].gen = 0;          // ni lo del cache: esta celda y la de debajo (que se moja)
+            cache[celdaCache(x, y - 1, z)].gen = 0;
         }
         bool cargado(int x, int z) { return cargadoDe[ranura(x >> 4, z >> 4)]; }
     };
@@ -22558,7 +22725,18 @@ public:
     // cada 3 segundos, debe ser cada milisegundo". Un paso por FOTOGRAMA (1/120 s):
     // el frente avanza tan rapido como se dibuja. El tope de tiempo de arriba sigue
     // protegiendo los FPS: lo que no quepa en un fotograma sigue en el siguiente.
-    static constexpr double VHFE_TICK_S = 1.0 / 120.0;
+    // ⭐ 2026-12-20, PEDIDO: "mejora el rendimiento,tiempo de carga y la velocidad de
+    // expancion del agua, aumentala un 250%". +250 % = 3,5 veces: 420 olas por segundo
+    // en vez de 120. Cada ola mueve el frente una celda de lado y una hacia abajo, asi que
+    // el avance, el llenado y la caida van 3,5 veces mas deprisa en todo lo que quepa en
+    // el tope de tiempo de arriba (que no cambia: los FPS siguen igual de protegidos).
+    // MEDIDO (escena 'D' del banco, un derrame de 96 bloques, en esta maquina cargada):
+    // el reparto si llega al tope; ahi lo que gana es el cache de lecturas (MundoVHFE).
+    static constexpr double VHFE_TICK_S = 1.0 / 420.0;
+    // Lo que se puede deber de olas. Era 2 olas: a 420 por segundo un fotograma de 60 FPS
+    // ya debe 7, y con ese tope el agua se quedaba en 2 por fotograma (120 a 60 FPS: lo
+    // mismo que antes). Ahora hasta 34 ms de reloj; el tope de tiempo sigue mandando.
+    static constexpr double VHFE_RELOJ_MAX_S = 0.034;
     // 2026-12-15: 400 -> 120. MEDIDO: una tanda de 400 llego a 21 ms en un fotograma (el
     // tope de tiempo solo se mira ENTRE tandas): eran los entrecortes.
     static constexpr int VHFE_TANDA = 120;     // celdas por trozo de ola
@@ -22579,7 +22757,7 @@ public:
                 // no se paga entero: como mucho dos olas atrasadas).
                 const double dtReal = vhfeUltimaLlamada < 0.0 ? 0.0 : t0 - vhfeUltimaLlamada;
                 vhfeReloj += dtReal > 0.5 ? 0.5 : dtReal;
-                if (vhfeReloj > 2.0 * VHFE_TICK_S) vhfeReloj = 2.0 * VHFE_TICK_S;
+                if (vhfeReloj > VHFE_RELOJ_MAX_S) vhfeReloj = VHFE_RELOJ_MAX_S;
                 // Una ola a medias sigue; una nueva empieza solo si ya toca.
                 while (vhfe.celdasActivas() > 0 && (vhfe.olaEnCurso() || vhfeReloj >= VHFE_TICK_S)) {
                     if (!vhfe.olaEnCurso()) vhfeReloj -= VHFE_TICK_S;
@@ -27043,7 +27221,93 @@ public:
                     // cuelga, con sus ramilletes de la forma de la hoja de su
                     // especie hacia el aire. Se mecen con el viento y se apartan al
                     // paso (shader, uCapaFollaje). Mas lejos sigue el cubo de siempre.
-                    if (nivelMataChunk >= 2) {
+                    // ================================================================
+                    // ⭐⭐ 2026-12-20: LA COPA ES DEL ARBOL, NO DE CUBOS (FollajeArbol.h)
+                    // ================================================================
+                    // PEDIDO: "que las hojas tengan un modelo que sea ramas pegadas al
+                    // arbol o ramas muy gruesas y se expandan las ramas [...] y no
+                    // ocupen casillas". Tres cambios, todos aqui y todos en la GPU:
+                    //   1. LAS RAMAS MAESTRAS: cada celda de tronco rodeada de copa
+                    //      echa hasta tres ramas gruesas hacia el follaje
+                    //      (Follaje3D::ramasDeTronco). Se dibujan ADEMAS del tronco.
+                    //   2. LA COPA LEJANA tampoco es de cubos: pasado el anillo 2,
+                    //      tarjetas grandes hacia fuera (Celda::detalle = 0).
+                    //   3. EL MOVIMIENTO RIGIDO: cada vertice lleva en su UV el ancla
+                    //      (su nudo) y el peso; el shader mueve el ramillete entero
+                    //      sin deformarlo (Follaje::codificar / TerrenoGL.h).
+                    // Con VOXELWORLD_HOJAS_BLOQUE=1, exactamente lo de antes.
+                    const bool follajeNuevo = !Follaje::hojasSonBloque();
+                    static thread_local std::vector<Follaje3D::Anclaje> anclasFo;
+                    // Emite las piezas del follaje por sus dos caras con la luz dada.
+                    auto emitirFollaje = [&](GLuint texFo, const std::vector<Flora3D::Cuadro>& piezas,
+                                             float R, float G, float B, float bx, float by, float bz, float apagaDorso) {
+                        const bool conPeso = g_progTerreno.valido();
+                        const bool rigido = follajeNuevo && conPeso && anclasFo.size() == piezas.size();
+                        auto& VH = verticesByTexture[texFo];
+                        auto& CH = colorsByTexture[texFo];
+                        auto& UH = uvsByTexture[texFo];
+                        for (size_t n = 0; n < piezas.size(); ++n) {
+                            const Flora3D::Cuadro& q = piezas[n];
+                            for (int cara = 0; cara < 2; ++cara)
+                                for (int k = 0; k < 4; ++k) {
+                                    const int i = cara == 0 ? k : 3 - k;
+                                    const float P[3] = { bx + q.p[i][0], by + q.p[i][1], bz + q.p[i][2] };
+                                    VH.push_back(P[0]); VH.push_back(P[1]); VH.push_back(P[2]);
+                                    const float br = q.brillo * (cara == 0 ? 1.0f : apagaDorso);
+                                    CH.push_back(R * br); CH.push_back(G * br); CH.push_back(B * br); CH.push_back(1.0f);
+                                    if (rigido) {
+                                        const Follaje3D::Anclaje& an = anclasFo[n];
+                                        const float A[3] = { bx + an.a[i][0], by + an.a[i][1], bz + an.a[i][2] };
+                                        float U, V;
+                                        Follaje::codificar(q.uv[i][0], q.uv[i][1], P, A, an.peso[i], U, V);
+                                        UH.push_back(U); UH.push_back(V);
+                                    } else {
+                                        UH.push_back(conPeso ? Flora3D::uConPeso(q.uv[i][0], q.peso[i]) : q.uv[i][0]);
+                                        UH.push_back(q.uv[i][1]);
+                                    }
+                                }
+                            facesRendered++;
+                        }
+                    };
+                    // --- 1. LAS RAMAS MAESTRAS (el tronco se sigue dibujando, sin `continue`) ---
+                    // Solo del FUSTE (madera encima de madera, sin madera al lado: las
+                    // ramas de madera que ya trae el arbol no echan otras) y en una de
+                    // cada dos alturas. MEDIDO en la foto del encinar (banco 'B', lado 2):
+                    // con todas las celdas de madera la copa era un abanico de rayos
+                    // marrones que tapaba las hojas.
+                    bool fusteConRamas = false;
+                    if (follajeNuevo && nivelMataChunk >= 2 && esTroncoDeArbol(block) && ((int)std::floor(wy) & 1) == 0 &&
+                        esTroncoDeArbol(getNeighborBlockCached(x, y, z, 0, -1, 0))) {
+                        fusteConRamas = true;
+                        static const int L4[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+                        for (const auto& l : L4)
+                            if (esTroncoDeArbol(getNeighborBlockCached(x, y, z, l[0], 0, l[1]))) fusteConRamas = false;
+                    }
+                    if (fusteConRamas) {
+                        const GLuint texFo = g_textureManager ? g_textureManager->getTexture(Follaje3D::NOMBRE_ATLAS) : 0;
+                        if (texFo != 0) {
+                            static thread_local std::vector<Flora3D::Cuadro> piezasRama;
+                            const int tx = (int)std::floor(wx), ty = (int)std::floor(wy), tz = (int)std::floor(wz);
+                            Follaje3D::ramasDeTronco(tx, ty, tz, [&](int dx, int dy, int dz) {
+                                const BlockType v = getNeighborBlockCached(x, y, z, dx, dy, dz);
+                                if (!esHojaDeArbol(v)) return -2;
+                                const int e = Follaje3D::especieDe(v);
+                                return e >= 0 ? e : -1;
+                            }, piezasRama, &anclasFo);
+                            if (!piezasRama.empty()) {
+                                chunk->tieneMata = true;            // al cambiar de anillo, rehacerla
+                                texturasRecortadas.insert(texFo);
+                                // La luz de la rama: la del lado mas claro del tronco (dentro de la copa).
+                                float lz = 0.0f;
+                                static const int LADOS4[4][2] = { { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
+                                for (const auto& l : LADOS4) lz = (std::max)(lz, faceLightFactor(x, y, z, l[0], 0, l[1]));
+                                auto tope1r = [](float v) { return v > 1.0f ? 1.0f : v; };
+                                emitirFollaje(texFo, piezasRama, tope1r(lz * lightColorR) * 0.92f, tope1r(lz * lightColorG) * 0.92f,
+                                              tope1r(lz * lightColorB) * 0.92f, (float)tx, (float)ty, (float)tz, 0.85f);
+                            }
+                        }
+                    }
+                    if (nivelMataChunk >= 2 || (follajeNuevo && Follaje3D::especieDe(block) >= 0)) {
                         const int espHoja = Follaje3D::especieDe(block);
                         const GLuint texFo = espHoja >= 0 && g_textureManager
                             ? g_textureManager->getTexture(Follaje3D::NOMBRE_ATLAS) : 0;
@@ -27054,7 +27318,7 @@ public:
                             Follaje3D::Celda cel;
                             cel.especie = espHoja;
                             cel.x = (int)std::floor(wx); cel.y = (int)std::floor(wy); cel.z = (int)std::floor(wz);
-                            cel.detalle = nivelMataChunk >= 3 ? 2 : 1;
+                            cel.detalle = nivelMataChunk >= 3 ? 2 : (nivelMataChunk >= 2 ? 1 : 0);
                             Follaje3D::vecindad(cel, [&](int dx, int dy, int dz) {
                                 const BlockType v = getNeighborBlockCached(x, y, z, dx, dy, dz);
                                 if (v == BLOCK_AIR || isCrossSprite(v) || esAguaCualquiera(v)) return 0;
@@ -27062,30 +27326,14 @@ public:
                                 if (esTroncoDeArbol(v) || isRama(v)) return 2;
                                 return 3;
                             });
-                            Follaje3D::construir(cel, piezasHoja);
+                            Follaje3D::construir(cel, piezasHoja, follajeNuevo ? &anclasFo : nullptr);
                             auto tope1h = [](float v) { return v > 1.0f ? 1.0f : v; };
                             const float lzh = faceLightFactor(x, y, z, 0, 1, 0);
                             // Dentro de la copa, a la sombra de las de fuera.
                             const float sombra = Follaje3D::carasAlAire(cel) == 0 ? 0.70f : 1.0f;
                             const float Rh = tope1h(lzh * lightColorR) * sombra, Gh = tope1h(lzh * lightColorG) * sombra,
                                         Bh = tope1h(lzh * lightColorB) * sombra;
-                            const bool conPeso = g_progTerreno.valido();
-                            auto& VH = verticesByTexture[texFo];
-                            auto& CH = colorsByTexture[texFo];
-                            auto& UH = uvsByTexture[texFo];
-                            const float bx = (float)cel.x, by = (float)cel.y, bz = (float)cel.z;
-                            for (const Flora3D::Cuadro& q : piezasHoja) {
-                                for (int cara = 0; cara < 2; ++cara)
-                                    for (int k = 0; k < 4; ++k) {
-                                        const int i = cara == 0 ? k : 3 - k;
-                                        VH.push_back(bx + q.p[i][0]); VH.push_back(by + q.p[i][1]); VH.push_back(bz + q.p[i][2]);
-                                        const float br = q.brillo * (cara == 0 ? 1.0f : 0.80f);
-                                        CH.push_back(Rh * br); CH.push_back(Gh * br); CH.push_back(Bh * br); CH.push_back(1.0f);
-                                        UH.push_back(conPeso ? Flora3D::uConPeso(q.uv[i][0], q.peso[i]) : q.uv[i][0]);
-                                        UH.push_back(q.uv[i][1]);
-                                    }
-                                facesRendered++;
-                            }
+                            emitirFollaje(texFo, piezasHoja, Rh, Gh, Bh, (float)cel.x, (float)cel.y, (float)cel.z, 0.80f);
                             continue;       // no hay cubo que dibujar
                         }
                     }
@@ -31644,7 +31892,7 @@ public:
 
             auto esGreedyBlock = [&](BlockType b) {
                 // Las hojas que de cerca son 3D (Follaje3D.h) ya se dibujaron arriba.
-                if (nivelMataChunk >= 2 && Follaje3D::especieDe(b) >= 0) return false;
+                if ((nivelMataChunk >= 2 || !Follaje::hojasSonBloque()) && Follaje3D::especieDe(b) >= 0) return false;   // (y lejos tambien, sin cubos: FollajeArbol.h)
                 // ⭐ LOS NIVELES NO PASAN POR EL GREEDY MESHING
                 //
                 // Aqui estaba el fallo: el greedy fusiona caras de bloques
@@ -32693,6 +32941,8 @@ public:
                          bytesChunk.data(), GL_STATIC_DRAW);
             ++g_subidasEsteFrame;
             g_bytesSubidosEsteFrame += bytesChunk.size();
+            g_bytesMallasGPU += (long long)bytesChunk.size() - (long long)chunk->bytesVbo;
+            chunk->bytesVbo = bytesChunk.size();
         }
 
         // Desbindear
@@ -33735,6 +33985,7 @@ public:
 
             // ⭐ PASO 2: BORRAR DE CHUNKS ACTIVOS
             chunks.erase(pos);
+            g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
 
             // ⭐ PASO 3: SACARLO TAMBIÉN DEL CACHÉ
             //
@@ -34292,7 +34543,7 @@ public:
             buildChunkMesh(chunksToRebuild[0]);
         }
 
-        g_tramoStream.corte(5);
+        g_tramoStream.corte(5, true);
         // ⭐ RESULTADO DE LA RECARGA MANUAL (tecla R)
         //
         // El mallado va repartido en varios frames, así que se espera un poco
@@ -34726,6 +34977,11 @@ public:
             if (texFollaje == 0 && g_textureManager) texFollaje = g_textureManager->getTexture(Follaje3D::NOMBRE_ATLAS);
             if (g_progTerreno.uCapaFollaje >= 0)
                 Render::pglUniform1f(g_progTerreno.uCapaFollaje, (float)(texFollaje ? g_textureManager->capaDe(texFollaje) : -1));
+            // ⭐ La copa rigida y el viento del clima (FollajeArbol.h, 2026-12-20).
+            if (g_progTerreno.uFollajeRigido >= 0)
+                Render::pglUniform1f(g_progTerreno.uFollajeRigido, Follaje::hojasSonBloque() ? 0.0f : 1.0f);
+            if (g_progTerreno.uVientoFollaje >= 0)
+                Render::pglUniform1f(g_progTerreno.uVientoFollaje, g_clima.p.viento);
             const int capa = texMata ? g_textureManager->capaDe(texMata) : -1;
             Render::pglUniform1f(g_progTerreno.uCapaMata, (float)capa);
             Render::pglUniform1f(g_progTerreno.uTiempoMata, g_tiempoMata);
@@ -36064,6 +36320,7 @@ public:
             chunk->isModified = false;  // Ya está guardado
             chunk->needsRebuild = true;
             chunks[pos] = chunk;
+            g_epocaChunks.fetch_add(1, std::memory_order_relaxed);   // ver World::getChunk
 
             file.close();
             return true;
@@ -36425,6 +36682,10 @@ Audio::AudioMixer      g_audioMixer;
 Audio::FootstepSystem  g_footsteps;
 Audio::SonidosDeBloque g_sonidosBloque;      // colocar, golpear y romper
 Audio::Musica          g_musica;
+// true en cuanto el hilo que abre el dispositivo (waveOutOpen) ha terminado y
+// se ha recogido (ver AudioDeArranque, junto a main). Antes, nadie toca el
+// mezclador: el hilo lo esta escribiendo.
+std::atomic<bool>      g_audioListo{ false };
 
 // ⭐ EL CLIC DE LOS BOTONES (ver audio/ClicBoton.h). Quien DIBUJA un boton con
 // el raton encima llama a `ratonSobreBoton()`; el clic izquierdo suena solo si
@@ -36443,6 +36704,7 @@ inline void sonarClicDeBoton() {
     if (!Audio::ClicBoton::debeSonar(ahora, g_tRatonSobreBoton, g_tUltimoClicBoton)) return;
     g_tUltimoClicBoton = ahora;
     if (!opSi(Opciones::CLIC)) return;                 // SONIDO > CLIC DE BOTONES
+    if (!g_audioListo.load()) return;                  // el dispositivo aun se esta abriendo
     g_audioMixer.play(&clic, Audio::ClicBoton::VOLUMEN * opF(Opciones::CLIC_VOLUMEN), 1.0f);
 }
 
@@ -36650,7 +36912,7 @@ void chapuzonEn(float x, float y, float z, const Chapuzon::Cuerpo& c, float velo
 
 // Colocar, golpear o romper un bloque: suena con su material y con SU voz.
 inline void sonarBloque(Audio::GestoBloque gesto, BlockType b, float volumen) {
-    if (b == BLOCK_AIR || !g_audioMixer.isReady()) return;
+    if (b == BLOCK_AIR || !g_audioListo.load() || !g_audioMixer.isReady()) return;
     volumen *= opF(Opciones::GOLPES_VOLUMEN);          // SONIDO > GOLPES Y BLOQUES
     if (volumen <= 0.0f) return;
     g_sonidosBloque.sonar(g_audioMixer, gesto, blockToStepMaterial(b), vozDeBloqueReal(b), volumen);
@@ -37247,6 +37509,17 @@ struct AdaptadorColibri : Colibries::IMundo {
     }
     // El habitat de cada especie (tabla de fauna/Colibri.h).
     int bioma(int x, int z) const override { return g ? (int)g->GetBiomeAt(x, z) : -1; }
+    // EL TIEMPO (2026-12-17, la vida de los colibries): la temperatura del
+    // sitio en la escala del jugador (-5..+5, player/Temperatura.h) pasada a
+    // grados: T = 20 + 4 x ambiente (~0..40 C; ESTIMADO). A cielo abierto.
+    float temperaturaC(float, float y, float, float hora) const override {
+        TemperaturaJugador::Entorno e;
+        e.bioma = g_clima.lugar.temperatura; e.hora = hora; e.altura = y; e.cielo = 1.0f;
+        e.lluvia = aguaAqui(); e.nieve = nieveAqui(); e.viento = g_clima.p.viento; e.nubes = g_clima.p.cobertura;
+        return 20.0f + 4.0f * TemperaturaJugador::ambiente(e);
+    }
+    float lluvia() const override { return aguaAqui(); }
+    float viento() const override { return g_clima.p.viento; }
 };
 
 struct GameState {
@@ -37716,7 +37989,18 @@ struct GameState {
         // del inventario...), asi que es el unico sitio donde hace falta.
         // Sale lanzado hacia donde mira el jugador, lo bastante flojo para
         // que caiga a sus pies y no salga volando.
-        if (blockType == BLOCK_CADAVER_PECARI && pecaries) {
+        // El de un colibri (2026-12-17): cae a los pies, como cuerpo.
+        if (esCadaverColibri(blockType)) {
+            const int esp = Colibries::buscarEspecie(especieDeCadaverColibri(blockType));
+            const Vec3 f = player.getForward();
+            Vec3 pie = position + Vec3(f.x * 0.5f, -0.4f, f.z * 0.5f);
+            if (isBlockSolid(world.getBlock((int)std::floor(pie.x), (int)std::floor(pie.y), (int)std::floor(pie.z)))) {
+                pie = player.position; pie.y += 0.3f;
+            }
+            if (esp > 0) colibries.soltarCadaver(pie.x, pie.y, pie.z, std::atan2(f.x, f.z) + 1.5707963f, esp, true);
+            return;
+        }
+        if (esCadaverDePecari(blockType) && pecaries) {
             const Vec3 f = player.getForward();
             float hx = f.x, hz = f.z;
             const float l = std::sqrt(hx * hx + hz * hz);
@@ -37736,12 +38020,14 @@ struct GameState {
             // Atravesado: el cuerpo cae de lado respecto a la mirada.
             const float orientacion = std::atan2(hx, hz) + 1.5707963f;
             pecaries->soltarCadaver(pie.x, pie.y, pie.z, orientacion,
-                                    hx * 2.0f, hz * 2.0f, (uint32_t)rand());
+                                    hx * 2.0f, hz * 2.0f, (uint32_t)rand(),
+                                    (uint8_t)especieDePecariItem(blockType));
             return;
         }
 
-        // ⭐ Determinar qué item debe caer
-        BlockType droppedItem = getDroppedItem(blockType);
+        // ⭐ Determinar qué item debe caer (una hoja cae como la Hoja, item:
+        // FollajeArbol.h)
+        BlockType droppedItem = Follaje::itemDeHoja(getDroppedItem(blockType));
 
         // Si no debe soltar nada (BLOCK_AIR), no spawnear
         if (droppedItem == BLOCK_AIR) {
@@ -38121,8 +38407,20 @@ struct GameState {
                 colibries.diaDelAno = fijo ? (float)std::atof(fijo)
                     : Colibries::diaDelAnoDeJuego(g_horaDelMundoSegundos / SEGUNDOS_POR_DIA);
             }
-            colibries.actualizar(deltaTime, adC, (float)horaDelMundo(),
-                                 player.position.x, player.position.y, player.position.z);
+            // El jugador como lo ven (2026-12-17): su rapidez (huyen antes si viene
+            // deprisa) y si lleva en la mano algo de color vivo (una flor: curiosidad).
+            {
+                static Vec3 antes = player.position;
+                Colibries::Jugador jc;
+                jc.x = player.position.x; jc.y = player.position.y; jc.z = player.position.z;
+                const float mx = player.position.x - antes.x, mz = player.position.z - antes.z;
+                jc.velocidad = deltaTime > 1e-4f ? std::sqrt(mx * mx + mz * mz) / deltaTime : 0.0f;
+                if (jc.velocidad > 40.0f) jc.velocidad = 0.0f;     // un teletransporte no es correr
+                antes = player.position;
+                const BlockType mano = inventory.getSelectedBlock();
+                jc.vistoso = Colibries::daNectar(mano) || Compuesto::Flor::esFlor(mano);
+                colibries.actualizar(deltaTime, adC, (float)horaDelMundo(), jc);
+            }
             // ⭐ LA ANIMACION (fauna/ColibriAnim.h; PEDIDO 2026-12-17: "DALE
             // ANIMACIONES Y SONIDOS A LOS COLIBRIS"): cada cuadro, aunque la IA
             // este en pausa (las fotos del banco). VOXELWORLD_BENCH_LENTO=k: camara
@@ -38423,6 +38721,16 @@ struct RaycastResult {
     int  piezaIndice;
     bool piezaSegunda;
 
+    // ⭐ LA COPA QUE CRUZA LA MIRADA (FollajeArbol.h, 2026-12-20). El follaje
+    // ya no detiene el rayo: se pica y se coloca A TRAVES de el. Pero se
+    // apunta el primer nodo cruzado, para recoger sus hojas si es lo primero
+    // que hay delante (updateMining).
+    bool  follaje = false;
+    Vec3i follajePos{0, 0, 0};
+    float follajeDist = 0.0f;
+    // ¿Lo primero que se tiene delante es la copa?
+    bool copaDelante() const { return follaje && (!hit || follajeDist < distance); }
+
     RaycastResult() : hit(false), blockPos(0, 0, 0), previousPos(0, 0, 0),
                       normal(0, 0, 0), distance(0),
                       piezaIndice(0), piezaSegunda(false) {}
@@ -38521,6 +38829,18 @@ RaycastResult raycastBlock(World& world, Vec3 origin, Vec3 direction, float maxD
         // AHORA verificar el bloque (después de avanzar). De una planta en agua
         // se selecciona la planta.
         BlockType block = plantaSeca(world.getBlock(x, y, z));
+
+        // ⭐ EL FOLLAJE NO PARA EL RAYO (FollajeArbol.h): se apunta el primero
+        // y se sigue. Asi se pica el tronco o se pone un bloque a traves de la
+        // copa, y quien quiera hojas las arranca (RaycastResult::copaDelante).
+        if (Follaje::esNodoFollaje(block)) {
+            if (!result.follaje && t <= maxDistance) {
+                result.follaje = true;
+                result.follajePos = Vec3i(x, y, z);
+                result.follajeDist = t;
+            }
+            continue;
+        }
 
         // Detectar TODOS los bloques sólidos (como Minecraft - solo ignora aire y agua)
         //
@@ -38920,7 +39240,9 @@ std::vector<BlockDrop> getBlockDrops(BlockType blockType,
         std::vector<BlockDrop> dropsF;
         dropsF.push_back({BLOCK_HOJA_ARBOL, bt.hojas, 1.0f});
         if (bt.palos > 0) dropsF.push_back({BLOCK_STICK, bt.palos, 1.0f});
-        if (rand() % 100 < 20) dropsF.push_back({blockType, 1, 1.0f});    // el 20% de siempre (el bucle no tira dados)
+        // El 20% de siempre: el bloque de hojas entero. Solo si las hojas aun
+        // son bloques (VOXELWORLD_HOJAS_BLOQUE=1): ahora no hay tal bloque.
+        if (Follaje::hojasSonBloque() && rand() % 100 < 20) dropsF.push_back({blockType, 1, 1.0f});
         return dropsF;
     }
     std::vector<BlockDrop> drops = getBlockDropsBase(blockType, conPosicion ? bx : 0, by, bz);
@@ -38928,6 +39250,9 @@ std::vector<BlockDrop> getBlockDrops(BlockType blockType,
         const int n = Suelto::cuantos(blockType == BLOCK_PALOS_SUELO, bx, by, bz);
         for (BlockDrop& d : drops) d.count *= n;
     }
+    // ⭐ Lo que salga como hoja (el ocote y su celda con rama, que no son de
+    // Follaje3D) sale como la Hoja, item: la copa no da bloques (FollajeArbol.h).
+    for (BlockDrop& d : drops) d.itemType = Follaje::itemDeHoja(d.itemType);
     return drops;
 }
 
@@ -39245,6 +39570,58 @@ Fauna::CacheMallas& cacheFauna() {
     return c;
 }
 
+// ⭐ EL ATLAS DEL PECARI (2026-12-17). PEDIDO: "has que el pecari tenga este
+// texture map" y "ahora anade otro, el Pecari de labios blancos". Uno por
+// especie (0 collar, 1 labios blancos), de resourcepacks/Modelos/Animales/Pecari/
+// (los genera tools/pecari/ConstruirPecari.ps1 desde las laminas). Se carga la
+// primera vez que se dibuja un pecari de esa especie. DERIVADO: 1024x1024 RGBA =
+// 4 MB, con mipmaps 5,3 MB por especie. 0 = no hay atlas (se dibuja con el color
+// por vertice de antes). VOXELWORLD_PECARI_SIN_ATLAS=1 lo apaga (banco A/B).
+GLuint texturaPecari(int especieAtlas) {
+    static GLuint tex[2] = { 0, 0 };
+    static bool intentado[2] = { false, false };
+    const int e = especieAtlas == 1 ? 1 : 0;
+    if (intentado[e]) return tex[e];
+    intentado[e] = true;
+    if (getenv("VOXELWORLD_PECARI_SIN_ATLAS")) return 0;
+    const std::string ruta = gamePath(e == 1 ? "resourcepacks/Modelos/Animales/Pecari/pecari_labios_blancos_atlas.png"
+                                             : "resourcepacks/Modelos/Animales/Pecari/pecari_collar_atlas.png");
+    int w = 0, h = 0, c = 0;
+    // La UV de PecariTextura.h tiene v hacia ABAJO, como la imagen: sin voltear.
+    // Con el setter DEL HILO: el cesped 3D (al cargar el mundo) deja puesto
+    // stbi_set_flip_vertically_on_load_thread(1) en este hilo, y en stb_image
+    // eso manda sobre el global para siempre. MEDIDO (2026-12-21, volcado del
+    // nivel 0 con glGetTexImage): con el setter global el atlas subia VOLTEADO y
+    // cada UV caia en otra isla (el animal salia gris oscuro liso, sin collar ni
+    // hocico). Mismo patron que el cesped: 0 para cargar y se deja en 1.
+    stbi_set_flip_vertically_on_load_thread(0);
+    unsigned char* px = stbi_load(ruta.c_str(), &w, &h, &c, 4);
+    stbi_set_flip_vertically_on_load_thread(1);    // el valor de siempre del motor
+    if (!px) {
+        std::cout << "[Pecari] No se pudo cargar el atlas " << ruta << std::endl;
+        return 0;
+    }
+    glGenTextures(1, &tex[e]);
+    glBindTexture(GL_TEXTURE_2D, tex[e]);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
+    if (Render::pglGenerateMipmap) Render::pglGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    Render::pglGenerateMipmap ? GL_LINEAR_MIPMAP_LINEAR : GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* GL_CLAMP_TO_EDGE */);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /* GL_CLAMP_TO_EDGE */);
+    if (g_textureManager) g_textureManager->invalidateBindCache(tex[e]);
+    stbi_image_free(px);
+    std::cout << "[Pecari] Atlas " << ruta << " (" << w << "x" << h << ")" << std::endl;
+    return tex[e];
+}
+
+// Liga el atlas del pecari sin descuadrar la cache de ligado del mundo.
+inline void ligarAtlasPecari(GLuint t) {
+    if (g_textureManager) g_textureManager->bindForUI(t);
+    else glBindTexture(GL_TEXTURE_2D, t);
+}
+
 // La textura de las heridas: una mancha oscura de bordes irregulares, hecha en
 // codigo para no depender de un archivo.
 GLuint texturaHerida() {
@@ -39291,6 +39668,16 @@ void updateMining(GameState* state, float deltaTime) {
 
     // Detectar qué bloque estamos mirando (como Minecraft Java: 5 bloques de alcance)
     RaycastResult result = raycastBlock(state->world, origin, direction, 5.0f);
+    // ⭐ RECOGER DE LA COPA (FollajeArbol.h). PEDIDO: "que sean totalmente el
+    // item de Hoja". Si lo primero que hay delante es follaje, el golpe es
+    // para el: se arranca ese ramillete y suelta lo que se ve (Follaje3D::
+    // botin, por getBlockDrops con posicion: hojas y un palo si tenia ramita).
+    // Detras sigue lo de siempre: el rayo ya lo habia atravesado.
+    if (result.copaDelante()) {
+        result.hit = true;
+        result.blockPos = result.follajePos;
+        result.distance = result.follajeDist;
+    }
 
     // Si NO estamos presionando click izquierdo, resetear minado
     if (!state->mouseLeftPressed) {
@@ -39345,6 +39732,32 @@ void updateMining(GameState* state, float deltaTime) {
     // segundo darian 60 golpes y cualquier animal moriria al instante. Se
     // exige soltar el boton entre golpe y golpe, que es lo que hace
     // `golpeSoltado`.
+    // ⭐ PEGARLE A UN COLIBRI (2026-12-17): un golpe lo mata (pesa 3-4 g) y
+    // deja su cadaver. Despierto huye a 3-5 bloques, asi que casi solo se le
+    // alcanza en torpor, que es cuando no responde (como en la realidad).
+    if (state->golpeSoltado) {
+        const float alcance = GameState::ALCANCE_GOLPE_FAUNA * opF(Opciones::ALCANCE_FAUNA) +
+                              alcanceExtraDeArma(state->inventory.getSelectedBlock());
+        const int ic = state->colibries.aveApuntada(origin.x, origin.y, origin.z,
+                                                    direction.x, direction.y, direction.z, alcance);
+        if (ic >= 0) {
+            const Colibries::Ave& av = state->colibries.aves[(size_t)ic];
+            const float dx = av.x - origin.x, dy = av.y - origin.y, dz = av.z - origin.z;
+            const float dAve = std::sqrt(dx * dx + dy * dy + dz * dz);
+            // No a traves de una pared.
+            if (!(result.hit && result.distance < dAve)) {
+                state->golpeSoltado = false;
+                state->colibries.matarAve(ic, Colibries::C_JUGADOR);
+                ++g_golpesAAnimal;
+                g_estad.contar(Estadisticas::GOLPES_ANIMALES);
+                g_estad.contar(Estadisticas::GOLPES);
+                g_estad.contar(Estadisticas::ANIMALES_CAZADOS);
+                state->isMining = false;
+                state->miningProgress = 0.0f;
+                return;
+            }
+        }
+    }
     if (state->pecaries && state->golpeSoltado) {
         const int idTocado = state->pecaries->pecariApuntado(
             origin.x, origin.y, origin.z,
@@ -40313,8 +40726,36 @@ int cadaverMirado(GameState* state) {
 bool recogerCadaverMirado(GameState* state) {
     const int i = cadaverMirado(state);
     if (i < 0) return false;
-    if (!state->inventory.addItem(BLOCK_CADAVER_PECARI, 1)) return true;
+    // El item de SU especie (2026-12-17): el de labios blancos tiene el suyo.
+    const BlockType item = state->pecaries->especieDeCadaver(i) == 1 ? BLOCK_CADAVER_PECARI_LABIOS
+                                                                     : BLOCK_CADAVER_PECARI;
+    if (!state->inventory.addItem(item, 1)) return true;
     state->pecaries->retirarCadaver(i);
+    return true;
+}
+
+// Y el de un colibri (2026-12-17), igual: F lo recoge si no hay pared delante.
+int cadaverColibriMirado(GameState* state) {
+    const Vec3 ojo = ojoDelJugador(state->player);
+    const Vec3 dir = state->player.getForward();
+    constexpr float ALCANCE = 5.0f;
+    const int i = state->colibries.cadaverApuntado(ojo.x, ojo.y, ojo.z, dir.x, dir.y, dir.z, ALCANCE);
+    if (i < 0) return -1;
+    const Colibries::Cadaver& c = state->colibries.cadaveres[(size_t)i];
+    const float dx = c.x - ojo.x, dy = c.y - ojo.y, dz = c.z - ojo.z;
+    const RaycastResult r = raycastBlock(state->world, ojo, dir, ALCANCE);
+    if (r.hit && r.distance + 0.3f < std::sqrt(dx * dx + dy * dy + dz * dz) &&
+        isBlockSolid(state->world.getBlock(r.blockPos.x, r.blockPos.y, r.blockPos.z)))
+        return -1;
+    return i;
+}
+bool recogerCadaverColibriMirado(GameState* state) {
+    const int i = cadaverColibriMirado(state);
+    if (i < 0) return false;
+    const Colibries::Cadaver& c = state->colibries.cadaveres[(size_t)i];
+    const BlockType item = cadaverColibriDe(Colibries::especieDe(c.especie).id);
+    if (item == BLOCK_AIR || !state->inventory.addItem(item, 1)) return true;
+    state->colibries.retirarCadaver(i);
     return true;
 }
 
@@ -40359,6 +40800,7 @@ void recogerPedazoMirado(GameState* state) {
     // El cuerpo va primero: esta tirado encima del suelo, asi que si se le
     // mira, se le mira a el y no al pedacito que tenga debajo.
     if (recogerCadaverMirado(state)) { ++g_recogidas; return; }
+    if (recogerCadaverColibriMirado(state)) { ++g_recogidas; return; }
     // Luego lo que el jugador dejo a proposito (nopal, maguey).
     if (recogerItemTirado(state)) { ++g_recogidas; return; }
 
@@ -40459,8 +40901,8 @@ GLuint texturaModelo3D(const std::string& ruta) {
         }
         glGenTextures(1, &tex);
         glBindTexture(GL_TEXTURE_2D, tex);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* GL_CLAMP_TO_EDGE */);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /* GL_CLAMP_TO_EDGE */);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
         glTexParameteri(GL_TEXTURE_2D, GL_GENERATE_MIPMAP, GL_TRUE);
@@ -41475,7 +41917,7 @@ void dibujarItem3DDirecto(BlockType tipoItem, float luzIt, bool enMano) {
 // El aviso sobre la hotbar: la tecla F y lo que hace.
 void renderAvisoRecoger(GameState* state, int width, int height) {
     Vec3i p;
-    if (cadaverMirado(state) < 0 && itemTiradoMirado(state) < 0 && !pedazoMirado(state, p)) return;
+    if (cadaverMirado(state) < 0 && cadaverColibriMirado(state) < 0 && itemTiradoMirado(state) < 0 && !pedazoMirado(state, p)) return;
 
     // Las medidas de la hotbar (ver renderHotbar): la tecla va centrada sobre
     // el quinto slot, que es el del medio.
@@ -42089,18 +42531,19 @@ GLuint cargarAtlasColibri(const std::string& ruta) {
 // guarda la PRIMERA vez: los triangulos ya girados, encajados en el cuadro y
 // ORDENADOS DE ATRAS ADELANTE. Cada cuadro solo se emiten (unos 900
 // triangulos); sin depth test, el orden pinta bien el ala del otro lado.
-void dibujarIconoColibri(int especie, float cx, float cy, float tam) {
+// muerto (2026-12-17): el icono de su CADAVER: la malla de torpor tumbada de lado.
+void dibujarIconoColibri(int especie, float cx, float cy, float tam, bool muerto = false) {
     struct Icono { int estado = 0; GLuint tex = 0; std::vector<float> v; };   // x,y,u,v,luz por vertice
     static std::vector<Icono> cache;
     if (especie <= 0 || especie >= Colibries::numEspecies()) return;
-    if (cache.size() < (size_t)Colibries::numEspecies()) cache.resize((size_t)Colibries::numEspecies());
-    Icono& I = cache[(size_t)especie];
+    if (cache.size() < (size_t)Colibries::numEspecies() * 2) cache.resize((size_t)Colibries::numEspecies() * 2);
+    Icono& I = cache[(size_t)especie * 2 + (muerto ? 1 : 0)];
     if (I.estado == 0) {
         I.estado = -1;
         const Colibries::Especie& E = Colibries::especieDe(especie);
         const std::string base = gamePath(std::string("resourcepacks/Modelos/Animales/") + E.carpeta + "/");
         Colibries::Malla M;
-        if (Colibries::cargarObj(base + E.mallas[Colibries::P_PERCHADO], M) && M.triangulos() > 0 &&
+        if (Colibries::cargarObj(base + E.mallas[muerto ? Colibries::P_TORPOR : Colibries::P_PERCHADO], M) && M.triangulos() > 0 &&
             (I.tex = cargarAtlasColibri(base + E.macho.atlas)) != 0) {
             const float ry = UI::ICONO_GIRO_Y_GRADOS * 3.14159265f / 180.0f;
             const float rx = UI::ICONO_GIRO_X_GRADOS * 3.14159265f / 180.0f;
@@ -42108,6 +42551,11 @@ void dibujarIconoColibri(int especie, float cx, float cy, float tam) {
             const size_t nt = M.triangulos();
             std::vector<float> p(nt * 3 * 6);   // x, y, z (pantalla), u, v, luz
             float x0 = 1e9f, x1 = -1e9f, y0 = 1e9f, y1 = -1e9f;
+            if (muerto) {
+                // De lado: giro de 90 grados sobre su eje largo (z), vertices y normales.
+                for (size_t iv = 0; iv < nt * 3; ++iv) { float* v = &M.v[iv * 5]; const float x = v[0]; v[0] = v[1]; v[1] = -x; }
+                for (size_t iv = 0; iv < M.n.size() / 3; ++iv) { float* n = &M.n[iv * 3]; const float x = n[0]; n[0] = n[1]; n[1] = -x; }
+            }
             for (size_t iv = 0; iv < nt * 3; ++iv) {
                 const float* v = &M.v[iv * 5];
                 const float xa = v[0] * cY + v[2] * sY, za = -v[0] * sY + v[2] * cY;
@@ -42199,13 +42647,23 @@ void drawItemIcon(BlockType blockType, float cx, float cy, float size) {
         dibujarIconoColibri(Colibries::buscarEspecie(especieDeHuevoColibri(blockType)), cx, cy, size);
         return;
     }
-    if (esHuevoDeSpawn(blockType) || blockType == BLOCK_CADAVER_PECARI) {
+    if (esCadaverColibri(blockType)) {
+        dibujarIconoColibri(Colibries::buscarEspecie(especieDeCadaverColibri(blockType)), cx, cy, size, true);
+        return;
+    }
+    if (esHuevoDeSpawn(blockType) || esCadaverDePecari(blockType)) {
         static Fauna::CacheMallas cacheIconos;
+        // ⭐ Con el texture map de su especie (2026-12-17), el mismo que el
+        // animal del mundo. Sin atlas (no cargo), color por vertice como antes.
+        const int esp = especieDePecariItem(blockType);
+        const GLuint atlas = texturaPecari(Fauna::EspeciePecariDe((uint8_t)esp).atlas);
+        if (atlas) ligarAtlasPecari(atlas);
         UI::dibujarIconoAnimal3D(cacheIconos,
-                                 Fauna::EspecieAnimal::PECARI_COLLAR,
+                                 Fauna::MundoPecaries::MallaDeEspecie((uint8_t)esp),
                                  (int)Fauna::EtapaPecari::ADULTO,
                                  cx, cy, size,
-                                 blockType == BLOCK_CADAVER_PECARI);
+                                 esCadaverDePecari(blockType),
+                                 atlas != 0);
         return;
     }
 
@@ -42549,9 +43007,10 @@ bool desprenderEstructura(World& world, int x, int y, int z) {
             const bool porDebajo = (ny < p.y);
             const BlockType propio = world.getBlock(p.x, p.y, p.z);
             const bool aguantaPeso =
-                !(propio == BLOCK_LEAVES || propio == BLOCK_LEAVES_ENCINO ||
-                  propio == BLOCK_LEAVES_OYAMEL ||
-                  propio == BLOCK_LEAVES_OCOTE || isRama(propio) ||
+                // (2026-12-20: TODO el follaje, por su predicado: la lista
+                // vieja tenia 4 especies de 15, y la copa de un mezquite que
+                // rozara el suelo lo dejaba en pie sin tronco.)
+                !(esHojaDeArbol(propio) || isRama(propio) ||
                   esRaiz(propio));
 
             if (porDebajo && aguantaPeso && esSueloFirme(vec)) {
@@ -45348,7 +45807,7 @@ void renderItemInHand(Inventory* inventory, int width, int height) {
     // Los animales (huevo y cadaver) no tienen PNG: su icono es el modelo 3D,
     // igual que en la hotbar. Sin esto salia un cuadro de color liso.
     const bool esAnimal = esHuevoDeSpawn(heldItem) ||
-                          heldItem == BLOCK_CADAVER_PECARI;
+                          esCadaverDePecari(heldItem) || esCadaverColibri(heldItem);
 
     // Renderizar el item con textura
     GLuint texture = 0;
@@ -45864,6 +46323,8 @@ void renderBlockCrack(Vec3i blockPos, float progress) {
 bool isPlaceableItem(BlockType type) {
     // De la quimica solo se colocan los bloques.
     if (Quimica::enRango(type)) return Quimica::esBloque(type);
+    // ⭐ LAS HOJAS YA NO SE COLOCAN (FollajeArbol.h): la copa es del arbol.
+    if (Follaje::esNodoFollaje(type)) return false;
     // Items puros (no colocables) - solo para inventario y crafteo
     switch (type) {
         case BLOCK_DIRT_POWDER:  // Polvo de tierra - item puro
@@ -45973,10 +46434,15 @@ bool isPlaceableItem(BlockType type) {
         case BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI:
         case BLOCK_HUEVO_COLIBRI_PICO_ANCHO:
         case BLOCK_HUEVO_COLIBRI_BERILO:
+        case BLOCK_HUEVO_PECARI_LABIOS:
             return false;
 
         // El cadaver tampoco: se tira con Q y cae como ragdoll.
         case BLOCK_CADAVER_PECARI:
+        case BLOCK_CADAVER_COLIBRI_GARGANTA_RUBI:
+        case BLOCK_CADAVER_COLIBRI_PICO_ANCHO:
+        case BLOCK_CADAVER_COLIBRI_BERILO:
+        case BLOCK_CADAVER_PECARI_LABIOS:
             return false;
 
         case BLOCK_AIR:          // Aire no es colocable
@@ -46494,16 +46960,23 @@ void placeBlock(GameState* state) {
             (glfwGetKey(ventana, GLFW_KEY_LEFT_SHIFT)  == GLFW_PRESS ||
              glfwGetKey(ventana, GLFW_KEY_RIGHT_SHIFT) == GLFW_PRESS);
 
+        // La especie del huevo (2026-12-17). La manada con SHIFT, del tamano
+        // tipico de su especie: 8 la de collar, 18 (el minimo de juego) la de
+        // labios blancos (PecariEspecies.h).
+        const uint8_t especieHuevo = (uint8_t)especieDePecariItem(selectedBlock);
+        const int manadaHuevo = especieHuevo == 1
+            ? Fauna::EspeciePecariDe(especieHuevo).manadaJuegoMin : 8;
         int puestos = 0;
         if (conShift) {
-            puestos = state->pecaries->soltarManada(sx, sz, 8, adaptador, sy);
+            puestos = state->pecaries->soltarManada(sx, sz, manadaHuevo, adaptador, sy, especieHuevo);
             std::cout << "[Huevo] Manada de " << puestos
                       << " pecaries en (" << sx << ", " << sz << ")" << std::endl;
         } else {
             const int id = state->pecaries->soltarUno(
-                sx, sz, Fauna::EtapaPecari::ADULTO, adaptador, -1, sy);
+                sx, sz, Fauna::EtapaPecari::ADULTO, adaptador, -1, sy, especieHuevo);
             puestos = (id >= 0) ? 1 : 0;
-            std::cout << "[Huevo] Pecari adulto en (" << sx << ", " << sz << ")"
+            std::cout << "[Huevo] " << Fauna::EspeciePecariDe(especieHuevo).nombre
+                      << " adulto en (" << sx << ", " << sz << ")"
                       << std::endl;
         }
 
@@ -46984,6 +47457,7 @@ void placeBlock(GameState* state) {
                             isRama(encima) || esRaiz(encima) ||
                             Compuesto::esCompuesto(encima);
                         const bool libre = (encima == BLOCK_AIR) ||
+                                           Follaje::desplazableAlColocar(encima) ||   // la copa no ocupa
                                            (isCrossSprite(encima) && !ocupaSitio);
 
                         // Si arriba ya hay algo solido, esta rama no coloca:
@@ -48155,7 +48629,10 @@ void placeBlock(GameState* state) {
 
                 // El agua NO cuenta como ocupante: colocar dentro del agua es
                 // valido y le quita la celda.
+                // ⭐ Y EL FOLLAJE TAMPOCO (FollajeArbol.h): no ocupa la casilla.
+                // El bloque nuevo aparta las ramillas que hubiera ahi.
                 const bool libre = (ocupante == BLOCK_AIR) ||
+                                   Follaje::desplazableAlColocar(ocupante) ||
                                    (esAguaCualquiera(ocupante) &&
                                     !esPlantaEnAgua(ocupante)) ||
                                    (isCrossSprite(ocupante) &&
@@ -49780,8 +50257,8 @@ static GLuint libroTexBoton() {
     GLuint tex = 0;
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, 0x812F /* GL_CLAMP_TO_EDGE */);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, 0x812F /* GL_CLAMP_TO_EDGE */);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, px);
     if (Render::pglGenerateMipmap) {
@@ -57183,6 +57660,16 @@ void saveWorld(GameState* state, bool isAutoSave) {
         }
     }
 
+    // ⭐ LOS COLIBRIES (2026-12-17): la poblacion entera -los de cerca y los de
+    // lejos, los migratorios que estan fuera, nidos, cadaveres y la rejilla de
+    // celdas-, que sigue viva aunque no se vea. Binario versionado (Colibri.h).
+    {
+        std::vector<uint8_t> b;
+        state->colibries.guardar(b);
+        std::ofstream f(worldPath / "colibries.dat", std::ios::binary);
+        if (f.is_open()) f.write(reinterpret_cast<const char*>(b.data()), (std::streamsize)b.size());
+    }
+
     // Las pencas plantadas que siguen creciendo (ver NopalCreciendo).
     {
         std::ofstream f(worldPath / "nopales.dat", std::ios::binary);
@@ -57536,6 +58023,21 @@ bool loadWorldData(GameState* state, const std::string& worldName) {
         }
     }
 
+    // Los colibries de este mundo (y ninguno del anterior). Sin archivo (mundo
+    // viejo o nuevo) la poblacion se siembra sola segun se explora: la que
+    // generaria el bioma.
+    {
+        const bool pausa = state->colibries.pausaIA;
+        state->colibries = Colibries::Mundo();
+        state->colibries.pausaIA = pausa;
+        std::ifstream f(worldPath / "colibries.dat", std::ios::binary);
+        if (f.is_open()) {
+            std::vector<uint8_t> b((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+            if (!state->colibries.cargar(b.data(), b.size()))
+                std::cout << "[COLIBRI] colibries.dat no se pudo leer: la poblacion se vuelve a sembrar" << std::endl;
+        }
+    }
+
     // Las pencas plantadas de este mundo (y ninguna del anterior).
     g_nopalesCreciendo.clear();
     {
@@ -57679,7 +58181,9 @@ bool loadWorldData(GameState* state, const std::string& worldName) {
                 int blockType;
                 playerFile.read(reinterpret_cast<char*>(&blockType), sizeof(int));
                 playerFile.read(reinterpret_cast<char*>(&state->inventory.slots[i].count), sizeof(int));
-                state->inventory.slots[i].blockType = static_cast<BlockType>(blockType);
+                // ⭐ Los bloques de hojas de un inventario viejo pasan a ser la
+                // Hoja, item, uno por uno (FollajeArbol.h): ya no se colocan.
+                state->inventory.slots[i].blockType = Follaje::itemDeHoja(static_cast<BlockType>(blockType));
 
                 if (version >= 2) {
                     int vida = 0;
@@ -59756,6 +60260,9 @@ struct CargaDeArranque {
                 g_textureManager->mipmapsPorTandas = false;
                 if (g_textureManager->mipmapsPendientes) g_textureManager->rehacerMipmapsDelArray();
                 if (!enMenu) marcaDeArranque("  fase 3: mipmaps del array");
+                // Los 16 cuadros del agua, en otro hilo desde ya (ver
+                // TextureManager::prepararAguaAnimadaEnFondo).
+                g_textureManager->prepararAguaAnimadaEnFondo();
                 // Entrando directo a un mundo: el cesped 3D antes de mallar
                 // nada (ver World::prepararCespedDenso). Despues de los iconos:
                 // el del bloque de pasto sigue siendo su PNG, como siempre.
@@ -59858,6 +60365,52 @@ static void marcaDeArranque(const char* paso) {
     g_cronoArranqueAntes = us;
 }
 
+// ⭐ EL AUDIO SE RECOGE CUANDO ESTA LISTO, NO ANTES DEL MENU (2026-12-20).
+// PEDIDO: "mejora el rendimiento,tiempo de carga". El dispositivo ya se abria
+// en otro hilo (waveOutOpen), pero el principal lo esperaba (join) antes de
+// ensenar el menu.
+// MEDIDO ([CARGA] "mezclador (espera al hilo de waveOutOpen)", banco, base
+// actual): esa espera fue de 0,6 s y hasta de 1,8 s, y varia mucho de un
+// arranque a otro (es el servicio de audio de Windows, no el juego).
+// Ahora el menu sale sin esperarlo: cada cuadro se mira si el hilo acabo y,
+// en cuanto acaba, se recoge y se hace lo de siempre (volumen, musica, pasos).
+// Entrando a un mundo se espera, para que el mundo tenga sonido desde el
+// primer cuadro, como antes. Hasta entonces g_audioListo es false y nadie
+// toca el mezclador (el clic de un boton en ese medio segundo no suena).
+struct AudioDeArranque {
+    std::thread hilo;
+    std::atomic<bool> hecho{ false };
+    bool abierto = false;
+    bool recogido = false;
+    void empezar() {
+        hilo = std::thread([this] { abierto = g_audioMixer.init(); hecho.store(true); });
+    }
+    // Lo recoge si ya acabo (o, con `esperar`, esperandolo). true si ya esta.
+    bool recoger(bool esperar) {
+        if (recogido) return true;
+        if (!esperar && !hecho.load()) return false;
+        if (hilo.joinable()) hilo.join();
+        recogido = true;
+        if (abierto) {
+            marcaDeArranque("mezclador (hilo de waveOutOpen recogido)");
+            g_audioMixer.setMasterVolume(0.85f);   // con el limitador suave del mezclador
+            // La musica: las piezas de sounds/Music, barajadas distinto cada vez.
+            g_musica.iniciar(gamePath("sounds/Music"), (uint32_t)time(nullptr));
+            marcaDeArranque("mezclador y musica");
+            std::cout << "[MUSICA] " << g_musica.cuantas() << " piezas" << std::endl;
+            g_footsteps.init(&g_audioMixer);
+            std::cout << "Audio inicializado (waveOut " << Audio::AudioMixer::SAMPLE_RATE
+                      << " Hz, pasos sintetizados)" << std::endl;
+            g_audioListo.store(true);
+        } else {
+            std::cout << "AVISO: no se pudo abrir el dispositivo de audio." << std::endl;
+        }
+        return true;
+    }
+    ~AudioDeArranque() { if (hilo.joinable()) hilo.join(); }
+};
+static AudioDeArranque g_audioDeArranque;
+
 int main() {
     // Lo primero: sin consola, hasta los errores del arranque se perderían.
     initLogging();
@@ -59873,6 +60426,9 @@ int main() {
     setupSignalHandlers();
 
     marcaDeArranque("proceso: CRT, log, opciones y señales");
+    // El dispositivo de audio, en otro hilo desde ya (ver AudioDeArranque):
+    // waveOutOpen no necesita ni GLFW ni la ventana.
+    g_audioDeArranque.empezar();
     if (!glfwInit()) {
         fatalError("Voxel World - Error al iniciar",
                    "No se pudo inicializar GLFW.\n"
@@ -59909,16 +60465,9 @@ int main() {
         if (sscanf(v, "%dx%d", &a, &b) == 2 && a >= 320 && b >= 240) { anchoVentana = a; altoVentana = b; }
     }
     marcaDeArranque("glfwInit");
-    // ⭐ EL DISPOSITIVO DE AUDIO SE ABRE EN PARALELO. PEDIDO: "que mejore ... el
-    // tiempo de carga". MEDIDO ([CARGA] "mezclador (waveOutOpen)", banco):
-    // waveOutOpen tarda 0,22-0,65 s, todo espera del sistema de audio, en el
-    // hilo principal antes del menu. Ahora corre mientras se crea la ventana y
-    // se compilan los shaders; se recoge (join) donde antes se llamaba. Nadie
-    // toca g_audioMixer hasta ahi (no hay sonidos antes del menu).
-    struct HiloQueSeUne { std::thread t; ~HiloQueSeUne() { if (t.joinable()) t.join(); } };
-    bool audioAbierto = false;
-    HiloQueSeUne hiloAudio;
-    hiloAudio.t = std::thread([&audioAbierto] { audioAbierto = g_audioMixer.init(); });
+    // ⭐ EL DISPOSITIVO DE AUDIO SE ABRE EN PARALELO (waveOutOpen tarda de 0,2 a
+    // casi 2 s, todo espera del servicio de audio). Ya va en su hilo desde
+    // antes de glfwInit, y se recoge cuando esta: ver AudioDeArranque.
     GLFWwindow* window = glfwCreateWindow(anchoVentana, altoVentana, "Voxel World - Sandbox Infinito", NULL, NULL);
     if (!window) {
         fatalError("Voxel World - Error al iniciar",
@@ -60018,6 +60567,9 @@ int main() {
             g_progTerreno = g_progConRecorte;
         }
         marcaDeArranque("shaders del terreno (compilar y enlazar)");
+        // El cuerpo del jugador: si faltan sus texturas en la cache comprimida,
+        // se llenan desde ya en otro hilo (ver CuerpoEnFondo).
+        CuerpoEnFondo::empezar(window);
         if (g_progTerreno.valido()) {
             std::cout << "[TERRENO] Shader de terreno listo." << std::endl;
         } else {
@@ -60180,20 +60732,9 @@ int main() {
         // ---- AUDIO ----
         // Si el dispositivo no abre, el juego sigue sin sonido (no es fatal).
         marcaDeArranque("controlador de personaje y opciones");
-        if (hiloAudio.t.joinable()) hiloAudio.t.join();   // abierto en paralelo (ver glfwInit)
-        if (audioAbierto) {
-            marcaDeArranque("mezclador (espera al hilo de waveOutOpen)");
-            g_audioMixer.setMasterVolume(0.85f);   // con el limitador suave del mezclador
-            // La musica: las piezas de sounds/Music, barajadas distinto cada vez.
-            g_musica.iniciar(gamePath("sounds/Music"), (uint32_t)time(nullptr));
-            marcaDeArranque("mezclador y musica");
-            std::cout << "[MUSICA] " << g_musica.cuantas() << " piezas" << std::endl;
-            g_footsteps.init(&g_audioMixer);
-            std::cout << "Audio inicializado (waveOut " << Audio::AudioMixer::SAMPLE_RATE
-                      << " Hz, pasos sintetizados)" << std::endl;
-        } else {
-            std::cout << "AVISO: no se pudo abrir el dispositivo de audio." << std::endl;
-        }
+        // Sin esperar al dispositivo: se recoge en cuanto acabe (ver
+        // AudioDeArranque); el menu no lo necesita para salir.
+        g_audioDeArranque.recoger(false);
     } catch (const std::exception& e) {
         std::cerr << "ERROR creando PlayerController: " << e.what() << std::endl;
         return -1;
@@ -60554,6 +61095,9 @@ int main() {
     Vec3i pozoP(0, -1, 0);    // escena 'P': lo alto del pozo (y < 0: ninguno)
     int pozoFondoP = 0;
     // Escena 'C' (2026-12-17): las cascadas que se despiertan (ver mas abajo).
+    Vec3i escenaD(0, -1, 0);  // escena 'D' (el derrame): centro del suelo (y < 0: ninguna)
+    double escenaDT0 = 0.0;   // cuando se suelta el agua (glfwGetTime)
+    int escenaDPaso = 0;
     Vec3i escenaC(0, -1, 0);  // x0, base, z0 de la escena (y < 0: ninguna)
     double escenaCT0 = 0.0;   // cuando se abren los huecos (glfwGetTime)
     int escenaCPaso = 0;      // que eventos ya se hicieron
@@ -60822,9 +61366,9 @@ int main() {
                     }
                 }
                 static double ultimoC = 0.0;
-                if (tC > -1.0 && tC < 30.0 && glfwGetTime() - ultimoC > 0.25) {
+                if (tC > -1.0 && tC < 30.0 && glfwGetTime() - ultimoC > (tC > -0.1 && tC < 3.0 ? 0.04 : 0.25)) {
                     ultimoC = glfwGetTime();
-                    std::cout << "[AGUA3] t=" << tC << " activas=" << w.motorHidraulico().celdasActivas();
+                    std::cout << "[AGUA3] t=" << tC << " activas=" << w.motorHidraulico().celdasActivas() << " olas=" << w.motorHidraulico().olasDadas();
                     for (int s = 0; s < 4; ++s) {
                         const int zs = z0 + 4 * s;
                         long long sup = 0, inf = 0, total = 0;
@@ -60843,6 +61387,43 @@ int main() {
                                   << " pie=" << pie << " total=" << total;
                     }
                     std::cout << std::endl;
+                }
+            }
+            // La escena 'D': el derrame (ver arriba). Se suelta el agua y, cada 0,05 s,
+            // el radio del frente (la celda mojada mas lejana del centro, en el suelo),
+            // las celdas mojadas y las despiertas.
+            if (escenaD.y > 0 && g_gameState) {
+                World& w = g_gameState->world;
+                const int cx = escenaD.x, base = escenaD.y, cz = escenaD.z;
+                const double tD = glfwGetTime() - escenaDT0;
+                if (escenaDPaso == 0 && tD >= 0.0) {
+                    escenaDPaso = 1;
+                    const double tS0 = glfwGetTime();
+                    for (int dx = -2; dx <= 1; ++dx)
+                        for (int dz = -2; dz <= 1; ++dz)
+                            for (int y = base; y <= base + 5; ++y) w.setBlock(cx + dx, y, cz + dz, Compuesto::Agua::nuevo(Compuesto::Agua::LLENA));
+                    const double tS1 = glfwGetTime();
+                    for (int dx = -2; dx <= 1; ++dx)
+                        for (int dz = -2; dz <= 1; ++dz)
+                            for (int y = base; y <= base + 5; ++y) w.notifyWaterPlaced(cx + dx, y, cz + dz);
+                    std::cout << "[DERRAME] suelto t=" << glfwGetTime() << " ms: setBlock=" << (tS1 - tS0) * 1000.0
+                              << " avisos=" << (glfwGetTime() - tS1) * 1000.0 << std::endl;
+                }
+                static double ultimoD = 0.0;
+                if (escenaDPaso == 1 && tD < 30.0 && glfwGetTime() - ultimoD > 0.05) {
+                    ultimoD = glfwGetTime();
+                    double radio = 0.0;
+                    int mojadas = 0;
+                    for (int dx = -20; dx <= 20; ++dx)
+                        for (int dz = -20; dz <= 20; ++dz) {
+                            const BlockType b = w.getBlock(cx + dx, base, cz + dz);
+                            if (!(Compuesto::Agua::esAgua(b) || b == BLOCK_WATER)) continue;
+                            ++mojadas;
+                            const double r = std::sqrt((dx + 0.5) * (dx + 0.5) + (dz + 0.5) * (dz + 0.5));
+                            if (r > radio) radio = r;
+                        }
+                    std::cout << "[DERRAME] t=" << tD << " activas=" << w.motorHidraulico().celdasActivas()
+                              << " radio=" << radio << " mojadas=" << mojadas << " olas=" << w.motorHidraulico().olasDadas() << std::endl;
                 }
             }
             // El censo del agua colgada (VOXELWORLD_BENCH_AGUA_CENSO=s1,s2,...).
@@ -60881,6 +61462,107 @@ int main() {
                 g_gameState->player.yaw = benchFijoYaw;
                 g_gameState->player.pitch = benchFijoPitch;
                 syncControllerFromPlayer();
+            }
+            // ⭐ VOXELWORLD_BENCH_PECARI=1|2|3 (2026-12-17): a los 12 s levanta un corral de
+            // tierra de 15x15 delante del jugador (sin hierba alta que los tape) y suelta pecaries adultos vivos y un
+            // cadaver de cada especie pedida (1 collar, 2 labios blancos, 3 las dos), para
+            // fotografiar su atlas. VOXELWORLD_BENCH_LADO: 0 de cerca (2,5 bloques), 1 a
+            // distancia de juego (12 bloques), 2 desde arriba.
+            {
+                static bool pecariPuesto = false;
+                const char* bp = getenv("VOXELWORLD_BENCH_PECARI");
+                // El mundo del banco no trae level.dat: sin el, loadWorld no llama a
+                // iniciarFauna y no hay pecaries que soltar. Se arranca aqui.
+                if (bp && g_gameState && !g_gameState->pecaries) g_gameState->iniciarFauna();
+                if (bp && !pecariPuesto && g_gameState && g_gameState->pecaries &&
+                    g_gameState->screenState == SCREEN_IN_GAME && glfwGetTime() - benchInicio >
+                    (getenv("VOXELWORLD_BENCH_PECARI_SEG") ? atof(getenv("VOXELWORLD_BENCH_PECARI_SEG")) : 12.0)) {
+                    pecariPuesto = true;
+                    World& w = g_gameState->world;
+                    const Vec3 pj = g_gameState->player.position;
+                    // En TIERRA FIRME y a la altura del terreno (alturaSuelo del generador):
+                    // la fisica del pecari pisa esa superficie, no bloques puestos muy por
+                    // encima (a 110 los vivos caian a traves del corral), y delante del
+                    // jugador del banco hay mar. Se busca en anillos (14..86 bloques, 16
+                    // rumbos) el primer sitio con el centro y las 4 esquinas del corral por
+                    // encima del agua (65; el mar esta a 64). Sin generador o sin tierra, 110.
+                    int cx = (int)floorf(pj.x) + 14;
+                    int cz = (int)floorf(pj.z);
+                    int by = 110;
+                    if (TerrainGen::WorldGeneratorAAA* g0 = w.getWorldGen()) {
+                        AdaptadorMundoFauna ad0(g0, &w);
+                        bool hallado = false;
+                        for (int radio = 14; radio <= 86 && !hallado; radio += 6)
+                            for (int r = 0; r < 16 && !hallado; ++r) {
+                                const float ang = (float)r * 0.39269908f;
+                                const int px = (int)floorf(pj.x + cosf(ang) * (float)radio);
+                                const int pz = (int)floorf(pj.z + sinf(ang) * (float)radio);
+                                const float s0 = ad0.alturaSuelo(px, pz);
+                                bool seco = s0 >= 65.0f;
+                                for (int q = 0; q < 4 && seco; ++q)
+                                    seco = ad0.alturaSuelo(px + ((q & 1) ? 7 : -7), pz + ((q & 2) ? 7 : -7)) >= 65.0f;
+                                if (seco) { cx = px; cz = pz; by = (int)std::floor(s0) - 1; hallado = true; }
+                            }
+                    }
+                    std::cout << "[BENCH] corral de pecaries en " << cx << "," << by << "," << cz << std::endl;
+                    for (int dx = -7; dx <= 7; ++dx)
+                        for (int dz = -7; dz <= 7; ++dz)
+                            for (int dy = 0; dy <= 9; ++dy) {
+                                const bool muro = (dx == -7 || dx == 7 || dz == -7 || dz == 7) && dy <= 1;
+                                w.setBlock(cx + dx, by + dy, cz + dz,
+                                           dy == 0 ? BLOCK_DIRT : (muro ? BLOCK_COBBLESTONE : BLOCK_AIR));
+                            }
+                    TerrainGen::WorldGeneratorAAA* gen = w.getWorldGen();
+                    if (gen) {
+                        AdaptadorMundoFauna ad(gen, &w);
+                        const int modo = atoi(bp);
+                        const float y1 = (float)by + 1.0f;
+                        // Con las dos (3), el de collar a la izquierda y el de labios
+                        // blancos a la derecha; con una sola, en el centro.
+                        const float lz[2] = { (modo == 3) ? -2.2f : -0.5f, (modo == 3) ? 2.2f : -0.5f };
+                        // VOXELWORLD_BENCH_PECARI_MANADA=N: en vez de uno de cada, una
+                        // manada de N (de la especie de `modo`) dentro del corral: para
+                        // MEDIR el coste de una manada grande a la vista (tope de 30).
+                        const int manadaBanco = getenv("VOXELWORLD_BENCH_PECARI_MANADA")
+                                              ? atoi(getenv("VOXELWORLD_BENCH_PECARI_MANADA")) : 0;
+                        if (manadaBanco > 0)
+                            g_gameState->pecaries->soltarManada((float)cx + 1.5f, (float)cz + 0.5f, manadaBanco, ad, y1,
+                                                                (uint8_t)((modo & 2) ? 1 : 0));
+                        for (int e = 0; e < 2 && manadaBanco <= 0; ++e) {
+                            if (!(modo & (1 << e))) continue;
+                            const float oz = lz[e];
+                            g_gameState->pecaries->soltarUno((float)cx + 0.5f, (float)cz + 0.5f + oz, Fauna::EtapaPecari::ADULTO,
+                                                             ad, -1, y1, (uint8_t)e);
+                            g_gameState->pecaries->soltarCadaver((float)cx + 3.0f, y1, (float)cz + 0.5f + oz, 0.7f, 0.0f, 0.0f,
+                                                                 777u + (uint32_t)e, (uint8_t)e);
+                        }
+                    }
+                    const int lado = getenv("VOXELWORLD_BENCH_LADO") ? atoi(getenv("VOXELWORLD_BENCH_LADO")) : 0;
+                    if (lado == 1) {
+                        benchFijoPos = Vec3((float)cx - 11.5f, (float)by + 4.5f, (float)cz + 0.5f);
+                        benchFijoYaw = 270.0f;
+                        benchFijoPitch = -14.0f;
+                    } else if (lado == 2) {
+                        benchFijoPos = Vec3((float)cx - 2.5f, (float)by + 6.0f, (float)cz + 0.5f);
+                        benchFijoYaw = 270.0f;
+                        benchFijoPitch = -62.0f;
+                    } else {
+                        benchFijoPos = Vec3((float)cx - 3.0f, (float)by + 2.2f, (float)cz + 0.5f);
+                        benchFijoYaw = 270.0f;
+                        benchFijoPitch = -24.0f;
+                    }
+                    // VOXELWORLD_BENCH_PECARI_CAM="dx,dy,dz,yaw,pitch": camara libre
+                    // respecto al centro del corral (para acercarse a la cara, etc.).
+                    if (const char* pc = getenv("VOXELWORLD_BENCH_PECARI_CAM")) {
+                        float d[5] = { -3.0f, 2.2f, 0.5f, 270.0f, -24.0f };
+                        sscanf(pc, "%f,%f,%f,%f,%f", &d[0], &d[1], &d[2], &d[3], &d[4]);
+                        benchFijoPos = Vec3((float)cx + d[0], (float)by + d[1], (float)cz + d[2]);
+                        benchFijoYaw = d[3];
+                        benchFijoPitch = d[4];
+                    }
+                    benchFijoHasta = glfwGetTime() + 60.0;
+                    benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 3.0);
+                }
             }
             // VOXELWORLD_BENCH_PIEZAS=1: a los 12 s pone delante del jugador una
             // pieza de cada clase y la mesa, para fotografiar como se dibujan.
@@ -61045,6 +61727,29 @@ int main() {
                         benchFijoHasta = glfwGetTime() + 60.0;
                         benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 10.0);
                         std::cout << "[AGUA3] escena C en " << x0 << "," << base << "," << z0 << std::endl;
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'D') {
+                        // ⭐ EL DERRAME (2026-12-20). PEDIDO: "mejora [...] la velocidad de
+                        // expancion del agua, aumentala un 250%". Un suelo de piedra de 41 x 41
+                        // con un murete; a los 6 s se suelta en el centro un bloque de agua de
+                        // 4 x 4 x 6 de golpe (una presa que revienta) y se mide al log, cada
+                        // 0,05 s, hasta donde llega el frente y cuanta agua sigue despierta.
+                        World& w = g_gameState->world;
+                        const int cx = bx + 30, cz = bz, base = by + 6;
+                        for (int dx = -21; dx <= 21; ++dx)
+                            for (int dz = -21; dz <= 21; ++dz)
+                                for (int y = base - 1; y <= base + 10; ++y) {
+                                    const bool muro = dx == -21 || dx == 21 || dz == -21 || dz == 21;
+                                    const BlockType q = (y == base - 1 || (muro && y <= base + 1)) ? BLOCK_STONE : BLOCK_AIR;
+                                    if (w.getBlock(cx + dx, y, cz + dz) != q) w.setBlock(cx + dx, y, cz + dz, q);
+                                }
+                        escenaD = Vec3i(cx, base, cz);
+                        escenaDT0 = glfwGetTime() + 6.0;
+                        benchFijoPos = Vec3((float)cx + 0.5f, (float)base + 26.0f, (float)cz - 21.0f);
+                        benchFijoYaw = 180.0f;
+                        benchFijoPitch = -50.0f;
+                        benchFijoHasta = glfwGetTime() + 60.0;
+                        benchFotoEn = glfwGetTime() + (getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 7.0);
+                        std::cout << "[DERRAME] escena D en " << cx << "," << base << "," << cz << std::endl;
                     } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'V') {
                         // LA VEGETACION 3D (2026-12-13): una explanada de pasto en
                         // alto (lejos del agua), una fila de flores de las cuatro
@@ -61101,6 +61806,73 @@ int main() {
                         benchFijoHasta = glfwGetTime() + (crecidos ? 26.0 : 14.0);   // (los crecidos tardan en remallarse)
                         benchFotoEn = glfwGetTime() + (crecidos ? 22.0 : 10.0);
                         std::cout << "[BENCH] vegetacion 3D en " << cx << "," << base << "," << cz << std::endl;
+                    } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'B') {
+                        // ⭐ EL BOSQUE DENSO (2026-12-20, FollajeArbol.h). Para medir A/B
+                        // y fotografiar la copa (VOXELWORLD_HOJAS_BLOQUE=1: la de antes).
+                        // Una explanada de 48 x 48 en alto y una rejilla de 8 x 8 arboles
+                        // crecidos cada 6 bloques. VOXELWORLD_BENCH_BOSQUE: los tipos de
+                        // generarArbol separados por comas, en turno (7 encino, 9 ocote,
+                        // 8 oyamel, 3 pino, 15 mezquite...); sin ella, el encinar (7).
+                        // VOXELWORLD_BENCH_LADO: 1 bajo la copa, 2 a media distancia
+                        // (desde el borde), 3 lejos y en alto, 4 DENTRO de una copa (el
+                        // jugador la atraviesa: se aparta sin deformarse), 5 de cerca a
+                        // un arbol del borde (ramas maestras y ramilletes).
+                        World& w = g_gameState->world;
+                        const int base = by + 14, x0 = bx + 6, z0 = bz - 24;
+                        std::vector<int> tipos;
+                        {
+                            const char* lb = getenv("VOXELWORLD_BENCH_BOSQUE");
+                            std::string s = lb ? lb : "7";
+                            size_t i = 0;
+                            while (i < s.size()) {
+                                const size_t j = s.find(',', i);
+                                tipos.push_back(atoi(s.substr(i, j == std::string::npos ? std::string::npos : j - i).c_str()));
+                                if (j == std::string::npos) break;
+                                i = j + 1;
+                            }
+                            if (tipos.empty()) tipos.push_back(7);
+                        }
+                        const double tB = glfwGetTime();
+                        const bool lote = !w.enLote();
+                        if (lote) w.abrirLote();
+                        for (int dx = 0; dx < 48; ++dx)
+                            for (int dz = 0; dz < 48; ++dz)
+                                for (int dy = -2; dy <= 30; ++dy) {
+                                    const BlockType q = dy < 0 ? BLOCK_STONE : (dy == 0 ? BLOCK_GRASS : BLOCK_AIR);
+                                    if (w.getBlock(x0 + dx, base + dy, z0 + dz) != q) w.setBlock(x0 + dx, base + dy, z0 + dz, q);
+                                }
+                        int n = 0;
+                        for (int a = 0; a < 8; ++a)
+                            for (int b = 0; b < 8; ++b, ++n)
+                                w.generarArbol(x0 + 3 + 6 * a + (b & 1), base + 1, z0 + 3 + 6 * b + (a & 1),
+                                               tipos[(size_t)n % tipos.size()], n * 7);
+                        if (lote) w.cerrarLote();
+                        int nodos = 0;
+                        for (int dx = 0; dx < 48; ++dx)
+                            for (int dz = 0; dz < 48; ++dz)
+                                for (int dy = 1; dy <= 30; ++dy)
+                                    if (esHojaDeArbol(w.getBlock(x0 + dx, base + dy, z0 + dz))) ++nodos;
+                        std::cout << "[BOSQUE] " << n << " arboles, " << nodos << " nodos de follaje en "
+                                  << (glfwGetTime() - tB) * 1000.0 << " ms (follaje "
+                                  << (Follaje::hojasSonBloque() ? "BLOQUE" : "ARBOL") << ")" << std::endl;
+                        const char* ladoB = getenv("VOXELWORLD_BENCH_LADO");
+                        const char lb = ladoB ? *ladoB : '1';
+                        const float cxB = (float)x0 + 24.0f, czB = (float)z0 + 24.0f;
+                        benchFijoYaw = 90.0f;
+                        if (lb == '2')      { benchFijoPos = Vec3((float)x0 + 64.0f, (float)base + 5.0f, czB); benchFijoPitch = -4.0f; }
+                        else if (lb == '3') { benchFijoPos = Vec3((float)x0 + 130.0f, (float)base + 34.0f, czB); benchFijoPitch = -14.0f; }
+                        else if (lb == '4' || lb == '5') {
+                            // El arbol de la esquina (a = 7, b = 3): su copa, buscada en la columna.
+                            const int tx = x0 + 3 + 6 * 7 + 1, tz = z0 + 3 + 6 * 3 + 1;
+                            int copa = base + 6;
+                            for (int y = base + 1; y <= base + 30; ++y)
+                                if (esHojaDeArbol(w.getBlock(tx + 1, y, tz))) { copa = y; break; }
+                            if (lb == '4') { benchFijoPos = Vec3((float)tx + 1.6f, (float)copa + 0.5f, (float)tz + 0.5f); benchFijoPitch = 10.0f; }
+                            else           { benchFijoPos = Vec3((float)tx + 7.5f, (float)copa - 0.5f, (float)tz + 0.5f); benchFijoPitch = 8.0f; }
+                        } else              { benchFijoPos = Vec3(cxB + 2.5f, (float)base + 1.0f, czB + 0.5f); benchFijoPitch = 18.0f; }
+                        const double espera = getenv("VOXELWORLD_BENCH_ESPERA") ? atof(getenv("VOXELWORLD_BENCH_ESPERA")) : 20.0;
+                        benchFijoHasta = glfwGetTime() + 600.0;
+                        benchFotoEn = glfwGetTime() + espera;
                     } else if (*getenv("VOXELWORLD_BENCH_PIEZAS") == 'H') {
                         // LOS COLIBRIES (2026-12-15, PEDIDO: el garganta rubi). Una
                         // explanada de pasto en alto con una fila de nochebuenas y
@@ -61159,6 +61931,31 @@ int main() {
                                 const int macho = cm.forzar(gr, true, (float)gx + 2.7f, (float)gy + 1.6f, (float)gz + 1.5f, Colibries::ESTACIONARIO, -1.5708f);
                                 cm.forzarCortejo(macho, hembra);
                             }
+                            // LA VIDA (2026-12-17):
+                            //   DORMIDO  los dos posados duermen (normotermicos, sin torpor)
+                            //   CADAVER  dos cadaveres (macho y hembra) en el pasto
+                            //   NIDO     un nido con sus 2 huevos en lo alto del poste y la
+                            //            hembra en el otro
+                            //   POLLOS   el nido con 2 pollos a media crianza
+                            else if (std::strcmp(modoC, "DORMIDO") == 0) {
+                                for (Colibries::Ave& a : cm.aves) if (a.estado == Colibries::PERCHADO) a.dormido = true;
+                            } else if (std::strcmp(modoC, "CADAVER") == 0) {
+                                cm.aves.clear();
+                                cm.soltarCadaver((float)gx + 1.75f, (float)gy, (float)gz + 1.05f, 0.5f, gr, true);
+                                cm.soltarCadaver((float)gx + 1.55f, (float)gy, (float)gz + 2.05f, 2.4f, gr, false);
+                                for (Colibries::Cadaver& c : cm.cadaveres) c.enSuelo = true;
+                            } else if (std::strcmp(modoC, "NIDO") == 0 || std::strcmp(modoC, "POLLOS") == 0) {
+                                const bool pollos = modoC[0] == 'P';
+                                cm.aves.clear();
+                                const int h = cm.forzar(gr, false, (float)gx + 1.5f, (float)gy + 1.0f + alPer, (float)gz + 2.5f, Colibries::PERCHADO, 1.5708f - 0.6f);
+                                const int n = cm.forzarNido(gr, (float)gx + 1.5f, (float)gy + 1.0f, (float)gz + 1.5f,
+                                                            pollos ? Colibries::N_POLLOS : Colibries::N_INCUBACION, h);
+                                Colibries::Nido& N = cm.nidos[(size_t)n];
+                                N.giro = 0.4f;
+                                if (pollos) N.tEtapa = cm.dias - 0.55 * N.durEtapa;   // a media crianza
+                                cm.aves[(size_t)h].percheX = (float)gx + 1.5f;           // ella, en su poste
+                                cm.aves[(size_t)h].percheZ = (float)gz + 2.5f;
+                            }
                         }
                         }
                         const char* ladoC = getenv("VOXELWORLD_BENCH_LADO");
@@ -61167,6 +61964,10 @@ int main() {
                         else if (lc == '2') { benchFijoPos = Vec3((float)gx + 2.25f, (float)gy - 0.55f, (float)gz + 2.0f); benchFijoPitch = -8.0f; }
                         else                { benchFijoPos = Vec3((float)gx + 6.5f, (float)gy, (float)gz + 0.5f); benchFijoPitch = -8.0f; }
                         benchFijoYaw = 90.0f;     // mirando al oeste (-X)
+                        // Los cadaveres y el nido se miran desde arriba.
+                        if (const char* mC = getenv("VOXELWORLD_BENCH_ANIM"))
+                            if (lc == '2' && (std::strcmp(mC, "CADAVER") == 0 || std::strcmp(mC, "NIDO") == 0 || std::strcmp(mC, "POLLOS") == 0))
+                                benchFijoPitch = std::strcmp(mC, "CADAVER") == 0 ? -45.0f : -28.0f;
                         benchFijoHasta = glfwGetTime() + 14.0;
                         benchFotoEn = glfwGetTime() + 10.0;
                         std::cout << "[BENCH] colibries en " << gx << "," << gy << "," << gz << std::endl;
@@ -61538,6 +62339,9 @@ int main() {
                 if (g_gameState->screenState != SCREEN_MAIN_MENU) g_cargaDeArranque.todo();
                 else if (++cuadrosVistos > 2) g_cargaDeArranque.paso(0.004, true);
             }
+            // ⭐ El audio: en el menu, si ya esta; fuera de el, se espera (ver
+            // AudioDeArranque). Ya recogido, no cuesta nada.
+            if (g_gameState) g_audioDeArranque.recoger(g_gameState->screenState != SCREEN_MAIN_MENU);
 
             // ⭐ Protección crítica: Verificar que el estado del juego es válido
             if (!g_gameState) {
@@ -61694,7 +62498,8 @@ int main() {
                                   << " | peor: fis=" << peorFis
                                   << " chunks=" << peorChunks
                                   << " render=" << peorRender
-                                  << " swap=" << peorSwap << std::endl;
+                                  << " swap=" << peorSwap
+                                  << " | mallasGPU=" << (g_bytesMallasGPU >> 20) << "MB" << std::endl;
                         fpsFrames = 0; fpsAcum = 0.0; fpsPeor = 0.0;
                         acPhys = acChunks = acRender = acSwap = 0.0;
                     }
@@ -61842,6 +62647,25 @@ int main() {
             // ⭐ El cesped 3D, antes de que se malle nada de este mundo (ver
             // World::prepararCespedDenso). Ya preparado, no cuesta nada.
             if (g_cargaDeArranque.hecha) g_gameState->world.prepararCespedDenso();
+
+            // ⭐ LO QUE PREPARABA EL PRIMER CUADRO, MIENTRAS SE ESPERAN LOS CHUNKS
+            // (2026-12-20). PEDIDO: "mejora el rendimiento,tiempo de carga" y
+            // los tirones al arrancar.
+            // MEDIDO (sondas por tramo, banco, UHD 620): el primer cuadro dentro
+            // del mundo tardaba 430-930 ms; de eso, preparar el cuerpo (cache
+            // de texturas, shader, modelo) 63-145 ms, los cuadros del agua
+            // 156-388 ms (ahora en otro hilo, aqui solo se recogen) y el musgo
+            // (programa y parche). Aqui la pantalla de carga solo espera a los
+            // hilos que generan los chunks: se hace una cosa por cuadro, en
+            // ese rato, y el primer cuadro del mundo ya no las hace. Lo que se
+            // dibuja despues es lo mismo (las mismas funciones, antes).
+            if (g_cargaDeArranque.hecha) {
+                static int precalentado = 0;
+                if (precalentado == 0) prepararCuerpoGPU();
+                else if (precalentado == 1) g_gameState->world.prepararMusgoGPU();
+                else if (precalentado == 2 && g_textureManager) g_textureManager->animarAguaEnArray(g_relojMundo);
+                if (precalentado < 3) ++precalentado;
+            }
 
             // ⭐⭐⭐ GENERACIÓN OPTIMIZADA DE CHUNKS INICIALES
             // Generar chunks de forma GRADUAL para evitar freeze
@@ -62053,6 +62877,10 @@ int main() {
 
                     // Cada uno va a SU seccion del catalogo (Catalogo::seccionDe).
                     auto ponerEnCreativo = [&](BlockType bt) {
+                        // ⭐ Las hojas ya no son bloques (FollajeArbol.h): en el
+                        // creativo esta su item, la Hoja (mas abajo). Con
+                        // VOXELWORLD_HOJAS_BLOQUE=1 vuelven los bloques de hoja.
+                        if (Follaje::fueraDelCreativoPorFollaje(bt)) return;
                         g_catalogo.datos.poner(bt);
                         ++creativeCount;
                     };
@@ -62141,6 +62969,9 @@ int main() {
                     ponerEnCreativo(BLOCK_LANZA_PEDERNAL);
                     ponerEnCreativo(BLOCK_DAGA_OBSIDIANA);
                     ponerEnCreativo(BLOCK_PINA_PINO);
+                    // PEDIDO (2026-12-20): "que sean totalmente el item de Hoja,
+                    // que tambien debe estar en el inventario de creativo".
+                    ponerEnCreativo(BLOCK_HOJA_ARBOL);
                     ponerEnCreativo(BLOCK_WOOD_MEZQUITE);
                     ponerEnCreativo(BLOCK_LEAVES_MEZQUITE);
                     ponerEnCreativo(BLOCK_PLANKS_MEZQUITE);
@@ -62334,11 +63165,19 @@ int main() {
                     // Y el cadaver, para poder tirarlo y probar el ragdoll
                     // sin tener que cazar un pecari antes.
                     ponerEnCreativo(BLOCK_CADAVER_PECARI);
+                    // El pecari de labios blancos (2026-12-17): su huevo y su cadaver,
+                    // junto a los del de collar (seccion VARIOS).
+                    ponerEnCreativo(BLOCK_HUEVO_PECARI_LABIOS);
+                    ponerEnCreativo(BLOCK_CADAVER_PECARI_LABIOS);
                     // Los huevos de los colibries (2026-12-17): uno por especie de la
                     // tabla; el icono es el macho de cada una.
                     ponerEnCreativo(BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI);
                     ponerEnCreativo(BLOCK_HUEVO_COLIBRI_PICO_ANCHO);
                     ponerEnCreativo(BLOCK_HUEVO_COLIBRI_BERILO);
+                    // Y sus cadaveres (2026-12-17).
+                    ponerEnCreativo(BLOCK_CADAVER_COLIBRI_GARGANTA_RUBI);
+                    ponerEnCreativo(BLOCK_CADAVER_COLIBRI_PICO_ANCHO);
+                    ponerEnCreativo(BLOCK_CADAVER_COLIBRI_BERILO);
 
                     // ⭐ LOS 5000 DE LA QUIMICA, al final: elementos,
                     // compuestos y aleaciones, en el orden de su rango.
@@ -63144,6 +63983,17 @@ int main() {
                         const Vec3 pos((float)s.x + 0.5f,
                                        (float)s.y + 0.5f,
                                        (float)s.z + 0.5f);
+                        // ⭐ LA COPA DE UN ARBOL TALADO (FollajeArbol.h): se
+                        // deshace al caer con su tronco, y deja pocas hojas y
+                        // palos (cosechaAlTalar), no los 7-11 de cada
+                        // ramillete arrancado a mano -- eran ~1.500 items por
+                        // arbol. Las hojas, a mano, en la copa en pie.
+                        if (Follaje::esNodoFollaje(s.tipo)) {
+                            const Follaje::Cosecha c = Follaje::cosechaAlTalar(s.x, s.y, s.z);
+                            for (int n = 0; n < c.hojas; ++n) g_gameState->spawnItem(pos, BLOCK_HOJA_ARBOL);
+                            for (int n = 0; n < c.palos; ++n) g_gameState->spawnItem(pos, BLOCK_STICK);
+                            continue;
+                        }
                         for (const BlockDrop& d :
                                  getBlockDrops(s.tipo, s.x, s.y, s.z)) {
                             if (d.chance < 1.0f) continue;
@@ -63979,13 +64829,17 @@ int main() {
                     // El esqueleto en reposo depende de la ETAPA (una cria
                     // tiene las patas mas cortas), asi que se cachean los
                     // cinco y se reusan.
-                    static Fauna::EsqueletoReposo esqPorEtapa[5];
+                    // Y de la ESPECIE (2026-12-17): el de labios blancos es mas
+                    // grande, y su malla se doblaria con huesos que no son suyos.
+                    static Fauna::EsqueletoReposo esqPorEtapa[2][5];
                     static bool esqListos = false;
                     if (!esqListos) {
+                        for (int s = 0; s < 2; ++s)
                         for (int e = 0; e < 5; ++e) {
-                            Fauna::ParametrosPecari pe = Fauna::Especies::pecariDeCollar();
+                            Fauna::ParametrosPecari pe = Fauna::CacheMallas::parametrosDe(
+                                Fauna::MundoPecaries::MallaDeEspecie((uint8_t)s));
                             pe = Fauna::Especies::aplicarEdad(pe, e);
-                            esqPorEtapa[e] = Fauna::EsqueletoDePecari(pe);
+                            esqPorEtapa[s][e] = Fauna::EsqueletoDePecari(pe);
                         }
                         esqListos = true;
                     }
@@ -64119,7 +64973,7 @@ int main() {
 
                             const int etapaIdx = inst.etapa;
                             Fauna::ResolverPose(
-                                esqPorEtapa[(etapaIdx < 0 || etapaIdx > 4) ? 3 : etapaIdx],
+                                esqPorEtapa[inst.especie == 1 ? 1 : 0][(etapaIdx < 0 || etapaIdx > 4) ? 3 : etapaIdx],
                                 poseEsq, transHuesos);
 
                             Fauna::DeformarMalla(*malla, *inst.pesos,
@@ -64199,18 +65053,55 @@ int main() {
                                            inst.z + pz * esc);
                         };
 
+                        // ============================================
+                        // --- ⭐ EL ATLAS DE LA LAMINA (2026-12-17) ---
+                        // ============================================
+                        // PEDIDO: "has que el pecari tenga este texture map". Si la
+                        // malla trae UV (CacheMallas + PecariTextura.h) y el atlas de
+                        // su especie cargo, el color sale de la textura: el vertice
+                        // solo pone la LUZ (blanco por el sombreado) y GL_MODULATE la
+                        // multiplica. Sin atlas, el color por vertice de siempre.
+                        // Una UV por ESQUINA (no por vertice): la costura de cada
+                        // anillo separa la isla dorsal de la ventral sin duplicar
+                        // vertices, asi que piel, heridas y musculos no cambian.
+                        const GLuint atlasPec = malla->tieneUV() ? texturaPecari(inst.especieAtlas) : 0;
+                        const float* uvE = atlasPec ? malla->uvEsquina.data() : nullptr;
+                        if (atlasPec) {
+                            glEnable(GL_TEXTURE_2D);
+                            ligarAtlasPecari(atlasPec);
+                            glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+                        }
+                        // Los colmillos van al final de los indices y SIN atlas
+                        // (marfil por vertice): la lamina no los pinta.
+                        const size_t finTex = malla->finAtlas < malla->indices.size()
+                                            ? malla->finAtlas : malla->indices.size();
+                        bool texturaPuesta = (uvE != nullptr);
                         glBegin(GL_TRIANGLES);
                         for (size_t t = 0; t + 2 < malla->indices.size(); t += 3) {
+                            if (texturaPuesta && t >= finTex) {
+                                glEnd();
+                                glDisable(GL_TEXTURE_2D);
+                                texturaPuesta = false;
+                                glBegin(GL_TRIANGLES);
+                            }
                             if (malla->indices[t]     >= nVert ||
                                 malla->indices[t + 1] >= nVert ||
                                 malla->indices[t + 2] >= nVert) continue;
                             for (int k = 0; k < 3; ++k) {
                                 const Fauna::VerticeAnimal& v =
                                     (*verts)[malla->indices[t + k]];
-                                emitir(v.pos, v.normal, v.r, v.g, v.b);
+                                if (texturaPuesta) {
+                                    glTexCoord2f(uvE[(t + k) * 2], uvE[(t + k) * 2 + 1]);
+                                    emitir(v.pos, v.normal, Fauna::GANANCIA_ATLAS_PECARI,
+                                           Fauna::GANANCIA_ATLAS_PECARI, Fauna::GANANCIA_ATLAS_PECARI);
+                                } else {
+                                    emitir(v.pos, v.normal, v.r, v.g, v.b);
+                                }
                             }
                         }
                         glEnd();
+                        // El pelo vuelve a tomar el color del atlas.
+                        if (atlasPec && !texturaPuesta) glEnable(GL_TEXTURE_2D);
 
                         // ============================================
                         // --- EL PELO (fase 5) ---
@@ -64238,10 +65129,22 @@ int main() {
                             }
                             glLineWidth(1.3f);
                             glBegin(GL_LINES);
+                            // Con atlas, cada cerda toma el color pintado donde nace
+                            // (la UV de su vertice): se conserva el volumen del pelo,
+                            // coloreado por la lamina.
+                            const float* uvV = (atlasPec && malla->uvVertice.size() == (size_t)nVert * 2)
+                                             ? malla->uvVertice.data() : nullptr;
                             for (const Fauna::Cerda& c : Fauna::CerdasDe(*malla)) {
                                 if (c.vert >= nVert) continue;
                                 const Fauna::VerticeAnimal& b = (*verts)[c.vert];
                                 const Fauna::V3 punta = Fauna::PuntaCerda(c, b, ent);
+                                if (uvV) {
+                                    glTexCoord2f(uvV[c.vert * 2], uvV[c.vert * 2 + 1]);
+                                    { const float gb = 0.80f * Fauna::GANANCIA_ATLAS_PECARI, gp = 0.62f * Fauna::GANANCIA_ATLAS_PECARI;
+                                      emitir(b.pos, b.normal, gb, gb, gb);
+                                      emitir(punta, b.normal, gp, gp, gp); }
+                                    continue;
+                                }
                                 emitir(b.pos, b.normal, b.r * 0.80f, b.g * 0.80f, b.b * 0.80f);
                                 emitir(punta, b.normal, b.r * 0.55f, b.g * 0.55f, b.b * 0.55f);
                             }
@@ -64293,6 +65196,8 @@ int main() {
                             glDepthMask(GL_TRUE);
                             glDisable(GL_TEXTURE_2D);   // el cuerpo va sin textura
                         }
+                        // Lo que viene despues del pecari se dibuja como estaba.
+                        if (atlasPec) glDisable(GL_TEXTURE_2D);
                     }
 
                     glColor3f(1.0f, 1.0f, 1.0f);
@@ -64339,7 +65244,8 @@ int main() {
             // entre `sombra` y `sol` segun el reflejo N.H (H entre el sol y la
             // camara). PEDIDO: la garguera "a contraluz o sin sol directo puede
             // verse negra". Por vertice en CPU: ~2.000 vertices por ave.
-            if (!g_gameState->colibries.aves.empty()) {
+            if (!g_gameState->colibries.aves.empty() || !g_gameState->colibries.nidos.empty() ||
+                !g_gameState->colibries.cadaveres.empty()) {
                 struct RecursosColibri {
                     Colibries::Malla mallas[Colibries::N_POSES];
                     Colibries::Rig rigs[Colibries::N_POSES];   // piezas y pivotes (ColibriAnim.h)
@@ -64347,6 +65253,12 @@ int main() {
                     bool alas = false;                         // hay tarjetas de ala para animar
                     GLuint tex[2] = { 0, 0 };   // atlas del macho y de la hembra
                     int estado = 0;             // 0 sin intentar, 1 listo, -1 falta
+                    // El nido (2026-12-17): la taza y sus 2 huevos (separados por triangulo).
+                    Colibries::Malla nido;
+                    std::vector<uint8_t> tagNido;
+                    float huevoC[2][3] = {};
+                    bool huevosNido = false;
+                    float medioAncho = 0.05f;   // de la malla de torpor: lo que sube tumbada de lado
                 };
                 static std::vector<RecursosColibri> recursos;
                 if (recursos.size() < (size_t)Colibries::numEspecies()) recursos.resize((size_t)Colibries::numEspecies());
@@ -64361,6 +65273,14 @@ int main() {
                     R.tex[0] = cargarAtlas(base + E.macho.atlas);
                     R.tex[1] = std::strcmp(E.hembra.atlas, E.macho.atlas) == 0 ? R.tex[0] : cargarAtlas(base + E.hembra.atlas);
                     R.estado = (ok && R.tex[0] && R.tex[1]) ? 1 : -1;
+                    if (E.mallaNido && *E.mallaNido && Colibries::cargarObj(base + E.mallaNido, R.nido))
+                        R.huevosNido = Colibries::separarHuevos(R.nido, R.tagNido, R.huevoC) == 2;
+                    {
+                        float mn = 0.0f;
+                        const std::vector<float>& vt = R.mallas[Colibries::P_TORPOR].v;
+                        for (size_t i = 0; i < vt.size(); i += 5) mn = (std::min)(mn, vt[i]);
+                        R.medioAncho = -mn;
+                    }
                     // El rig (2026-12-17): las islas del JSON del atlas de la especie
                     // (el "*_atlas.json" de su carpeta) dicen que triangulo es
                     // cabeza, cola, ala, patas o borron; sin JSON, por posicion.
@@ -64425,7 +65345,9 @@ int main() {
                     glPushMatrix();
                     glTranslatef(a.x, a.y, a.z);
                     glRotatef(yawD * 57.29578f, 0.0f, 1.0f, 0.0f);
-                    if (A.escala != 1.0f) glScalef(A.escala, A.escala, A.escala);
+                    // Los volantones, algo menores (escalaEdad).
+                    const float escAve = A.escala * g_gameState->colibries.escalaEdad(a);
+                    if (escAve != 1.0f) glScalef(escAve, escAve, escAve);
                     // La matriz GLOBAL de la animacion (cabeceo, alabeo, plumaje, pico
                     // en la flor): la aplica OpenGL; los vertices del cuerpo no se tocan.
                     float g16[16];
@@ -64551,7 +65473,86 @@ int main() {
                         glEnd();
                     }
                     glPopMatrix();
-                    if (vuela && E.aleteo == Colibries::Aleteo::BORRON) borrones.push_back({ &a, &R, D, tex, f, A.escala, std::sqrt(d2) });
+                    if (vuela && E.aleteo == Colibries::Aleteo::BORRON) borrones.push_back({ &a, &R, D, tex, f, escAve, std::sqrt(d2) });
+                }
+                // ⭐ NIDOS Y CADAVERES (2026-12-17, PEDIDO: "que puedan dormir, morir y
+                // tener cadaveres y reproducirse"). El nido: la taza de la especie, que
+                // crece mientras la hembra la construye, con 0, 1 o 2 huevos; los pollos,
+                // la malla de torpor pequena y oscura (piel desnuda al nacer) que crece y
+                // aclara hasta volar (ESTIMADO). El cadaver: la de torpor, de lado.
+                {
+                    Colibries::Mundo& CM = g_gameState->colibries;
+                    auto luzEn = [&](float x, float y, float z) {
+                        const float l = (float)g_gameState->world.getLightAt((int)std::floor(x), (int)std::floor(y), (int)std::floor(z)) / 15.0f;
+                        return (std::min)(1.0f, 0.18f + 0.82f * l * (0.25f + 0.75f * sol));
+                    };
+                    auto lejosCam = [&](float x, float y, float z) {
+                        const float dx = camC.x - x, dy = camC.y - y, dz = camC.z - z;
+                        return dx * dx + dy * dy + dz * dz > 64.0f * 64.0f;
+                    };
+                    auto emitir = [](const Colibries::Malla& M, const std::vector<uint8_t>* tag, int quiero) {
+                        glBegin(GL_TRIANGLES);
+                        for (size_t t = 0; t < M.triangulos(); ++t) {
+                            if (!M.borron.empty() && M.borron[t]) continue;
+                            if (tag && t < tag->size() && (int)(*tag)[t] != quiero) continue;
+                            for (size_t k = t * 15; k < t * 15 + 15; k += 5) { glTexCoord2f(M.v[k + 3], M.v[k + 4]); glVertex3f(M.v[k], M.v[k + 1], M.v[k + 2]); }
+                        }
+                        glEnd();
+                    };
+                    auto atar = [](GLuint t) { glBindTexture(GL_TEXTURE_2D, t); if (g_textureManager) g_textureManager->invalidateBindCache(t); };
+                    for (const Colibries::Nido& n : CM.nidos) {
+                        if (lejosCam(n.x, n.y, n.z)) continue;
+                        RecursosColibri& R = preparar(n.especie);
+                        if (R.estado != 1 || R.nido.v.empty()) continue;
+                        const float f = luzEn(n.x, n.y + 0.2f, n.z);
+                        const float u = n.durEtapa > 0 ? (float)(std::min)(1.0, (std::max)(0.0, (CM.dias - n.tEtapa) / n.durEtapa)) : 1.0f;
+                        const float crece = n.etapa == Colibries::N_CONSTRUYENDO ? 0.35f + 0.65f * u : 1.0f;
+                        atar(R.tex[0]);
+                        glColor4f(f, f, f, 1.0f);
+                        glPushMatrix();
+                        glTranslatef(n.x, n.y, n.z);
+                        glRotatef(n.giro * 57.29578f, 0.0f, 1.0f, 0.0f);
+                        glPushMatrix();
+                        glScalef(crece, crece, crece);
+                        emitir(R.nido, R.huevosNido ? &R.tagNido : nullptr, 0);
+                        glPopMatrix();
+                        if (R.huevosNido && n.huevos >= 1) emitir(R.nido, &R.tagNido, 1);
+                        if (R.huevosNido && n.huevos >= 2) emitir(R.nido, &R.tagNido, 2);
+                        if (n.pollos > 0) {
+                            const Colibries::Malla& MT = R.mallas[Colibries::P_TORPOR];
+                            const float e = 0.35f + 0.5f * u;
+                            const float fc = f * (0.55f + 0.45f * u);
+                            atar(R.tex[1]);
+                            glColor4f(fc, fc, fc, 1.0f);
+                            for (int k = 0; k < n.pollos && k < 2; ++k) {
+                                const float* c = R.huevoC[k];
+                                glPushMatrix();
+                                glTranslatef(c[0], c[1] * 0.6f, c[2]);
+                                glRotatef(k ? 200.0f : 20.0f, 0.0f, 1.0f, 0.0f);
+                                glScalef(e, e, e);
+                                emitir(MT, nullptr, 0);
+                                glPopMatrix();
+                            }
+                        }
+                        glPopMatrix();
+                    }
+                    for (const Colibries::Cadaver& c : CM.cadaveres) {
+                        if (lejosCam(c.x, c.y, c.z)) continue;
+                        RecursosColibri& R = preparar(c.especie);
+                        if (R.estado != 1) continue;
+                        const Colibries::Aspecto& A = Colibries::aspectoDe(Colibries::especieDe(c.especie), c.macho);
+                        const float e = A.escala * (c.joven ? 0.92f : 1.0f);
+                        const float f = luzEn(c.x, c.y + 0.2f, c.z) * 0.9f;
+                        atar(R.tex[c.macho ? 0 : 1]);
+                        glColor4f(f, f, f, 1.0f);
+                        glPushMatrix();
+                        glTranslatef(c.x, c.y + R.medioAncho * e, c.z);
+                        glRotatef(c.yaw * 57.29578f, 0.0f, 1.0f, 0.0f);
+                        glRotatef(90.0f, 0.0f, 0.0f, 1.0f);     // de lado
+                        glScalef(e, e, e);
+                        emitir(R.mallas[Colibries::P_TORPOR], nullptr, 0);
+                        glPopMatrix();
+                    }
                 }
                 // Las alas que baten: el abanico de la malla (translucido) y, de cerca,
                 // 2-3 copias de cada ala a lo largo del obturador (ColibriAnim.h).
@@ -64819,7 +65820,7 @@ int main() {
                         tDisparo = 0.0f;
                         varDisparo = (g_golpesAAnimal - 1) % 3;
                         ladoDisparo = ((g_golpesAAnimal - 1) / 3) % 2 == 0 ? 1 : 0;
-                    } else if (golpea && !clicAntes && !rr.hit) {
+                    } else if (golpea && !clicAntes && !rr.hit && !rr.follaje) {   // (la copa no es "aire")
                         // Al aire: derecha, izquierda, derecha... (ver aplicarDisparo)
                         static int golpesAlAire = 0;
                         disparo = Accion::GOLPE_AIRE;
@@ -65928,7 +66929,9 @@ int main() {
                 }
             }
         }
-        if (rayResult.hit && !g_gameState->isPaused) {
+        // (Con la copa delante no hay cubo que marcar: el clic arranca hojas,
+        // no ese bloque de detras. Ni contorno ni grietas sobre el follaje.)
+        if (rayResult.hit && !rayResult.copaDelante() && !g_gameState->isPaused) {
             renderBlockOutline(rayResult.blockPos, g_gameState->player.position,
                                rayResult.normal);
 
@@ -66959,7 +67962,7 @@ int main() {
                         g_textureManager->invalidateBindCache();
                 }
             }
-        g_tramoDibujo.corte(5);
+        g_tramoDibujo.corte(5, true);   // el ultimo del cuadro (ver TramoStream)
             guardarCapturaSiSePidio(window);   // boton CAPTURA DE PANTALLA de la pausa
             static long long cuadrosBanco = 0;
             static double primerCuadroBanco = glfwGetTime();
@@ -67143,6 +68146,9 @@ int main() {
     // Cerrar el audio antes que nada: el callback de waveOut corre en otro
     // hilo y podría tocar estructuras que estamos a punto de destruir.
     g_faseCierre = "mezclador";
+    // Por si se cierra antes de que el dispositivo acabara de abrirse: sin
+    // esto, shutdown() no lo veria abierto y quedaria sin cerrar.
+    if (g_audioDeArranque.hilo.joinable()) g_audioDeArranque.hilo.join();
     g_audioMixer.shutdown();
     g_faseCierre = "musica (MCI)";
     g_musica.cerrar();     // MCI, antes de salir: en la destruccion de estaticos se colgaba
@@ -67176,6 +68182,7 @@ int main() {
     }
 
     g_faseCierre = "ventana";
+    CuerpoEnFondo::esperar();   // si aun llenaba la cache, antes de cerrar GLFW
     glfwDestroyWindow(window);
     glfwTerminate();
 

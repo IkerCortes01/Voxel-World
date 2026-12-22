@@ -56,6 +56,7 @@ public:
     int      etapa = 3;
     float    escala = 1.0f;
     uint32_t semilla = 0;
+    uint8_t  especie = 0;          // 0 collar, 1 labios blancos (PecariAgente::especie)
     float    erizado = 0.0f;
     int      lodActual = 0;
 

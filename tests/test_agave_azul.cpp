@@ -602,7 +602,9 @@ TEST_CASE("BLOCK_TYPE_MAX cubre hasta el ultimo bloque del enum") {
     // Hoy (2026-12-13) el ultimo es la HOJA DE ARBOL (item: lo que suelta la copa 3D).
     // Hoy (2026-12-13, mas tarde) el ultimo es el GRANIZO de nivel 7.
     // Hoy (2026-12-17) el ultimo es el HUEVO DEL COLIBRI BERILO.
-    CHECK((int)BLOCK_TYPE_MAX == (int)BLOCK_HUEVO_COLIBRI_BERILO);
+    // Hoy (2026-12-17, despues) los CADAVERES DE COLIBRI (437-439).
+    // Hoy (2026-12-21) el ultimo es el CADAVER DEL PECARI DE LABIOS BLANCOS (441).
+    CHECK((int)BLOCK_TYPE_MAX == (int)BLOCK_CADAVER_PECARI_LABIOS);
     CHECK((int)BLOCK_GRANIZO_L7 <= (int)BLOCK_TYPE_MAX);
     CHECK((int)BLOCK_AGAVE_AZUL_PUESTO <= (int)BLOCK_TYPE_MAX);
 

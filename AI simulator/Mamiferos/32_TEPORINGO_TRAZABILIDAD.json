@@ -853,7 +853,7 @@
         {
           "parametro_IA": "factor de reloj y compresión biológica",
           "valor": "60 y 8",
-          "origen_biologico": "Heredados de 11_PECARI_IA.json",
+          "origen_biologico": "Heredados de Pecaris/11_PECARI_IA.json",
           "confianza": "ESTIMADO",
           "tipo_de_traduccion": "ESCALADA",
           "nota": "No se define otro factor"

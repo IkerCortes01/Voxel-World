@@ -59,33 +59,38 @@ ARCHIVOS
       Qué buscar para una especie nueva, en qué fuentes, cómo validar los
       datos y cómo marcar los huecos. Es el "cómo se añade otra especie".
 
-  --- CAPA 2: EL PECARÍ ---
-  10_PECARI_BIOLOGIA.json
+  --- CAPA 2: LOS PECARÍES (carpeta Pecaris/) ---
+  Desde el 17 de diciembre de 2026 todo lo del pecarí vive en Pecaris/, como
+  los colibríes viven en Colibris/: las láminas de textura, los JSON y el
+  modelo. Ver Pecaris/00_LEEME_PECARIS.txt (qué hay, la herramienta del atlas
+  y la segunda especie, el pecarí de labios blancos: 15_ a 18_ + TayassuModelo3D.h).
+
+  Pecaris/10_PECARI_BIOLOGIA.json
       Los datos biológicos crudos, con fuente y nivel de confianza en cada
       uno. Es la salida del protocolo de investigación.
 
-  11_PECARI_IA.json
+  Pecaris/11_PECARI_IA.json
       La traducción de esa biología a parámetros de simulación: necesidades,
       hormonas, comportamientos, utilidades, manada.
 
-  12_PECARI_TRAZABILIDAD.json
+  Pecaris/12_PECARI_TRAZABILIDAD.json
       Cada parámetro de la IA enlazado con el dato biológico del que sale.
       Es lo que permite auditar el modelo y distinguir dato de invención.
 
-  13_PECARI_ANATOMIA.json
+  Pecaris/13_PECARI_ANATOMIA.json
       Las cuatro capas de la criatura --forma externa, esqueleto, órganos y
       encéfalo-- con sus cajas en metros. Es el "input data" del modelo 3D.
       Incluye la sub-capa de SUPERFICIE: collar, tono individual, muda
       estacional y lodo del revolcadero.
 
-  14_PECARI_INVESTIGACION_2026.json
+  Pecaris/14_PECARI_INVESTIGACION_2026.json
       Segunda ronda de investigación, dirigida SOLO a cerrar las 22 lagunas
       que 10_ declaró. No sustituye a 10_: lo amplía. De 22 lagunas, 9
       quedaron cerradas con dato citable, 5 parciales y 8 confirmadas como
       hueco real de la literatura. Contiene además los dos hallazgos que
       obligan a matizar decisiones previas (ver más abajo).
 
-  PecariModelo3D.h
+  Pecaris/PecariModelo3D.h
       El header C++ que traduce la anatomía a cajas dibujables, con
       static_assert que convierten en error de compilación cualquier
       deslizamiento hacia el cerdo. Contiene también el pelaje empaquetado

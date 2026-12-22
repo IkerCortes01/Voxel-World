@@ -183,6 +183,10 @@ uniform float uCapaMata;      // la capa de su textura en el array; -1 = no hay
 uniform float uCapaHoja;      // la de las briznas 3D (#hoja_pasto); -1 = no hay
 uniform float uCapaFlora;     // el atlas de las flores 3D (render/Flora3D.h); -1 = no hay
 uniform float uCapaFollaje;   // el de las hojas de los arboles (render/Follaje3D.h); -1 = no hay
+// ⭐ 2026-12-20: el follaje se mueve RIGIDO, ramillete a ramillete (FollajeArbol.h).
+// 1 = la UV trae ancla + peso; 0 = el peso por vertice de antes (VOXELWORLD_HOJAS_BLOQUE=1).
+uniform float uFollajeRigido;
+uniform float uVientoFollaje; // el viento del clima, 0..1 (g_clima.p.viento)
 uniform float uTiempoMata;
 uniform int   uNumEmpuje;
 uniform vec4  uEmpuje[16];    // quien la aparta: xyz y radio (radio < 0: esfera, el cuerpo hueso a hueso)
@@ -241,7 +245,63 @@ void main() {
     // apartaba por su cuenta). Ahora llevan su esqueleto (raiz + ancla) en la
     // U y se doblan enteras, mas abajo. El peso por vertice queda para el follaje.
     float pesoFlora = -1.0;
-    if (uCapaFollaje >= 0.0 && abs(aCapa - uCapaFollaje) < 0.5) {
+    if (uCapaFollaje >= 0.0 && abs(aCapa - uCapaFollaje) < 0.5 && uFollajeRigido > 0.5) {
+        // ⭐ LA COPA SE MUEVE SIN PERDER LA FORMA (2026-12-20). PEDIDO: "se muevan
+        // con el aire y con el jugador reaccionan sin perder su forma, solo
+        // moviendose". ESPEJO EXACTO de Follaje::decodificar + Follaje::desplazar
+        // (FollajeArbol.h; test_follaje_arbol.cpp). Todo se calcula en el ANCLA
+        // del vertice (su nudo): las cuatro esquinas de un ramillete reciben el
+        // mismo desplazamiento y el ramillete se traslada entero, rigido. Las
+        // ramitas y las ramas llevan en cada punta el ancla de su nudo: se
+        // tienden entre ellos, del tronco (peso 0, quieto) a la punta.
+        float cod = floor(aUV.x);
+        uv.x -= cod;
+        cod -= 1.0;
+        float qx = floor((cod + 0.5) / 16.0);
+        float peso = (cod - qx * 16.0) / 15.0;
+        float cv = floor(aUV.y);
+        uv.y -= cv;
+        float qz = floor((cv + 0.5) / 64.0);
+        float qy = cv - qz * 64.0;
+        vec3 A = floor(aPos) + (vec3(qx, qy, qz) - 32.0) / 16.0;
+        vec2 dv = vec2(0.82, 0.57);
+        float fase = fract(sin(dot(A, vec3(12.9898, 78.233, 37.719))) * 43758.5453) * 6.2831853;
+        float raf = 0.5 + 0.5 * sin(dot(A.xz, dv) * 0.21 - uTiempoMata * 1.4);
+        raf *= raf;
+        float fuerza = 0.35 + 1.30 * uVientoFollaje;
+        float empuja = (0.020 + 0.070 * raf) * fuerza;
+        float tiembla = sin(uTiempoMata * (2.1 + 1.6 * uVientoFollaje) + fase) * (0.010 + 0.030 * uVientoFollaje);
+        vec3 d = vec3(dv.x * empuja - dv.y * tiembla, 0.0, dv.y * empuja + dv.x * tiembla) * peso;
+        d.y = sin(uTiempoMata * 2.7 + fase * 1.7) * (0.006 + 0.014 * uVientoFollaje) * peso;
+        for (int i = 0; i < 16; ++i) {
+            if (i >= uNumEmpuje) break;
+            vec4 e = uEmpuje[i];
+            vec3 q = A - e.xyz;
+            float k = 0.0;
+            vec2 fuera = vec2(0.0, 1.0);
+            if (e.w > 0.0) {
+                float dist = length(q.xz);
+                if (dist < e.w && q.y > -0.8 && q.y < 2.2) {
+                    k = 1.0 - dist / e.w;
+                    if (dist > 0.001) fuera = q.xz / dist;
+                }
+            } else {
+                float r = -e.w + 0.35;
+                float dist = length(q);
+                if (dist < r) {
+                    k = 1.0 - dist / r;
+                    float dh = length(q.xz);
+                    if (dh > 0.001) fuera = q.xz / dh;
+                }
+            }
+            if (k > 0.0) {
+                k = k * k * (3.0 - 2.0 * k) * (0.25 + 0.75 * peso);
+                d.xz += fuera * (k * 0.38);
+                d.y += k * 0.10;
+            }
+        }
+        p = aPos + d;
+    } else if (uCapaFollaje >= 0.0 && abs(aCapa - uCapaFollaje) < 0.5) {
         float cod = floor(aUV.x);
         uv.x -= cod;
         pesoFlora = clamp((cod - 1.0) / 14.0, 0.0, 1.0);
@@ -597,6 +657,7 @@ struct ProgramaTerreno {
     GLuint id = 0;
     GLint uTexturas = -1, uScroll = -1, uRecorte = -1, uOla = -1;
     GLint uCapaHoja = -1, uCapaFlora = -1, uCapaFollaje = -1;
+    GLint uFollajeRigido = -1, uVientoFollaje = -1;     // 2026-12-20: la copa rigida (FollajeArbol.h)
     GLint uCapaMata = -1, uTiempoMata = -1, uNumEmpuje = -1, uEmpuje = -1;
     GLint uNieblaColor = -1, uNieblaIni = -1, uNieblaFin = -1;
     GLint uNieblaModo = -1, uNieblaDensidad = -1;
@@ -850,6 +911,8 @@ inline ProgramaTerreno crearPrograma(bool conRecorte = true) {
     p.uCapaHoja    = pglGetUniformLocation(prog, "uCapaHoja");
     p.uCapaFlora   = pglGetUniformLocation(prog, "uCapaFlora");
     p.uCapaFollaje = pglGetUniformLocation(prog, "uCapaFollaje");
+    p.uFollajeRigido = pglGetUniformLocation(prog, "uFollajeRigido");
+    p.uVientoFollaje = pglGetUniformLocation(prog, "uVientoFollaje");
     p.uTiempoMata  = pglGetUniformLocation(prog, "uTiempoMata");
     p.uNumEmpuje   = pglGetUniformLocation(prog, "uNumEmpuje");
     p.uEmpuje      = pglGetUniformLocation(prog, "uEmpuje");

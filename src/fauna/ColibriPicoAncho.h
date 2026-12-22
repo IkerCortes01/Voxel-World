@@ -160,6 +160,16 @@ inline Especie especiePicoAncho() {
     e.sonido.alarmaHz = 7000.0f; e.sonido.alarmaFinHz = 6500.0f; e.sonido.alarmaMs = 100.0f;
     e.sonido.cortejoHz = 3500.0f; e.sonido.cortejoFinHz = 6500.0f; e.sonido.cortejoMs = 350.0f;
     e.sonido.cortejoAlas = 0.4f;
+    // --- LA VIDA (2026-12-17; 60_/61_ JSON, seccion "vida") ---
+    e.vida.masaMachoG = PicoAncho::MASA_G; e.vida.masaHembraG = PicoAncho::MASA_G * 0.95f;   // MEDIDO / ESTIMADO (hembra algo menor)
+    e.vida.longevidadMaxAnos = 8.8f;                           // MEDIDO (AnAge)
+    e.vida.supervivenciaMacho = 0.30f; e.vida.supervivenciaHembra = 0.43f;   // INFERIDO (las medidas del garganta rubi)
+    e.vida.huevos = PicoAncho::HUEVOS;                         // MEDIDO
+    e.vida.incubacionDias = (float)PicoAncho::INCUBACION_DIAS; // MEDIDO
+    e.vida.polloMinDias = (float)PicoAncho::POLLOS_MIN_DIAS; e.vida.polloMaxDias = (float)PicoAncho::POLLOS_MAX_DIAS;   // MEDIDO
+    e.vida.intentosPorTemporada = 2;                           // MEDIDO (dos nidadas en el norte del rango)
+    e.vida.temporadaNidoIni = 0; e.vida.temporadaNidoFin = 242;   // enero-agosto (MEDIDO, = ANIDA_DESDE/HASTA_MES)
+    e.vida.alturaNidoM = PicoAncho::NIDO_ALTURA_SUELO_M;       // MEDIDO
     return e;
 }
 

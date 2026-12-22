@@ -461,5 +461,82 @@
       { "patron": "Estabilidad demográfica", "objetivo": "lambda ≈ 1.0", "origen": "Restricción, no dato" }
     ],
     "advertencia_sobre_sobreajuste": "El framework exige usar MENOS PARÁMETROS LIBRES QUE PATRONES A REPRODUCIR. Aquí hay 7 patrones. Los parámetros libres principales son: umbral_profundo del adipostato, coste de recalentamiento, capacidad de los depósitos 1 y 2, umbral proteico y ventaja del residente. Son 6 frente a 7 patrones: la restricción se cumple, pero por poco margen. Conviene no añadir más parámetros libres sin añadir patrones."
+  },
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "pedido": "dales inteligencia artificial a los colibris, que sea identicos a como reaccionan los de la vida real, y que siempre esten vivos y puedan dormir morir y tener cadaveres y reproducirse",
+    "implementacion": "src/fauna/Colibri.h (Mundo: poblacion, nidos, cadaveres, guardado) + src/main.cpp (adaptador del tiempo, golpe, F/Q, dibujo, colibries.dat)",
+    "escala_de_tiempo": {
+      "energia": { "valor": "1:1 con el dia de juego (1 min de juego = 1 s real); un dia de juego son 24 h del colibri", "confianza": "DERIVADO" },
+      "demografia_y_estaciones": { "valor": "x8 (FACTOR_DEMOGRAFICO): 1 dia de juego = 8 dias biologicos; 1 ano = 45,6 dias de juego. Incubacion de 17 d = 2,1 dias de juego, pollo de 21-26 d = 2,6-3,3, independencia de 10-14 d = 1,3-1,8", "confianza": "ESTIMADO (el mismo eje que el pecari: si no, nadie veria un ciclo completo)" }
+    },
+    "poblacion_persistente": {
+      "que": "cada colibri es un individuo con identidad (ident, especie, sexo, nacido, azucar, grasa, proteina, masa, territorio, nido, madre) que existe aunque el jugador este lejos",
+      "rejilla": { "valor": "celdas de 64x64 bloques; capacidad = min(4, flores/40) x densidad del bioma; se SIEMBRAN una vez, la primera vez que el jugador pasa cerca (75 % de columnas cargadas)", "confianza": "ESTIMADO" },
+      "cerca": { "valor": "a <= 48 bloques y hasta MAX_VIVOS (8): IA completa por cuadro", "confianza": "DERIVADO (lo que se ve)" },
+      "lejos": { "valor": "resumen cada 2 s reales: balance de energia por la hora, torpor, muerte de fondo, nido, cortejo y migracion sin leer bloques", "confianza": "DERIVADO" },
+      "guardado": "saves/<mundo>/colibries.dat, binario 'COLV' version 1; sin archivo (mundo viejo) la poblacion se siembra sola como la generaria el bioma; un archivo corrupto se ignora y se vuelve a sembrar"
+    },
+    "energia": {
+      "presupuesto": { "valor": "gasto por estado x tasa en percha (cernido ~10x, transicion, torpor profundo 0,013x a >= 8 C, superficial 0,4x); el nectar de ~1 vez su masa al dia sale de la memoria de flores y su recarga", "confianza": "MEDIDO (ordenes de magnitud, 21_ 'costes') / ESTIMADO (niveles)" },
+      "dia": { "valor": "~75-80 % posado, < 25 % volando", "confianza": "MEDIDO (Diamond et al. 1986, posado ~75 %)" },
+      "ventana_de_comida": { "valor": "desde ~20 min antes del alba hasta ~13 min despues del ocaso", "confianza": "MEDIDO (Calder 1975, Auk 92:81)" },
+      "adipostato": { "valor": "poca grasa de dia (0,35), engordan la ultima hora y media (0,75); torpor si la reserva cae bajo el punto de la especie (0,55 x masa)", "confianza": "MEDIDO (patron) / ESTIMADO (niveles, calibrados contra el reparto de la noche)" },
+      "reparto_noche_10C": { "valor": "juego: 48 % profundo, 7 % transicion, 45 % normotermia; medido A. alexandri: 49 / 12 / 34 (+5 % superficial)", "confianza": "MEDIDO (Shankar et al. 2022) / DERIVADO (el juego)" },
+      "lluvia": { "valor": "con lluvia fuerte el vuelo cuesta +9 a +57 %; con lluvia ligera no cambia; mojado se sacude mas", "confianza": "MEDIDO (Ortega-Jimenez y Dudley 2012, PNAS)" },
+      "viento": { "valor": "+30 % del vuelo con viento maximo", "confianza": "ESTIMADO" },
+      "frio": { "valor": "gasto en reposo +3 %/C bajo 20 C; el torpor profundo defiende su minima bajo 8 C (+25 %/C)", "confianza": "ESTIMADO" },
+      "temperatura": { "valor": "T = 20 + 4 x ambiente del jugador (-5..+5, player/Temperatura.h)", "confianza": "ESTIMADO" }
+    },
+    "noche": {
+      "entrada": "al ocaso, a una percha protegida (IMundo::perchaCerca)",
+      "torpor": { "valor": "normotermico hasta que la reserva cae al punto del adipostato; ninguno empieza torpor nuevo pasado el 75 % de la noche", "confianza": "MEDIDO (Eberts et al. 2021, eLife)" },
+      "profundo_o_superficial": { "valor": "profundo solo si la reserva es baja o hace frio; superficial si queda poco", "confianza": "MEDIDO (patron) / ESTIMADO (umbral 0,30)" },
+      "salida": { "valor": "recalienta ~1 h antes del alba (20-30 min desde profundo, < 5 desde superficial)", "confianza": "MEDIDO (Proc R Soc B 2023; 21_ 'espectro_torpor')" },
+      "en_torpor": "no responde al jugador (por eso se le puede coger o golpear)",
+      "emergencia": { "valor": "con reserva < 0,12 entra en torpor a cualquier hora de la noche", "confianza": "ESTIMADO" }
+    },
+    "memoria_y_trapline": { "valor": "12 flores con la hora de su ultima visita y el periodo de recarga aprendido (EMA); vuelve cuando se ha rellenado (15-35 min de juego por flor)", "confianza": "MEDIDO (aprenden recargas de 10-40 min; Gonzalez-Gomez et al. 2011, Henderson et al. 2006) / ESTIMADO (periodos)" },
+    "territorio": {
+      "defensa": { "valor": "en U invertida con la riqueza de flores: poca o mucha riqueza, poca defensa", "confianza": "MEDIDO (patron; Carpenter 1987) / ESTIMADO (curva)" },
+      "contienda": { "valor": "gana el de mayor RHP (masa x dominancia de especie x residencia); el perdedor cede la percha", "confianza": "INFERIDO" },
+      "jerarquia": "berilo > los demas (dominancia 1,5; 51_ IA, MEDIDO)",
+      "tolerancia": "el macho no persigue a una hembra con nido ni a la que viene a cortejo"
+    },
+    "jugador": {
+      "huida": { "valor": "3 bloques si esta quieto, hasta 5 si viene deprisa; si el jugador se planta junto a la percha, busca otra", "confianza": "AUSENTE en colibries; ESTIMADO (regla general de aves, INFERIDO)" },
+      "curiosidad": { "valor": "con algo de color vivo en la mano (una flor), un ave bien comida puede acercarse a cernirse delante unos segundos", "confianza": "MEDIDO (investigan objetos de colores vivos; Condor 1971) / ESTIMADO (frecuencia)" },
+      "golpe": "un golpe lo mata y deja cadaver (como el pecari)"
+    },
+    "bano": { "valor": "con calor, a veces se cierne sobre agua somera y se moja", "confianza": "MEDIDO (se banan en agua somera y rocio) / ESTIMADO (frecuencia)" },
+    "caza": "la de 21_ (vuelo tras insectos sin presa: el juego no tiene artropodos); la proteina se repone cazando y la necesita la hembra para poner",
+    "refugio_ante_lluvia": { "valor": "no implementado: siguen en su percha de siempre (mojados)", "confianza": "AUSENTE" },
+    "depredadores": { "valor": "el juego no tiene depredadores de colibries; su mortalidad va en la de fondo, que solo se aplica FUERA de la vista del jugador", "confianza": "DERIVADO" },
+    "muerte": {
+      "inanicion": "reservas a cero",
+      "frio": "reservas a cero de noche con < 8 C (el torpor no basto)",
+      "vejez": { "valor": "al pasar la longevidad maxima de la especie, de noche; la mediana sale de la supervivencia anual (~1-2 anos)", "confianza": "MEDIDO (record rubi 9,1 anos; pico ancho 8,8, AnAge)" },
+      "fondo": { "valor": "riesgo diario -ln(s)/365 con la supervivencia anual medida (machos 0,30, hembras 0,43); x3 sin territorio", "confianza": "MEDIDO (Hilton y Miller 2003, Condor 105:54) / ESTIMADO (x3)" },
+      "jugador": "un golpe"
+    },
+    "cadaver": {
+      "que": "el cuerpo cae al suelo con la malla de torpor tumbada de lado; F lo recoge (item CADAVER DE COLIBRI ...), Q lo vuelve a tirar",
+      "duracion": { "valor": "exponencial de media 1 dia de juego (0,5-3): un ave de 3 g la quitan carroneros e insectos en horas o dias", "confianza": "INFERIDO (estudios de persistencia de cadaveres de aves pequenas) / ESTIMADO (cifras)" },
+      "ids": "BLOCK_CADAVER_COLIBRI_GARGANTA_RUBI 437, _PICO_ANCHO 438, _BERILO 439"
+    },
+    "reproduccion": {
+      "quien": "solo las especies que anidan en Mexico (pico ancho, berilo) en su temporada; el rubi no",
+      "ciclo": "cortejo del macho -> copula -> la hembra sola construye el nido (IMundo::sitioNidoCerca, a la altura de la especie) -> 2 huevos blancos en dias alternos -> incubacion -> pollos cebados por la hembra -> volantones -> dependencia -> independencia y dispersion a una vacante",
+      "exito": { "valor": "~26 % por intento: fallo diario constante sobre la exposicion; ademas fracasa por frio (madre en torpor profundo < 10 C) o abandono (madre muerta o ausente)", "confianza": "MEDIDO (Nunez-Rosas et al. 2021, Wilson J Ornithol 133) / ESTIMADO (frio)" },
+      "hembra_criando": { "valor": "solo entra en torpor con reservas muy bajas (0,20) y la taza la abriga (gasto x0,5)", "confianza": "INFERIDO (eLife 2021) / ESTIMADO (0,5)" },
+      "jovenes": "heredan la especie de la madre; sexo al azar con la proporcion de la especie; se dibujan algo menores hasta ~40 dias"
+    },
+    "migracion": {
+      "modelo": "los migratorios (rubi) se VAN a una lista 'fuera' (machos antes que hembras) y vuelven en otono; de los que vuelven, ~54 % a su misma celda (fidelidad) y el resto a vacantes; en fuera tambien mueren con su supervivencia",
+      "confianza": "MEDIDO (fidelidad aparente 19,4 % / supervivencia ~0,36 -> 0,54 DERIVADO, Wilson J Ornithol 126(4)) / INFERIDO (orden por sexo)"
+    },
+    "interfaz_para_follaje": "IMundo::perchaCerca y IMundo::sitioNidoCerca son virtuales: la version por bloques se puede sustituir por puntos de rama",
+    "rendimiento": "ver test 'Vida: rendimiento' (CPU por cuadro, bytes por individuo, archivo)"
   }
 }

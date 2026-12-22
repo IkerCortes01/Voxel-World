@@ -1,0 +1,73 @@
+================================================================================
+PECARÍES — carpeta de las dos especies de pecarí del juego
+================================================================================
+
+Fecha: 17 de diciembre de 2026
+Pedido: "aqui se pondra el codigo y modelo del pecari: C:\VoxelWorld\AI
+simulator\Mamiferos\Pecaris y has que el pecari tenga este texture map" y
+"ahora añade otro, el Pecarí de labios blancos".
+
+Igual que los colibríes viven en ../Colibris/, todo lo del pecarí vive aquí.
+Los archivos 10_ a 14_ y PecariModelo3D.h estaban en la carpeta de arriba
+(Mamiferos/) y se MOVIERON aquí sin cambiar su contenido (solo las rutas
+relativas a ../00_LEEME.txt y ../01_ARQUITECTURA_DEL_SISTEMA.json).
+
+--------------------------------------------------------------------------------
+LÁMINAS DE TEXTURA (del usuario)
+--------------------------------------------------------------------------------
+
+  Pecari tajacu texture map.webp
+      Pecarí de collar. 2048x2048. Islas: HEAD, DISCO (morro de frente),
+      LABIOS, orejas, cola, pezuña, DORSAL, VENTRAL, cuatro patas y una
+      muestra de cerdas. Collar claro en V, pelaje "sal y pimienta".
+
+  Pecarí de labios blancos texture map.webp
+      Pecarí de labios blancos. Misma distribución de islas. Pelaje negro a
+      pardo oscuro, SIN collar; barbilla y comisuras blancas.
+
+--------------------------------------------------------------------------------
+LA HERRAMIENTA DEL ATLAS (no vive aquí: vive con el código)
+--------------------------------------------------------------------------------
+
+  tools/pecari/ConstruirPecari.ps1   (+ LaminaPecari.cs, que compila al vuelo)
+
+  powershell -ExecutionPolicy Bypass -File tools\pecari\ConstruirPecari.ps1 [-Lado 1024] [-Depurar]
+
+  Lee las dos láminas de esta carpeta y escribe:
+    resourcepacks/Modelos/Animales/Pecari/pecari_collar_atlas.png
+    resourcepacks/Modelos/Animales/Pecari/pecari_labios_blancos_atlas.png
+    src/fauna/PecariAtlasDatos.h   (rectángulos, marcas y perfiles de isla)
+
+  Qué hace: recorta cada isla, quita el fondo gris, los rótulos y la
+  rejilla de alambre que la lámina lleva dibujada encima (sin tocar ojos ni
+  fosas nasales), mide el contorno de cada isla en 64 muestras y empaqueta
+  todo en un atlas de 1024x1024 con márgenes rellenos (sin costuras al hacer
+  mipmaps). Es determinista: misma lámina, mismo atlas, byte a byte.
+
+  El juego mapea la malla procedural sobre esas islas en
+  src/fauna/PecariTextura.h (CalcularUVPecari).
+
+--------------------------------------------------------------------------------
+ARCHIVOS
+--------------------------------------------------------------------------------
+
+  --- PECARÍ DE COLLAR (Pecari tajacu / Dicotyles tajacu) ---
+  10_PECARI_BIOLOGIA.json          datos biológicos con fuente y confianza
+  11_PECARI_IA.json                biología -> parámetros de simulación
+  12_PECARI_TRAZABILIDAD.json      cada parámetro con su dato de origen
+  13_PECARI_ANATOMIA.json          cuatro capas + (2026-12-17) la revisión
+                                   contra la ficha y el mapa de texturas
+  14_PECARI_INVESTIGACION_2026.json segunda ronda de investigación
+  PecariModelo3D.h                 modelo de cajas con static_assert
+
+  --- PECARÍ DE LABIOS BLANCOS (Tayassu pecari) ---
+  15_TAYASSU_BIOLOGIA.json         la ficha del usuario, con confianza
+  16_TAYASSU_IA.json               qué usa el motor y qué NO (IA nueva pendiente)
+  17_TAYASSU_TRAZABILIDAD.json     parámetro del juego <- dato; tope de manada MEDIDO
+  18_TAYASSU_ANATOMIA.json         medidas, malla, atlas
+  TayassuModelo3D.h                sus medidas como constexpr + static_assert
+
+  El código del juego (src/fauna/) es UNO para las dos especies:
+    PecariEspecies.h   la tabla de especies (manada, bioma, rareza, defensa)
+    PecariAnatomia.h   Especies::pecariDeCollar() / pecariLabiado() (el cuerpo)
+    PecariTextura.h    UV de la malla sobre el atlas de cada especie

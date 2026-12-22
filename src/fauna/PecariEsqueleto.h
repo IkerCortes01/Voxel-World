@@ -194,6 +194,14 @@ inline void CalcularPesosPecari(const MallaAnimal& malla,
                 w.hueso = (uint8_t)HuesoAnimal::MANDIBULA;
             break;
 
+        // Los colmillos (2026-12-17) son los caninos SUPERIORES: van con el
+        // craneo entero, no con la mandibula, aunque asomen por debajo de la
+        // comisura. Al castanetear se queda quieto el colmillo y baja la boca.
+        case ZonaCuerpo::COLMILLO:
+            w.hueso = (uint8_t)HuesoAnimal::CABEZA;
+            w.peso  = 255;
+            break;
+
         case ZonaCuerpo::OJO:      // cada ojo con su hueso: gira para mirar
         case ZonaCuerpo::PUPILA:
             w.hueso = (uint8_t)(v.pos.x < 0 ? HuesoAnimal::OJO_I : HuesoAnimal::OJO_D);

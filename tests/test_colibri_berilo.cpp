@@ -83,19 +83,19 @@ struct MundoB : C::IMundo {
 
 struct Cuenta { int berilo = 0, rubi = 0, otros = 0, machos = 0, hembras = 0; };
 Cuenta censo(float dia, int bioma) {
+    // La poblacion sembrada de 12 mundos nuevos (2026-12-17: ya no hay generador
+    // que aparezca y quite aves alrededor del jugador).
     MundoB m; m.biomaFijo = bioma; m.prado(Compuesto::Flor::DALIA);
-    C::Mundo w; w.diaDelAno = dia;
     Cuenta c;
-    for (int i = 0; i < 6000; ++i) {
-        w.actualizar(0.1f, m, 10.0f, 0.0f, 11.0f, 0.0f);
-        if (i % 200 == 199) {
-            for (const C::Ave& a : w.aves) {
+    for (int k = 0; k < 12; ++k) {
+        C::Mundo w; w.diaDelAno = dia; w.rng = (0x9E3779B9u * (uint32_t)(k + 1)) | 1u;
+        for (int i = 0; i < 150; ++i) w.actualizar(0.1f, m, 10.0f, 0.0f, 11.0f, 0.0f);
+        for (const std::vector<C::Ave>* v : { &w.aves, &w.lejos })
+            for (const C::Ave& a : *v) {
                 if (a.especie == (uint8_t)C::ID_BERILO) { ++c.berilo; (a.macho ? c.machos : c.hembras)++; }
                 else if (a.especie == (uint8_t)C::ID_GARGANTA_RUBI) ++c.rubi;
                 else ++c.otros;
             }
-            w.aves.clear();
-        }
     }
     return c;
 }

@@ -90,5 +90,18 @@
       "llamadas_se_oyen_hasta_bloques": 12,
       "grabaciones": "NINGUNA: todo se sintetiza (sin licencias de terceros)"
     }
+  },
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "regla": "Hereda el modelo de 21_COLIBRI_IA.json ('vida'). Lo propio del garganta rubi:",
+    "no_anida_en_mexico": { "valor": "nunca construye nido aqui (cria en Norteamerica); el macho corteja en invierno sin copula", "confianza": "MEDIDO (24_ BIOLOGIA)" },
+    "migracion": {
+      "modelo": "fuera del juego en verano: se van a la lista 'fuera' en la ventana de salida (machos en el primer 60 %, hembras en el ultimo 60 %) y vuelven en otono; ~54 % de los que vuelven, a su misma celda",
+      "confianza": "INFERIDO (machos primero: patron general de la especie) / DERIVADO (0,54 = 19,4 % aparente / ~0,36 de supervivencia, Wilson J Ornithol 126(4))",
+      "mueren_fuera": "si, con su supervivencia anual (no vuelven todos)"
+    },
+    "supervivencia": { "valor": "machos 0,30, hembras 0,43 al ano", "confianza": "MEDIDO (Hilton y Miller 2003)" },
+    "longevidad": { "valor": "9,1 anos (record de anillamiento); la mediana, ~1 ano", "confianza": "MEDIDO / DERIVADO" }
   }
 }

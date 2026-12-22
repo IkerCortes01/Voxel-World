@@ -77,7 +77,9 @@ inline bool esEntero(BlockType t) {
 }
 inline bool esTronco(BlockType t) { return esEntero(t) && esTroncoDeArbol(t); }
 inline bool esTabla(BlockType t)  { return esEntero(t) && esTablon(t); }
-inline bool esHoja(BlockType t)   { return esEntero(t) && esHojaDeArbol(t); }
+// (2026-12-20: y la Hoja, item: desde que las hojas no son bloques es lo que
+// suelta la copa, y arde igual que la hojarasca.)
+inline bool esHoja(BlockType t)   { return t == BLOCK_HOJA_ARBOL || (esEntero(t) && esHojaDeArbol(t)); }
 inline bool esRama(BlockType t) {
     return t == BLOCK_RAMA_PINO || t == BLOCK_RAMA_ENCINO || t == BLOCK_RAMA_OYAMEL || t == BLOCK_RAMA_OCOTE;
 }

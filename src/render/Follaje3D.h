@@ -383,11 +383,44 @@ inline void nudo(int x, int y, int z, float& nx, float& ny, float& nz) {
     nx = 0.5f + (r() - 0.5f) * 0.56f;
     ny = 0.5f + (r() - 0.5f) * 0.56f;
     nz = 0.5f + (r() - 0.5f) * 0.56f;
+    // ⭐ 2026-12-20: en la rejilla de 1/16 de bloque. El nudo es el ANCLA del
+    // movimiento rigido (FollajeArbol.h): la celda y su vecina tienen que
+    // llegar EXACTAMENTE al mismo numero, o la ramita que las une y los
+    // ramilletes se moverian distinto. (Lo mueve 1/32 de bloque como mucho.)
+    nx = std::round(nx * 16.0f) / 16.0f;
+    ny = std::round(ny * 16.0f) / 16.0f;
+    nz = std::round(nz * 16.0f) / 16.0f;
 }
 
-inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
+// ⭐ 2026-12-20: EL ANCLA DE CADA VERTICE (movimiento rigido, FollajeArbol.h).
+// En coordenadas de la celda, como Cuadro::p. Va en paralelo a `out`.
+struct Anclaje { float a[4][3]; float peso[4]; };
+
+// El peso del nudo: cuanto se mueve una ramilla de esa especie con el viento.
+// Depende SOLO de la especie: la celda y la vecina que cuelga de ella tienen
+// que darle el mismo al nudo que comparten.
+inline float pesoNudo(int e) {
+    switch (formaDe(e)) {
+        case AGUJAS_COLGANTES: return 0.75f;     // los pinos lloron
+        case PLUMOSA: case PINNADA: return 0.65f; // foliolos finos, ramillas largas
+        default: return 0.55f;
+    }
+}
+
+inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out, std::vector<Anclaje>* anclas = nullptr) {
     using namespace detalle;
     out.clear();
+    if (anclas) anclas->clear();
+    const float PN = pesoNudo(cel.especie);
+    auto anclar = [&](V3 a0, float p0, V3 a1, float p1) {
+        // Las esquinas 0 y 1 a (a0, p0); la 2 y la 3 a (a1, p1).
+        if (!anclas) return;
+        Anclaje A;
+        const V3 X[4] = { a0, a0, a1, a1 };
+        const float P[4] = { p0, p0, p1, p1 };
+        for (int i = 0; i < 4; ++i) { A.a[i][0] = X[i].x; A.a[i][1] = X[i].y; A.a[i][2] = X[i].z; A.peso[i] = P[i]; }
+        anclas->push_back(A);
+    };
     // ⭐ SOLO LO QUE SE VE. PEDIDO: "pero solo se renderizen las que esten a la
     // vista". Una celda con sus seis caras tapadas (hoja o madera alrededor)
     // no se ve desde ningun sitio: sus ramilletes siguen en el arbol (cuentan
@@ -410,7 +443,8 @@ inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
     };
     // --- LA RAMITA: del centro de esta celda al de su madre ---
     const bool conMadre = cel.madreX != 0 || cel.madreY != 0 || cel.madreZ != 0;
-    if (conMadre) {
+    // (Detalle 0, la copa lejana: sin ramita -- a esa distancia no se ve.)
+    if (conMadre && cel.detalle > 0) {
         V3 fin;
         nudo(cel.x + cel.madreX, cel.y + cel.madreY, cel.z + cel.madreZ, fin.x, fin.y, fin.z);
         fin = mas(fin, V3{ (float)cel.madreX, (float)cel.madreY, (float)cel.madreZ });
@@ -428,12 +462,23 @@ inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
             const V3 l0 = lados[k], l1 = lados[(k + 1) & 3];
             cuadro(mas(centro, por(l0, r0)), mas(centro, por(l1, r0)), mas(hasta, por(l1, r1)), mas(hasta, por(l0, r1)),
                    CELDA_CORTEZA, T, P, 0.80f + 0.12f * (float)(k & 1));
+            // La punta de la ramita va con SU nudo; la otra, con el de la madre
+            // (o quieta, clavada en la madera): se tiende entre los dos.
+            anclar(centro, PN, cel.madreEsMadera ? hasta : fin, cel.madreEsMadera ? 0.0f : PN);
         }
     }
     // --- LOS RAMILLETES: hacia fuera ---
     const int caras = carasAlAire(cel);
     int n = ramilletes(cel.x, cel.y, cel.z, caras);
     if (cel.detalle < 2) n = (n + 1) / 2;
+    // ⭐ DETALLE 0, LA COPA LEJANA (2026-12-20). PEDIDO: "que las hojas no sean
+    // bloques": a lo lejos tampoco. Antes, pasado el anillo 2, la copa volvia
+    // a ser cubos. Ahora son pocas tarjetas grandes hacia fuera (1 o 2 por
+    // celda que da al aire, sin ramita): la silueta es de copa, no de caja.
+    // CALCULADO: 2 o 4 cuadros (8-16 vertices) por celda que da al aire, del orden
+    // de sus 2-3 caras de cubo (las de dentro no se dibujan: ver arriba).
+    const bool lejos = cel.detalle <= 0;
+    if (lejos) n = caras >= 3 ? 2 : 1;
     static const V3 DIRS[6] = { { 1, 0, 0 }, { -1, 0, 0 }, { 0, 1, 0 }, { 0, -1, 0 }, { 0, 0, 1 }, { 0, 0, -1 } };
     V3 fuera{ 0.0f, 0.0f, 0.0f };
     for (int d = 0; d < 6; ++d) if (cel.aire[d]) fuera = mas(fuera, DIRS[d]);
@@ -446,14 +491,14 @@ inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
         V3 d{ azar(s) * 2.0f - 1.0f, azar(s) * 2.0f - 1.0f, azar(s) * 2.0f - 1.0f };
         d = unit(mas(d, por(fuera, 0.9f)));
         if (forma == AGUJAS_COLGANTES) d = unit(mas(d, V3{ 0.0f, -0.6f, 0.0f }));
-        const float L = L0 * (0.75f + 0.5f * azar(s));
-        const float W = L * W0 * (0.8f + 0.4f * azar(s));
+        const float L = L0 * (0.75f + 0.5f * azar(s)) * (lejos ? 1.55f : 1.0f);
+        const float W = L * W0 * (0.8f + 0.4f * azar(s)) * (lejos ? 1.25f : 1.0f);
         // ⭐ EN PROFUNDIDAD (2026-12-13, PEDIDO: "haz mas profundo las hojas").
         // Dos capas: la de fuera nace cerca de la cara al aire; la de dentro,
         // hundida hacia la madre y mas oscura (le llega menos luz). Cada
         // ramillete, ademas, corrido de lado: la copa tiene grosor, no es una
         // piel de tarjetas en el mismo punto.
-        const bool dentro = (k & 1) != 0;
+        const bool dentro = !lejos && (k & 1) != 0;
         const float hondo = dentro ? -(0.10f + 0.22f * azar(s)) : (0.12f + 0.22f * azar(s));
         V3 base = mas(centro, por(unit(fuera), hondo));
         base = mas(base, V3{ (azar(s) - 0.5f) * 0.36f, (azar(s) - 0.5f) * 0.30f, (azar(s) - 0.5f) * 0.36f });
@@ -480,6 +525,120 @@ inline void construir(const Celda& cel, std::vector<Flora3D::Cuadro>& out) {
         const float br = (0.82f + 0.18f * (0.5f + 0.5f * d.y)) * (dentro ? 0.80f : 1.0f);   // arriba, claras; dentro, en sombra
         cuadro(base, bI, pI, punta, cel.especie, TI, PI_, br);
         cuadro(bD, base, punta, pD, cel.especie, TD, PI_, br * 0.92f);
+        // El ramillete entero cuelga de SU nudo: se mueve rigido.
+        anclar(centro, PN, centro, PN);
+        anclar(centro, PN, centro, PN);
+    }
+}
+
+// ============================================================================
+// ⭐⭐ LAS RAMAS GRUESAS: DEL TRONCO A LA COPA (2026-12-20)
+// ============================================================================
+// PEDIDO: "que las hojas tengan un modelo que sea ramas pegadas al arbol o
+// ramas muy gruesas y se expandan las ramas y las hojas esten en todo lo
+// fisico posible". Las ramitas de cada nudo (construir) son finas: llegan a
+// la madera, pero una copa de verdad cuelga de unas pocas RAMAS MAESTRAS que
+// salen del tronco y se abren hacia donde esta el follaje. Esto las pone: en
+// cada celda de tronco rodeada de copa, hasta tres ramas (separadas entre si
+// alrededor del tronco, como los verticilos de un pino o la cruz de un
+// encino), cada una hacia donde hay mas follaje y tan larga como el follaje
+// que tiene delante (no se salen de la copa), de 0,15 bloques de radio en el
+// tronco a 0,03 en la punta, con un codo y una horqueta.
+//
+// La subida de la rama depende de la hoja: los pinos las llevan casi
+// horizontales (los colgantes, algo caidas) y los arboles de hoja ancha,
+// subiendo.
+//
+// `hoja(dx, dy, dz)`: -2 nada; -1 follaje sin forma 3D propia (el ocote);
+// >= 0 la especie de Follaje3D que hay en esa celda.
+//
+// Peso del viento: cero en el tronco (no se mueve), y crece hacia la punta,
+// que llega con el mismo ancla que los ramilletes de alrededor.
+template <class F>
+inline void ramasDeTronco(int x, int y, int z, F hoja, std::vector<Flora3D::Cuadro>& out,
+                          std::vector<Anclaje>* anclas = nullptr) {
+    using namespace detalle;
+    static const int D8[8][2] = { { 1, 0 }, { 1, 1 }, { 0, 1 }, { -1, 1 }, { -1, 0 }, { -1, -1 }, { 0, -1 }, { 1, -1 } };
+    int largo[8], especie[8];
+    bool alguna = false;
+    for (int d = 0; d < 8; ++d) {
+        largo[d] = 0; especie[d] = -1;
+        for (int k = 1; k <= 4; ++k) {
+            const int a = hoja(D8[d][0] * k, 0, D8[d][1] * k), b = hoja(D8[d][0] * k, 1, D8[d][1] * k);
+            if (a == -2 && b == -2) break;
+            largo[d] = k;
+            if (especie[d] < 0) especie[d] = a >= 0 ? a : b;
+        }
+        if (largo[d] >= 2) alguna = true;
+    }
+    if (!alguna) return;
+    const uint32_t h = hashCelda(x, y, z);
+    // Los pinos, en verticilos: una de cada dos alturas lleva ramas.
+    bool elegida[8] = {};
+    int puestas = 0;
+    const int inicio = (int)(h % 8u);
+    for (int i = 0; i < 8 && puestas < 3; ++i) {
+        const int d = (inicio + i * 3) & 7;
+        if (largo[d] < 2) continue;
+        if (elegida[(d + 1) & 7] || elegida[(d + 7) & 7]) continue;
+        elegida[d] = true;
+        ++puestas;
+    }
+    uint32_t s = h ^ 0x5bd1e995u;
+    auto tubo = [&](V3 a, V3 b, float ra, float rb, float pa, float pb, float br) {
+        const V3 eje = unit(mas(b, por(a, -1.0f)));
+        V3 a1 = unit(cruz(eje, V3{ 0.0f, 1.0f, 0.0f }));
+        if (std::fabs(eje.y) > 0.9f) a1 = V3{ 1.0f, 0.0f, 0.0f };
+        const V3 a2 = unit(cruz(eje, a1));
+        const V3 lados[4] = { a1, a2, por(a1, -1.0f), por(a2, -1.0f) };
+        const float T[4][2] = { { -1.0f, 0.0f }, { 1.0f, 0.0f }, { 1.0f, 1.0f }, { -1.0f, 1.0f } };
+        for (int k = 0; k < 4; ++k) {
+            const V3 l0 = lados[k], l1 = lados[(k + 1) & 3];
+            const V3 V[4] = { mas(a, por(l0, ra)), mas(a, por(l1, ra)), mas(b, por(l1, rb)), mas(b, por(l0, rb)) };
+            Flora3D::Cuadro q;
+            for (int i = 0; i < 4; ++i) {
+                q.p[i][0] = V[i].x; q.p[i][1] = V[i].y; q.p[i][2] = V[i].z;
+                uvCelda(CELDA_CORTEZA, T[i][0], T[i][1], q.uv[i][0], q.uv[i][1]);
+                q.peso[i] = i < 2 ? pa : pb;
+            }
+            // La cara de abajo, algo mas oscura (la sombra de la propia rama).
+            q.brillo = br * (lados[k].y < -0.3f ? 0.72f : (k & 1 ? 0.90f : 1.0f));
+            out.push_back(q);
+            if (anclas) {
+                Anclaje A;
+                for (int i = 0; i < 4; ++i) {
+                    const V3 X = i < 2 ? a : b;
+                    A.a[i][0] = X.x; A.a[i][1] = X.y; A.a[i][2] = X.z;
+                    A.peso[i] = i < 2 ? pa : pb;
+                }
+                anclas->push_back(A);
+            }
+        }
+    };
+    for (int d = 0; d < 8; ++d) {
+        if (!elegida[d]) continue;
+        const int e = especie[d];
+        const Forma f = e >= 0 ? formaDe(e) : AGUJAS;
+        const float sube = f == SIMPLE || f == PINNADA || f == PLUMOSA ? 0.48f
+                         : (f == AGUJAS_COLGANTES ? -0.10f : (f == PEINE ? 0.02f : 0.10f));
+        const float diag = (D8[d][0] != 0 && D8[d][1] != 0) ? 1.41421f : 1.0f;
+        V3 dir = unit(V3{ (float)D8[d][0], 0.0f, (float)D8[d][1] });
+        // Un poco girada: no todas apuntan a los ocho rumbos exactos.
+        const float g = (azar(s) - 0.5f) * 0.5f;
+        dir = V3{ dir.x * std::cos(g) - dir.z * std::sin(g), 0.0f, dir.x * std::sin(g) + dir.z * std::cos(g) };
+        const V3 lado = V3{ -dir.z, 0.0f, dir.x };
+        const float L = (std::fmin)(4.2f, 0.85f * (float)largo[d] * diag);
+        const V3 B = mas(V3{ 0.5f, 0.30f + 0.40f * azar(s), 0.5f }, por(dir, 0.28f));
+        const V3 M = mas(mas(B, por(dir, L * 0.5f)), V3{ 0.0f, sube * L * 0.55f, 0.0f });
+        const V3 E = mas(mas(mas(B, por(dir, L)), V3{ 0.0f, sube * L * 0.80f, 0.0f }), por(lado, (azar(s) - 0.5f) * 0.4f));
+        const float rB = 0.15f, rM = 0.085f, rE = 0.030f;
+        const float pM = 0.15f, pE = 0.30f;
+        tubo(B, M, rB, rM, 0.0f, pM, 0.86f);
+        tubo(M, E, rM, rE, pM, pE, 0.86f);
+        // La horqueta: del codo, hacia un lado y algo arriba.
+        const float lf = (azar(s) < 0.5f ? -1.0f : 1.0f);
+        const V3 H = mas(mas(M, por(unit(mas(dir, por(lado, lf * 1.1f))), L * 0.42f)), V3{ 0.0f, 0.12f + sube * L * 0.3f, 0.0f });
+        tubo(M, H, rM * 0.7f, rE * 0.9f, pM, pE, 0.82f);
     }
 }
 

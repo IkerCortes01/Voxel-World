@@ -210,6 +210,10 @@ struct PecariAgente {
     // --- Identidad ---
     int   id = 0;
     int   idManada = -1;       // -1 = solitario (disperso)
+    // ⭐ LA ESPECIE (2026-12-17). PEDIDO: "ahora anade otro, el Pecari de labios
+    // blancos". 0 = de collar (Pecari tajacu), 1 = de labios blancos (Tayassu
+    // pecari). Mismo motor, otra tabla: ver TablaEspeciesPecari (PecariEspecies.h).
+    uint8_t especie = 0;
 
     // --- Posicion y orientacion, en bloques ---
     float x = 0.0f, y = 0.0f, z = 0.0f;

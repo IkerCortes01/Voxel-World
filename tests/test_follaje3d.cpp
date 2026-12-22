@@ -228,8 +228,8 @@ TEST_CASE("Follaje3D: el juego la usa (mallador, shader, botin, item HOJAS y blo
     if (!f.good()) return;
     std::string m((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     m.erase(std::remove(m.begin(), m.end(), '\r'), m.end());   // CRLF o LF: da igual
-    CHECK(m.find("Follaje3D::construir(cel, piezasHoja);") != std::string::npos);
-    CHECK(m.find("if (nivelMataChunk >= 2 && Follaje3D::especieDe(b) >= 0) return false;") != std::string::npos);
+    CHECK(m.find("Follaje3D::construir(cel, piezasHoja, follajeNuevo ? &anclasFo : nullptr);") != std::string::npos);
+    CHECK(m.find("if ((nivelMataChunk >= 2 || !Follaje::hojasSonBloque()) && Follaje3D::especieDe(b) >= 0) return false;") != std::string::npos);
     CHECK(m.find("dropsF.push_back({BLOCK_HOJA_ARBOL, bt.hojas, 1.0f});") != std::string::npos);
     CHECK(m.find("{ BLOCK_HOJA_ARBOL,     \"Hoja de arbol.png\"") != std::string::npos);
     CHECK(m.find("case BLOCK_HOJA_ARBOL:      // La hoja de arbol - item puro") != std::string::npos);

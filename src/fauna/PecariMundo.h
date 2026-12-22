@@ -163,10 +163,11 @@ private:
 
         Ragdoll& r = nuevoCadaver((int)v.etapa);
         r.semilla = v.semilla;
+        r.especie = v.especie;
         r.erizado = v.erizado;
         r.lodActual = v.lodActual;
         r.heridas = v.heridas;
-        r.iniciar(esqueletoDeEtapa(r.etapa), v.escala, v.x, v.y, v.z,
+        r.iniciar(esqueletoDeEtapa(r.etapa, r.especie), v.escala, v.x, v.y, v.z,
                   v.orientacion, v.vx, v.vz, ex, ez);
     }
 
@@ -184,10 +185,27 @@ private:
         return cadaveres.back();
     }
 
-    static EsqueletoReposo esqueletoDeEtapa(int etapa) {
+    static EsqueletoReposo esqueletoDeEtapa(int etapa, uint8_t especie = 0) {
         return EsqueletoDePecari(
-            Especies::aplicarEdad(Especies::pecariDeCollar(), etapa));
+            Especies::aplicarEdad(CacheMallas::parametrosDe(MallaDeEspecie(especie)), etapa));
     }
+
+public:
+    // ⭐ La malla de cada especie de la tabla (PecariEspecies.h). Las dos van por
+    // la MISMA cache, el MISMO esqueleto y el MISMO dibujo: solo cambian los
+    // parametros del cuerpo y el atlas (2026-12-17).
+    static EspecieAnimal MallaDeEspecie(uint8_t especie) {
+        return especie == ESPECIE_PECARI_LABIOS ? EspecieAnimal::PECARI_LABIADO
+                                                : EspecieAnimal::PECARI_COLLAR;
+    }
+
+    // La audacia de nacimiento: la de la semilla mas el sesgo de su especie.
+    // Para el de collar el sesgo es 0, asi que su IA queda exactamente igual.
+    static float AudaciaDeEspecie(uint32_t semilla, uint8_t especie) {
+        float a = AudaciaDeSemilla(semilla) + EspeciePecariDe(especie).sesgoAudacia;
+        return a < 0.0f ? 0.0f : (a > 1.0f ? 1.0f : a);
+    }
+private:
 
     static float radioDeCadaver(const Ragdoll& r) {
         return RadioCuerpoBloques((EtapaPecari)r.etapa, r.escala);
@@ -267,7 +285,8 @@ public:
     // real es justo la clase de detalle que acaba en bug.
     int soltarUno(float x, float z, EtapaPecari etapa,
                   const IPecariMundo& mundo, int idManadaForzado = -1,
-                  float yForzada = std::numeric_limits<float>::quiet_NaN()) {
+                  float yForzada = std::numeric_limits<float>::quiet_NaN(),
+                  uint8_t especie = ESPECIE_PECARI_COLLAR) {
         if (pecaries.size() >= MAX_PECARIES) return -1;
 
         const int px = (int)std::floor(x);
@@ -291,8 +310,9 @@ public:
         p.y = (yForzada == yForzada)          // false solo si es NaN
             ? yForzada
             : (mundo.alturaSuelo(px, pz));
+        p.especie = especie;
         p.semilla = (uint32_t)(p.id * 2654435761u) | 1u;
-        p.audacia = AudaciaDeSemilla(p.semilla);
+        p.audacia = AudaciaDeEspecie(p.semilla, p.especie);
         // El ritmo (0-50) sale de la misma semilla, con otro mezclador: ver
         // RitmoDeSemilla. Es lo que hace que unos vayan delante y otros se
         // rezaguen, siempre los mismos.
@@ -319,7 +339,8 @@ public:
     // Devuelve cuantos se pusieron de verdad (puede ser menos que 'miembros'
     // si se llega al tope).
     int soltarManada(float x, float z, int miembros, const IPecariMundo& mundo,
-                     float yForzada = std::numeric_limits<float>::quiet_NaN()) {
+                     float yForzada = std::numeric_limits<float>::quiet_NaN(),
+                     uint8_t especie = ESPECIE_PECARI_COLLAR) {
         if (miembros < 1) miembros = 1;
 
         const int idManada = siguienteIdManada++;
@@ -337,7 +358,7 @@ public:
             const float mz = z + std::sin(ang) * rad;
 
             if (soltarUno(mx, mz, etapaSegunIndice(i, miembros),
-                          mundo, idManada, yForzada) >= 0) {
+                          mundo, idManada, yForzada, especie) >= 0) {
                 ++puestos;
             }
         }
@@ -399,9 +420,13 @@ public:
                     const float pend   = mundo.pendienteEn(wx, wz);
 
                     const ManadaSpawn m = spawn.ConsultarManada(wx, wz, bioma, altura, pend);
-                    if (!m.existe) continue;
+                    if (m.existe) anadidos += instanciarManada(m, mundo);
 
-                    anadidos += instanciarManada(m, mundo);
+                    // ⭐ Y la otra especie (2026-12-17): su propia consulta, con su
+                    // bioma y su rareza (PecariSpawn::ConsultarManadaLabios). El
+                    // de collar sale igual que antes: esto solo SUMA manadas.
+                    const ManadaSpawn ml = spawn.ConsultarManadaLabios(wx, wz, bioma, altura, pend);
+                    if (ml.existe) anadidos += instanciarManada(ml, mundo);
                 }
             }
             chunksPoblados.insert(clave);
@@ -567,6 +592,8 @@ public:
         float erizado;              // 0..1, cresta de alarma
 
         uint32_t semillaColor;      // variacion individual SIN duplicar malla
+        int   especieAtlas = 0;     // que atlas de la lamina usa (PecariEspecies.h)
+        uint8_t especie = 0;        // la especie (esqueleto); 0 collar, 1 labios
         int   lod;
         float fundido;              // 0..1 para la transicion entre LOD
         float distancia;            // para ordenar de lejos a cerca
@@ -640,7 +667,7 @@ public:
             const int lod = LOD::seleccionar(dist, p.lodActual);
 
             const MallaAnimal* malla =
-                cache.obtener(EspecieAnimal::PECARI_COLLAR, (int)p.etapa, lod);
+                cache.obtener(MallaDeEspecie(p.especie), (int)p.etapa, lod);
             if (!malla) continue;
 
             InstanciaDibujo d;
@@ -652,6 +679,8 @@ public:
             d.escala       = p.escala;
             d.erizado      = p.erizado;
             d.semillaColor = p.semilla;
+            d.especieAtlas = EspeciePecariDe(p.especie).atlas;
+            d.especie = p.especie;
             d.lod          = lod;
             d.fundido      = LOD::factorTransicion(dist, lod);
             d.distancia    = dist;
@@ -670,7 +699,7 @@ public:
             d.etapa       = (int)p.etapa;
             d.articulado  = (lod <= 1);
             d.pesos       = d.articulado
-                          ? cache.pesosDe(EspecieAnimal::PECARI_COLLAR,
+                          ? cache.pesosDe(MallaDeEspecie(p.especie),
                                           (int)p.etapa, lod)
                           : nullptr;
 
@@ -699,7 +728,7 @@ public:
             const float dist = std::sqrt(dx * dx + dz * dz);
             const int lod = LOD::seleccionar(dist, r.lodActual);
             const MallaAnimal* malla =
-                cache.obtener(EspecieAnimal::PECARI_COLLAR, r.etapa, lod);
+                cache.obtener(MallaDeEspecie(r.especie), r.etapa, lod);
             if (!malla) continue;
 
             InstanciaDibujo d{};
@@ -708,13 +737,15 @@ public:
             d.escala = r.escala;
             d.erizado = r.erizado;
             d.semillaColor = r.semilla;
+            d.especieAtlas = EspeciePecariDe(r.especie).atlas;
+            d.especie = r.especie;
             d.lod = lod;
             d.fundido = LOD::factorTransicion(dist, lod);
             d.distancia = dist;
             d.etapa = r.etapa;
             d.articulado = (lod <= 1);
             d.pesos = d.articulado
-                    ? cache.pesosDe(EspecieAnimal::PECARI_COLLAR, r.etapa, lod)
+                    ? cache.pesosDe(MallaDeEspecie(r.especie), r.etapa, lod)
                     : nullptr;
             d.libre = true;
             r.resolver(d.rot, d.tx, d.ty, d.tz, d.poseLibre);
@@ -793,6 +824,7 @@ private:
             PecariAgente p;
             p.id = siguienteId++;
             p.idManada = idManada;
+            p.especie = m.especie;
             p.x = (float)px + 0.5f;
             p.z = (float)pz + 0.5f;
             p.y = mundo.alturaSuelo(px, pz);
@@ -800,8 +832,9 @@ private:
 
             // El caracter y la salud salen de la semilla y de la etapa, asi
             // que el mismo animal es siempre igual de atrevido y aguanta lo
-            // mismo. No hace falta guardarlos.
-            p.audacia    = AudaciaDeSemilla(p.semilla);
+            // mismo. No hace falta guardarlos. (Con el sesgo de su especie:
+            // 0 en el de collar.)
+            p.audacia    = AudaciaDeEspecie(p.semilla, p.especie);
             p.ritmo      = RitmoDeSemilla(p.semilla);
             // ⭐ LA ETAPA VA ANTES QUE LA VIDA.
             //
@@ -1073,6 +1106,12 @@ public:
         return mejor;
     }
 
+    // De que especie es un cadaver: decide que item da al recogerlo.
+    uint8_t especieDeCadaver(int indice) const {
+        if (indice < 0 || indice >= (int)cadaveres.size()) return ESPECIE_PECARI_COLLAR;
+        return cadaveres[indice].especie;
+    }
+
     // El cadaver sale del mundo (para ir al inventario).
     bool retirarCadaver(int indice) {
         if (indice < 0 || indice >= (int)cadaveres.size()) return false;
@@ -1088,10 +1127,12 @@ public:
     // (x, y, z) es donde quedan las pezunas, como en el animal vivo, y
     // (vx, vz) con que velocidad sale lanzado, en bloques/s.
     void soltarCadaver(float x, float y, float z, float orientacion,
-                       float vx, float vz, uint32_t semilla) {
+                       float vx, float vz, uint32_t semilla,
+                       uint8_t especie = ESPECIE_PECARI_COLLAR) {
         Ragdoll& r = nuevoCadaver((int)EtapaPecari::ADULTO);
         r.semilla = semilla | 1u;
-        r.iniciar(esqueletoDeEtapa(r.etapa), 1.0f, x, y, z, orientacion,
+        r.especie = especie;
+        r.iniciar(esqueletoDeEtapa(r.etapa, r.especie), 1.0f, x, y, z, orientacion,
                   vx, vz, 0.0f, 0.0f);
     }
 
@@ -1400,7 +1441,7 @@ public:
             if (p.id == id) { a = &p; break; }
         if (!a) return false;
         const MallaAnimal* malla =
-            cache.obtener(EspecieAnimal::PECARI_COLLAR, (int)a->etapa, 0);
+            cache.obtener(MallaDeEspecie(a->especie), (int)a->etapa, 0);
         if (!malla) return false;
 
         const float esc = a->escala / 0.60f;

@@ -150,6 +150,14 @@ inline Especie especieGargantaRubi() {
     // INFERIDO (no se encontro medida): un parcial extra en el armonico 36
     // (~2,2 kHz a 61 Hz), ESTIMADO.
     e.sonido.silbidoMacho = 0.35f; e.sonido.silbidoArmonico = 36.0f;
+    // --- LA VIDA (2026-12-17; 24_/25_ JSON, seccion "vida") ---
+    e.vida.masaMachoG = 3.4f; e.vida.masaHembraG = 3.8f;       // MEDIDO
+    e.vida.longevidadMaxAnos = 9.1f;                           // MEDIDO (record de anillamiento)
+    e.vida.supervivenciaMacho = 0.30f;                         // MEDIDO (Hilton y Miller 2003, Condor 105:54)
+    e.vida.supervivenciaHembra = 0.43f;                        // MEDIDO (idem; inmaduros = adultos)
+    e.vida.fidelidadInvernal = 0.54f;                          // DERIVADO: 19,4 % de regreso aparente / ~0,36 de supervivencia
+    // No anida en Mexico (anidaEnMexico = false): sin temporada de nido aqui.
+    e.vida.temporadaNidoIni = 0; e.vida.temporadaNidoFin = -1;
     return e;
 }
 

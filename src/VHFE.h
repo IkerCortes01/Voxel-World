@@ -126,6 +126,7 @@ public:
     int celdasActivas() const { return (int)(cola.size() + (ahora.size() - olaPos)); }
     // ¿Hay una ola (un paso repartido en tandas, ver `tanda`) a medias?
     bool olaEnCurso() const { return olaPos < ahora.size(); }
+    uint32_t olasDadas() const { return tic; }   // las olas terminadas desde el principio (para el banco)
     int regionesActivas() const { return (int)indice.size(); }
     int regionesReservadas() const { return (int)pool.size(); }
     size_t memoria() const {

@@ -95,5 +95,14 @@
     "habitat_invernal": "bordes de bosque, jardines, matorral tropical y seco, tierras bajas y medias (INFERIDO); no en pinares altos ni picos"
   },
 
-  "longevidad": { "maxima_anillado_anos": 9.1, "nota": "los machos rara vez pasan de 5 años", "confianza": "MEDIDO" }
+  "longevidad": { "maxima_anillado_anos": 9.1, "nota": "los machos rara vez pasan de 5 años", "confianza": "MEDIDO" },
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "masa_g": { "valor": "macho 3,4 / hembra 3,8 (la hembra es mayor)", "confianza": "MEDIDO" },
+    "longevidad_maxima_anos": { "valor": 9.1, "confianza": "MEDIDO (record de anillamiento, BBL)" },
+    "supervivencia_anual": { "valor": "machos 0,30, hembras 0,43 (inmaduros = adultos)", "confianza": "MEDIDO (Hilton y Miller 2003, Condor 105:54, 18 anos de anillamiento)" },
+    "fidelidad_invernal": { "valor": 0.54, "confianza": "DERIVADO (19,4 % aparente, Wilson J Ornithol 126(4) / supervivencia ~0,36)" },
+    "nido_en_mexico": { "valor": "no", "confianza": "MEDIDO" }
+  }
 }

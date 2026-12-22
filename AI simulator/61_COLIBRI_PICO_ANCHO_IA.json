@@ -68,5 +68,12 @@
       "zumbido": "como el rubi (armonicos MEDIDO en C. anna) a 48 Hz; sin parcial extra del macho",
       "grabaciones": "NINGUNA: todo se sintetiza"
     }
+  },
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "regla": "Hereda el modelo de 21_COLIBRI_IA.json ('vida'). Lo propio del pico ancho:",
+    "reproduccion": { "valor": "residente que anida en Mexico de enero a agosto: cortejo (animado) -> copula -> nido a ~1,1 m -> 2 huevos -> 17 d -> pollos 21-26 d -> volantones; hasta 2 intentos", "confianza": "MEDIDO (60_ BIOLOGIA)" },
+    "escala": "x8: un ciclo completo dura ~7 dias de juego"
   }
 }

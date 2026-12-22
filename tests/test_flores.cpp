@@ -161,7 +161,7 @@ TEST_CASE("Flores: el motor las dibuja en 3D, las deja crecer, plantar, cortar y
     // (De cerca, la flor 3D de verdad: ver test_flora3d.cpp.)
     const size_t dib = src.find("LAS FLORES, EN 3D");
     REQUIRE(dib != std::string::npos);
-    const std::string cuerpo = src.substr(dib, 16000);   // (antes van la flor 3D y las hojas 3D)
+    const std::string cuerpo = src.substr(dib, 24000);   // (antes van la flor 3D, las hojas 3D y las ramas maestras)
     CHECK(cuerpo.find("for (int k = 0; k < 3; ++k) {") != std::string::npos);
     CHECK(cuerpo.find("(float)k * 1.0472f") != std::string::npos);           // 60 grados
     CHECK(cuerpo.find("for (int i = 3; i >= 0; --i)") != std::string::npos); // la otra cara

@@ -839,6 +839,26 @@
     { "parametro": "Glucocorticoides", "valor": "6.57 µg/dl", "confianza": "BAJA (1 estudio, 1985)" }
   ],
 
+  "ficha_del_usuario_2026_12_17": {
+    "_nota": "PEDIDO: ficha del pecarí de collar que dio el usuario junto con la lámina 'Pecari tajacu texture map.webp'. Se añade COMO DOCUMENTACIÓN: no cambia la IA (ver 11_PECARI_IA.json, nota de la misma fecha). Confianza 'MEDIDO (ficha)': dato de la ficha, no contrastado aquí con la fuente primaria.",
+    "nombres_comunes": ["pecarí de collar", "coyámel", "jabalina", "kitam"],
+    "longitud_cm": { "rango": [70, 110], "confianza": "MEDIDO (ficha)", "nota": "Más ancho que el 84-106 cm de ADW; el modelo usa 95 cm, dentro de ambos." },
+    "altura_cruz_cm": { "valor": 50, "confianza": "MEDIDO (ficha)", "nota": "El motor usa 0.50 m (PecariAnatomia.h); 13_ANATOMIA decía 0.44." },
+    "cola_cm": { "rango": [2, 5], "confianza": "MEDIDO (ficha)", "uso": "CORRIGE el 1.2 cm anterior: el modelo pasa a 2.5 cm (13_PECARI_ANATOMIA.json)." },
+    "masa_kg": { "rango": [15, 30], "confianza": "MEDIDO (ficha)" },
+    "pelaje": { "valor": "cerdas gruesas 'sal y pimienta' (gris, pardo o negruzco) con un collar blanco-amarillento que baja hacia los hombros", "confianza": "MEDIDO (ficha)" },
+    "hocico": { "valor": "móvil, de cerdo", "confianza": "MEDIDO (ficha)" },
+    "colmillos": { "valor": "rectos, afilados, hacia abajo", "confianza": "MEDIDO (ficha)", "uso": "El modelo NO los tenía (ConfigLOD::conColmillos existía sin constructor); se añaden en LOD 0." },
+    "glandula": { "valor": "glándula de almizcle en el dorso", "confianza": "MEDIDO (ficha)" },
+    "manada": { "rango": [6, 20], "con_jerarquias": true, "confianza": "MEDIDO (ficha)", "nota": "El motor genera 4-15 según bioma (PecariSpawn::RangoManada, MEDIDO por bioma); no se cambia." },
+    "amenaza": { "valor": "castañeteo de dientes", "confianza": "MEDIDO (ficha)" },
+    "actividad": { "valor": "mayormente diurno", "confianza": "MEDIDO (ficha)" },
+    "dieta": { "valor": "omnívoro con base vegetal fuerte; dispersa semillas", "confianza": "MEDIDO (ficha)" },
+    "reproduccion": { "estacionalidad": "todo el año", "gestacion_dias": [138, 150], "crias": [1, 4], "confianza": "MEDIDO (ficha)" },
+    "distribucion": { "valor": "del sur de EE. UU. al norte de Argentina; en México amplia salvo Baja California y el altiplano", "confianza": "MEDIDO (ficha)" },
+    "conservacion": { "UICN": "Preocupación menor", "confianza": "MEDIDO (ficha)", "nota": "Cierra a medias la advertencia de arriba (estatus no verificado): la ficha lo da; la NOM-059 sigue sin verificar." }
+  },
+
   "lagunas_declaradas": {
     "nota": "Datos que se buscaron ACTIVAMENTE y NO se encontraron. NO deben estimarse sin declararlo.",
     "lista": [

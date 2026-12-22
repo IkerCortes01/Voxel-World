@@ -25,7 +25,7 @@
     "_nota": "Esto es lo más importante del archivo. Son los dos puntos donde la investigación nueva contradice o matiza lo que el modelo ya asumía.",
 
     "MODIFICACION_1_el_patron_de_actividad_es_PLASTICO_no_fijo": {
-      "que_decia_el_modelo": "00_LEEME.txt, decisión de diseño #2: 'ES DIURNO, NO NOCTURNO. Pico de actividad hacia las 09:24'. Se trata como una constante de la especie.",
+      "que_decia_el_modelo": "../00_LEEME.txt, decisión de diseño #2: 'ES DIURNO, NO NOCTURNO. Pico de actividad hacia las 09:24'. Se trata como una constante de la especie.",
       "que_dice_la_evidencia_nueva": "El patrón de actividad NO es una constante: es una RESPUESTA al riesgo de depredación percibido, y varía dentro de la MISMA población según el tipo de sitio.",
       "datos": {
         "zonas_de_forrajeo_de_ALTO_riesgo": { "diurno_pct": 98, "nocturno_pct": 2, "pico": "0800-1700 h", "patron": "Exclusivamente diurno, un solo pico" },

@@ -63,7 +63,8 @@ inline void dibujarIconoAnimal3D(Fauna::CacheMallas& cache,
                                  Fauna::EspecieAnimal especie,
                                  int etapa,
                                  float cx, float cy, float tam,
-                                 bool tumbado = false) {
+                                 bool tumbado = false,
+                                 bool conAtlas = false) {
     // LOD mas bajo: es un icono, no el animal a dos metros. El caché ya lo
     // tiene si el mundo ha dibujado alguno.
     const Fauna::MallaAnimal* malla = cache.obtener(especie, etapa, 3);
@@ -103,7 +104,17 @@ inline void dibujarIconoAnimal3D(Fauna::CacheMallas& cache,
     const bool teniaCull    = glIsEnabled(GL_CULL_FACE);
     const bool teniaDepth   = glIsEnabled(GL_DEPTH_TEST);
 
-    glDisable(GL_TEXTURE_2D);   // color por vertice, como en el mundo
+    // ⭐ CON ATLAS (2026-12-17): el mismo texture map que el animal del mundo.
+    // Quien llama ya ligo la textura (ligarAtlasPecari, que mantiene la cache
+    // de ligado); aqui solo se enciende y se dan las UV de la malla. Sin
+    // atlas, color por vertice como antes.
+    const float* uvE = (conAtlas && malla->tieneUV()) ? malla->uvEsquina.data() : nullptr;
+    if (uvE) {
+        glEnable(GL_TEXTURE_2D);
+        glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+    } else {
+        glDisable(GL_TEXTURE_2D);   // color por vertice, como en el mundo
+    }
     glDisable(GL_CULL_FACE);    // el icono es pequeno: no merece la pena
 
     // ⭐ EL DEPTH TEST SI HACE FALTA, y es la diferencia entre un animal y una
@@ -151,7 +162,13 @@ inline void dibujarIconoAnimal3D(Fauna::CacheMallas& cache,
             if (d < 0.0f) d = 0.0f;
             const float f = 1.0f - ICONO_CONTRASTE * (1.0f - d);
 
-            glColor3f(v.r * f, v.g * f, v.b * f);
+            if (uvE) {
+                glTexCoord2f(uvE[(t + k) * 2], uvE[(t + k) * 2 + 1]);
+                const float g = f * Fauna::GANANCIA_ATLAS_PECARI;   // ver PecariTextura.h
+                glColor3f(g, g, g);
+            } else {
+                glColor3f(v.r * f, v.g * f, v.b * f);
+            }
             // Y de pantalla crece hacia abajo: por eso el signo menos.
             glVertex3f(cx + x1 * esc, cy - y2 * esc, 0.0f);
         }
@@ -163,6 +180,7 @@ inline void dibujarIconoAnimal3D(Fauna::CacheMallas& cache,
     if (!teniaDepth)   glDisable(GL_DEPTH_TEST);
     if (teniaCull)     glEnable(GL_CULL_FACE);
     if (teniaTextura)  glEnable(GL_TEXTURE_2D);
+    else               glDisable(GL_TEXTURE_2D);
 }
 
 } // namespace UI

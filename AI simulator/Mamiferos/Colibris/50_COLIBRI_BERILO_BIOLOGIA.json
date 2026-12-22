@@ -91,5 +91,18 @@
     "Duración de la incubación: AUSENTE.",
     "Frecuencia de aleteo, torpor y energética: INFERIDO de la familia.",
     "Fracción de insectos en la dieta: ESTIMADO."
-  ]
+  ],
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "masa_g": { "valor": "macho 4,4 / hembra 4,0", "confianza": "MEDIDO" },
+    "longevidad_maxima_anos": { "valor": 8.8, "confianza": "INFERIDO (AUSENTE: la del pico ancho)" },
+    "supervivencia_anual": { "valor": "machos 0,30, hembras 0,43", "confianza": "INFERIDO" },
+    "temporada_de_nido": { "valor": "junio-octubre (dia 152-304), pico en septiembre", "confianza": "MEDIDO (Oaxaca)" },
+    "huevos": { "valor": 2, "confianza": "MEDIDO (blancos; incuba solo la hembra)" },
+    "incubacion_dias": { "valor": 16, "confianza": "INFERIDO (AUSENTE en la especie; 15-19 en Amazilia)" },
+    "pollo_dias": { "valor": "18-22", "confianza": "MEDIDO 20 / ESTIMADO (+-2)" },
+    "intentos_por_temporada": { "valor": 2, "confianza": "INFERIDO" },
+    "altura_nido_m": { "valor": 2.0, "confianza": "ESTIMADO (AUSENTE: rama horizontal)" }
+  }
 }

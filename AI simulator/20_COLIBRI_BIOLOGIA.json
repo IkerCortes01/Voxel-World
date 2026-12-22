@@ -631,5 +631,23 @@
       { "laguna": "Tasa metabólica y torpor medidos EN ESTA ESPECIE", "gravedad": "MEDIA", "atenuante": "La fisiología está fuertemente restringida por la masa y es conservada en Trochilidae. La inferencia es razonable, pero es inferencia." }
     ],
     "balance_honesto": "Esta especie tiene datos EXCELENTES en gusto (medido en ella misma), dieta, recurso invernal mexicano, territorialidad, nido y reproducción. Y datos INFERIDOS en toda la fisiología energética, que es paradójicamente la parte más importante para la IA. La inferencia es defendible porque la fisiología de colibríes escala con la masa, pero debe declararse en cada parámetro."
+  },
+
+  "vida": {
+    "fecha": "2026-12-17",
+    "nota": "Parametros de historia de vida que usa el juego por defecto (Colibri.h, ParamVida); cada especie pone los suyos en su JSON. La conducta esta en 21_COLIBRI_IA.json ('vida').",
+    "masa_g": { "valor": "macho 3,4 / hembra 3,2", "confianza": "MEDIDO (C. latirostris ~3,3 g, AnAge) / ESTIMADO (reparto por sexo)" },
+    "longevidad_maxima_anos": { "valor": 8.8, "confianza": "MEDIDO (C. latirostris, BBL via AnAge)" },
+    "madurez": { "valor": "1 ano, ambos sexos", "confianza": "MEDIDO (AnAge)" },
+    "supervivencia_anual": { "valor": "machos 0,30, hembras 0,43", "confianza": "MEDIDO en A. colubris (Hilton y Miller 2003, Condor 105:54); INFERIDO para las demas" },
+    "huevos": { "valor": 2, "confianza": "MEDIDO (toda la familia: blancos, dias alternos INFERIDO)" },
+    "construccion_nido_dias": { "valor": 6, "confianza": "ESTIMADO (AUSENTE en las tres especies)" },
+    "incubacion_dias": { "valor": 17, "confianza": "MEDIDO (C. latirostris, AnAge)" },
+    "pollo_dias": { "valor": "21-26", "confianza": "MEDIDO (C. latirostris)" },
+    "dependencia_tras_volar_dias": { "valor": "10-14", "confianza": "MEDIDO secundario (Stiles 1973)" },
+    "exito_por_intento": { "valor": 0.26, "confianza": "MEDIDO (Nunez-Rosas et al. 2021, Wilson J Ornithol 133: tres residentes del oeste de Mexico)" },
+    "intentos_por_temporada": { "valor": 2, "confianza": "MEDIDO (C. latirostris, norte del rango)" },
+    "altura_nido_m": { "valor": 1.1, "confianza": "MEDIDO (C. latirostris, media; max 2 m)" },
+    "punto_torpor": { "valor": "0,55 de reserva (azucar + 0,85 grasa), x masa/3,3; criando 0,20", "confianza": "ESTIMADO (calibrado contra Shankar et al. 2022) / INFERIDO (criando, eLife 2021)" }
   }
 }

@@ -154,6 +154,19 @@ inline Especie especieBerilo() {
     e.sonido.parloteoVariacion = 0.10f;
     e.sonido.alarmaHz = 6000.0f; e.sonido.alarmaFinHz = 5000.0f; e.sonido.alarmaMs = 150.0f;
     e.sonido.caidaArmonicos = 0.55f; e.sonido.ruido = 0.22f;
+    // --- LA VIDA (2026-12-17; 50_/51_ JSON, seccion "vida") ---
+    e.vida.masaMachoG = Berilo::MASA_MACHO_G; e.vida.masaHembraG = Berilo::MASA_HEMBRA_G;   // MEDIDO
+    // Domina a la mayoria de los colibries con que coincide (MEDIDO, 51_ IA);
+    // la ventaja numerica, ESTIMADO.
+    e.vida.dominancia = 1.5f;
+    e.vida.longevidadMaxAnos = 8.8f;                           // INFERIDO (AUSENTE: la del pico ancho)
+    e.vida.supervivenciaMacho = 0.30f; e.vida.supervivenciaHembra = 0.43f;   // INFERIDO
+    e.vida.huevos = Berilo::HUEVOS_POR_PUESTA;                 // MEDIDO
+    e.vida.incubacionDias = (float)Berilo::DIAS_INCUBACION;    // INFERIDO
+    e.vida.polloMinDias = 18.0f; e.vida.polloMaxDias = 22.0f;  // MEDIDO 20 (+-2 ESTIMADO)
+    e.vida.intentosPorTemporada = 2;                           // INFERIDO
+    e.vida.temporadaNidoIni = 152; e.vida.temporadaNidoFin = 304;   // junio-octubre, pico en septiembre (MEDIDO, Oaxaca)
+    e.vida.alturaNidoM = 2.0f;                                 // ESTIMADO (AUSENTE: rama horizontal)
     return e;
 }
 

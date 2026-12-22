@@ -46,6 +46,8 @@ add_executable(voxel_tests
     test_pecari_mundo.cpp
     test_pecari_cuerpo.cpp
     test_pecari_malla.cpp
+    test_pecari_atlas.cpp          # PEDIDO 2026-12-17: el atlas de la lamina del usuario
+    test_pecari_labios.cpp         # PEDIDO 2026-12-17: el pecari de labios blancos
     test_pecari_pulido.cpp
     test_perfil.cpp
     test_ocotales.cpp
@@ -146,6 +148,7 @@ add_executable(voxel_tests
     test_chapuzon.cpp
     test_flora3d.cpp
     test_follaje3d.cpp
+    test_follaje_arbol.cpp
     test_crecimiento_arbol.cpp
     test_granizo_suelo.cpp
     test_chorro_agua.cpp
@@ -168,7 +171,9 @@ add_executable(voxel_tests
     test_colibri_pico_ancho.cpp
     test_colibri_anim.cpp
     test_colibri_huevo.cpp
+    test_colibri_vida.cpp
     test_arranque.cpp
+    test_arranque_rend2.cpp
     test_celdas_juntas.cpp
     test_sonido_bloque.cpp
     test_obsidiana.cpp
@@ -207,6 +212,7 @@ add_executable(voxel_tests
     test_maguey_modelo.cpp
     test_maguey_punta.cpp
     test_predecod.cpp
+    test_ultimo_buscado.cpp
 )
 
 target_include_directories(voxel_tests PRIVATE

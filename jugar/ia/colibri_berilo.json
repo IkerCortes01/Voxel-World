@@ -1,0 +1,160 @@
+{
+  "_meta": {
+    "titulo": "⭐ Colibrí berilo — definición de runtime para la versión web / móvil (Movil 1.2)",
+    "version": "1.2-movil",
+    "fecha": "2026-12-22",
+    "esquema": "AI simulator/30_RUNTIME_WEB_MOVIL.json",
+    "pedido": "PEDIDO: \"actualiza la app y la pagina web\" — \"PC y teléfono\": llevar al teléfono las especies de colibrí que ya tiene el PC.",
+    "origen": [
+      "AI simulator/Mamiferos/Colibris/50_COLIBRI_BERILO_BIOLOGIA.json (masa, plumaje, pico, nido, vida)",
+      "AI simulator/Mamiferos/Colibris/51_COLIBRI_BERILO_IA.json (dominancia, territorio) y 53_..._ANATOMIA.json",
+      "src/fauna/ColibriBerilo.h (su fila en la tabla del PC: radioTerritorio 11, abundancia 1.5, dominancia 1.5, huevos, incubación, pollos)",
+      "resourcepacks/Modelos/Animales/ColibriBerilo/berilo_macho_atlas.png y berilo_hembra_atlas.png (colores MEDIDOS por muestreo de las islas del atlas)",
+      "Energía, torpor y memoria de flores: heredados de colibri.json (familia Trochilidae)."
+    ],
+    "regla": "Traduce, no inventa. Lo que es ajuste para el teléfono dice ESTIMADO-MOVIL."
+  },
+
+  "id": "berilo",
+  "nombre": "Colibrí berilo",
+  "cientifico": "Saucerottia beryllina",
+  "locomocion": "vuelo",
+  "extensiones": ["vuelo", "torpor_adipostato", "memoria_temporal_trapline", "territorio_por_flores"],
+
+  "individuo": {
+    "masa_g": { "media": 4.0, "sd": 0.3, "min": 3.4, "max": 5.0, "bonus_macho": 0.10, "confianza": "MEDIDO (macho 4.4 g, hembra 4.0 g); ESTIMADO (sd, límites). bonus_macho = 4.4/4.0 - 1 (DERIVADO)" },
+    "agresividad": { "media": 0.68, "sd": 0.15, "confianza": "ESTIMADO sobre dato MEDIDO: 'domina a la mayoría de las otras especies de colibrí y a menudo defiende territorios de alimentación' (51_); PEDIDO: 'bastante territorial'" },
+    "eficiencia_metabolica": { "min": 0.9, "max": 1.1, "confianza": "ESTIMADO" },
+    "sexo": { "prob_macho": 0.5, "confianza": "INFERIDO (sin sesgo publicado)" }
+  },
+
+  "cuerpo": {
+    "metros_por_bloque": 0.6,
+    "escala_visual": 1.65,
+    "escala_visual_nota": "Largo 8-10 cm (MEDIDO), algo mayor y más pesado que el pico ancho: 1.6 × (4.2/3.3)^(1/3) / 1.05 ≈ 1.65 (DERIVADO de la masa). La regla de LEGIBILIDAD (x1.6) es ESTIMADO-MOVIL.",
+    "escala_sexo": { "macho": 1.0, "hembra": 0.97, "confianza": "DERIVADO: (4.0/4.4)^(1/3), ColibriBerilo.h" },
+    "hitbox_bloques": { "ancho": 0.25, "alto": 0.2, "largo": 0.3 },
+    "presupuesto": "10 cajas = 120 triángulos por individuo (una más que el pico ancho: el parche cobrizo del ala).",
+    "partes": [
+      { "nombre": "cuerpo",   "caja_m": [0, 0, 0, 0.0125, 0.0125, 0.029], "color": "dorso" },
+      { "nombre": "vientre",  "caja_m": [0, -0.006, 0.002, 0.012, 0.0072, 0.025], "color": "vientre" },
+      { "nombre": "garganta", "caja_m": [0, -0.002, 0.025, 0.011, 0.0082, 0.0105], "color": "garganta" },
+      { "nombre": "cabeza",   "caja_m": [0, 0.006, 0.037, 0.0098, 0.0098, 0.0098], "color": "dorso" },
+      { "nombre": "pico",     "caja_m": [0, 0.003, 0.062, 0.0019, 0.0018, 0.015], "color": "pico", "nota": "Macho: mandíbula rosada con la mitad distal negra; hembra: todo negro (50_ MEDIDO)" },
+      { "nombre": "punta",    "caja_m": [0, 0.004, 0.08, 0.0015, 0.0015, 0.004], "color": [0.10, 0.10, 0.11] },
+      { "nombre": "cola",     "caja_m": [0, 0.0, -0.042, 0.0105, 0.002, 0.017], "color": [0.42, 0.22, 0.11], "anim": "cola", "pivote_m": [0, 0, -0.027], "nota": "Cola COBRIZA a rufa con destellos púrpura (50_ MEDIDO; atlas 0.38/0.21/0.11)" },
+      { "nombre": "ala_d",    "caja_m": [0.031, 0.008, 0.0, 0.027, 0.0015, 0.0115], "color": [0.38, 0.32, 0.27], "anim": "ala_d", "pivote_m": [0.008, 0.008, 0.0] },
+      { "nombre": "ala_i",    "caja_m": [-0.031, 0.008, 0.0, 0.027, 0.0015, 0.0115], "color": [0.38, 0.32, 0.27], "anim": "ala_i", "pivote_m": [-0.008, 0.008, 0.0] },
+      { "nombre": "parche_ala", "caja_m": [0, 0.0128, -0.006, 0.0135, 0.0012, 0.008], "color": [0.55, 0.30, 0.15], "nota": "Bases castañas de las rémiges: parche cobrizo en el ala cerrada (50_ MEDIDO; atlas 0.47/0.29/0.18)" }
+    ],
+    "plumaje": {
+      "macho":  { "dorso": [0.33, 0.42, 0.20], "vientre": [0.48, 0.34, 0.22], "garganta": [0.10, 0.48, 0.25], "pico": [0.62, 0.32, 0.34] },
+      "hembra": { "dorso": [0.33, 0.42, 0.20], "vientre": [0.53, 0.45, 0.37], "garganta": [0.40, 0.50, 0.42], "pico": [0.14, 0.14, 0.15] },
+      "nota": "Verde bronceado arriba, garganta y pecho verde esmeralda (macho), vientre bajo pardo grisáceo a canela. Dimorfismo LEVE: la hembra es más pálida y gris en garganta y vientre.",
+      "confianza": "MEDIDO (50_ y ficha; RGB muestreado de los atlas del PC: dorso 0.33/0.40/0.23, garganta del macho 0.12/0.42/0.23, de la hembra 0.42/0.51/0.43, vientre 0.45/0.31/0.21 y 0.51/0.43/0.36). El destello no se simula: ESTIMADO-MOVIL."
+    }
+  },
+
+  "velocidades_bloques_s": { "vuelo": 7.5, "persecucion": 11.5, "huida": 13, "aproximacion_flor": 2.5, "confianza": "ESTIMADO (crucero heredado, AUSENTE; persigue con más brío: factorPersecucion 1.18 del PC)" },
+
+  "sentidos": { "deteccion_bloques": 5, "factor_agachado": 0.6, "factor_corriendo": 1.8, "factor_quieto": 0.4, "radio_flores_bloques": 18, "radio_territorio_bloques": 12, "confianza": "ESTIMADO (territorio x1.4 el genérico: ColibriBerilo.h radioTerritorio 11 frente a 8)" },
+
+  "temperatura_confort_C": { "min": 16, "max": 32, "nota": "Más común a 500-1800 m (50_ MEDIDO): tolera algo más de frío que el pico ancho (ESTIMADO)", "confianza": "ESTIMADO" },
+
+  "regimenes_metabolicos": {
+    "TORPOR_PROFUNDO": 0.013, "TORPOR_SUPERFICIAL": 0.4, "REPOSO_PERCHADO": 1.0,
+    "VUELO_DIRECCIONAL": 7.0, "VUELO_ESTACIONARIO": 10.0, "PERSECUCION": 12.0,
+    "origen": "heredado de colibri.json (21_COLIBRI_IA)",
+    "latencia_salida_h": { "TORPOR_PROFUNDO": 0.42, "TORPOR_SUPERFICIAL": 0.08 }
+  },
+
+  "energia": {
+    "tasa_reposo_h": 0.08, "eficiencia_grasa": 0.85, "ganancia_por_nectar": 0.55,
+    "proteina_tasa_h": 0.02, "proteina_por_insectos": 0.25,
+    "azucar_inicial": [0.4, 0.8], "grasa_inicial": [0.3, 0.7], "proteina_inicial": [0.5, 0.9],
+    "confianza": "heredado de colibri.json"
+  },
+
+  "torpor": {
+    "umbral_profundo": 0.05,
+    "factor_frio": { "t_ref_C": 22, "por_grado": 0.03, "max": 1.6 },
+    "pulso_recalentamiento": 0.04,
+    "origen": "heredado de colibri.json; el umbral se escala con la masa (MEDIDO: el torpor profundo cae con la masa)",
+    "confianza": "INFERIDO (forma); ESTIMADO (umbral)"
+  },
+
+  "memoria_flores": { "capacidad": 12, "periodo_inicial_h": 4, "aprendizaje": 0.35, "coste_vuelo_por_bloque": 0.07, "confianza": "heredado de colibri.json" },
+
+  "territorio": { "ventaja_residente": 1.3, "nota": "Domina en los árboles en flor (51_ MEDIDO): dominancia 1.5 en el RHP", "confianza": "MEDIDO (patrón); ESTIMADO (cifra)" },
+
+  "comportamientos": [
+    { "id": "HUIR", "rank": 10, "accion": "huir", "interrumpe": true,
+      "consideraciones": [ { "entrada": "amenaza", "curva": { "tipo": "logistica", "centro": 0.5, "pendiente": 14 } }, { "entrada": "puede_volar", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "ENTRAR_EN_TORPOR", "rank": 9, "accion": "torpor",
+      "consideraciones": [ { "entrada": "torpor_indicado", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "noche", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "ALIMENTARSE_URGENTE", "rank": 9, "accion": "nectar",
+      "consideraciones": [ { "entrada": "hambre_azucar", "curva": { "tipo": "logistica", "centro": 0.78, "pendiente": 14 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "PERCHAR_NOCHE", "rank": 8, "accion": "perchar",
+      "consideraciones": [ { "entrada": "noche", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "ANIDAR", "rank": 6, "accion": "anidar",
+      "consideraciones": [ { "entrada": "ganas_de_anidar", "curva": { "tipo": "logistica", "centro": 0.45, "pendiente": 10 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "saciedad", "curva": { "tipo": "lineal", "m": 0.8, "b": 0.3 } } ],
+      "nota": "Residente que anida en México (50_ MEDIDO). Su despliegue de cortejo es AUSENTE en lo consultado (ColibriBerilo.h: 'no se inventa'): por eso no tiene EXHIBIRSE; basta un macho de su especie cerca." },
+    { "id": "INCUBAR", "rank": 6, "accion": "incubar",
+      "consideraciones": [ { "entrada": "nido_desatendido", "curva": { "tipo": "logistica", "centro": 0.45, "pendiente": 12 } } ],
+      "nota": "Incuba solo la hembra (50_ MEDIDO)." },
+    { "id": "FORRAJEAR_NECTAR", "rank": 5, "accion": "nectar",
+      "consideraciones": [ { "entrada": "hambre_azucar", "curva": { "tipo": "lineal", "m": 1.15, "b": 0 } }, { "entrada": "mejor_flor", "curva": { "tipo": "lineal", "m": 0.7, "b": 0.3 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ],
+      "nota": "Generalista de néctar en todos los estratos (50_): sin preferencia de flor" },
+    { "id": "LLENAR_RESERVAS_ATARDECER", "rank": 5, "accion": "nectar",
+      "consideraciones": [ { "entrada": "atardecer", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "falta_grasa", "curva": { "tipo": "logistica", "centro": 0.3, "pendiente": 8 } } ] },
+    { "id": "CAZAR_INSECTOS", "rank": 5, "accion": "insectos",
+      "consideraciones": [ { "entrada": "hambre_proteina", "curva": { "tipo": "logistica", "centro": 0.55, "pendiente": 8 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "PERCHAR", "rank": 5, "accion": "perchar",
+      "consideraciones": [ { "entrada": "saciedad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.2 } } ] },
+    { "id": "DEFENDER_TERRITORIO", "rank": 4, "accion": "defender",
+      "consideraciones": [ { "entrada": "intruso", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "energia_para_pelear", "curva": { "tipo": "logistica", "centro": 0.35, "pendiente": 10 } }, { "entrada": "agresividad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.4 } } ],
+      "nota": "'Suele ahuyentar con agresividad a otros colibríes' (PEDIDO); pelea con algo menos de energía que el genérico (centro 0.35, ESTIMADO)" },
+    { "id": "EXPLORAR", "rank": 1, "accion": "explorar",
+      "consideraciones": [ { "entrada": "dia", "curva": { "tipo": "lineal", "m": 0.3, "b": 0 } } ] }
+  ],
+  "seleccion": { "umbral_rank": 0.2, "inercia": 0.15, "intervalo_s": 0.5 },
+
+  "aparicion": {
+    "biomas": { "BOSQUE": 1.0, "MONTANA": 0.8, "PLANICIE": 0.6, "DESIERTO": 0, "PLAYA": 0, "OCEANO": 0 },
+    "biomas_confianza": "MEDIDO (encino, pino-encino, matorral, cafetales, parques y jardines; más común a 500-1800 m) / ESTIMADO (traducción a los biomas del teléfono, como ColibriBerilo.h: no playa, desierto ni picos)",
+    "requiere_flores": true,
+    "region_bloques": 64, "prob_por_region": 0.6, "individuos": [1, 2],
+    "max_global_movil": 16,
+    "grupo": "colibri",
+    "abundancia": 1.5,
+    "abundancia_confianza": "ESTIMADO (ColibriBerilo.h: 1.5 veces el genérico; PEDIDO: 'muy común en México, uno de los residentes más fáciles de ver')",
+    "confianza": "ESTIMADO"
+  },
+
+  "vida": {
+    "_nota": "⭐ Movil 1.2. Mismo modelo que colibri.json; cifras del berilo (50_/ColibriBerilo.h).",
+    "factor_demografico_movil": 24,
+    "anida": true, "anida_confianza": "MEDIDO (residente, anida en México; copa de fibras y telaraña con líquen sobre rama horizontal)",
+    "construccion_dias": 6, "construccion_confianza": "ESTIMADO (AUSENTE; Colibri.h)",
+    "huevos": 2, "huevos_confianza": "MEDIDO (blancos; incuba solo la hembra)",
+    "incubacion_dias": 16, "incubacion_confianza": "INFERIDO (AUSENTE en la especie; 15-19 en Amazilia)",
+    "pollo_dias": [18, 22], "pollo_confianza": "MEDIDO 20 (±2 ESTIMADO)",
+    "dependencia_dias": 12, "dependencia_confianza": "INFERIDO (21_)",
+    "exito_por_intento": 0.26, "exito_confianza": "INFERIDO (el medido del pico ancho, Núñez-Rosas et al. 2021)",
+    "incubacion_ritmo": { "enfriar_h": 0.6, "calentar_h": 0.9, "ajuste_1_2": "Antes 0.3/0.45: misma proporción (60 %), pero con 18 s fuera ya se perdía la mitad de los nidos por frío en la simulación; con 0.6/0.9 aguanta 36 s fuera y los fracasos por frío quedan en ~1 de cada 6 nidos (ESTIMADO-MOVIL, comprobado con ?sim y &pareja=)", "meta_en_nido": 0.6, "nota": "DERIVADO de la meta medida del 60 % (ver colibri.json)" },
+    "frio_nido_C": 10,
+    "aislamiento_nido": 0.5,
+    "reserva_torpor_criando": 0.2,
+    "ceba_proteina_h": 0.04, "ceba_confianza": "ESTIMADO-MOVIL",
+    "descanso_entre_nidos_h": 12, "descanso_confianza": "ESTIMADO-MOVIL (2 intentos por temporada, INFERIDO; sin estaciones en el teléfono)",
+    "escala_juvenil": 0.85,
+    "supervivencia_anual": { "macho": 0.30, "hembra": 0.43 },
+    "supervivencia_confianza": "INFERIDO (las del garganta rubí, ColibriBerilo.h)",
+    "dominancia": 1.5, "dominancia_confianza": "MEDIDO (domina a la mayoría de los colibríes, 51_) / ESTIMADO (1.5)",
+    "nido_m": { "diametro": 0.045, "alto": 0.03, "color": [0.66, 0.68, 0.60] },
+    "nido_confianza": "MEDIDO (fibras y telaraña CON líquen: más gris verdoso que el del pico ancho) / ESTIMADO (medidas, AUSENTE en la especie)",
+    "huevo_m": [0.013, 0.0085], "huevo_confianza": "ESTIMADO (AUSENTE; algo mayor que el del pico ancho por la masa)"
+  },
+
+  "cadaver": { "media_h": 24, "min_h": 12, "max_h": 72, "confianza": "INFERIDO / ESTIMADO (21_ 'vida.cadaver')" }
+}

@@ -484,6 +484,12 @@ TEST_CASE("VHFE: el juego da pasos seguidos mientras haya tiempo, no uno cada 50
     CHECK(m.find("if (t0 - vhfeDespiertaDesde > VHFE_RAFAGA_S) tope = VHFE_MS_SOSTENIDO;") != std::string::npos);
     CHECK(m.find("vhfeDespiertaDesde = -1.0;") != std::string::npos);
     CHECK(m.find("if (waterUpdateTimer >= 0.05) {") == std::string::npos);
+    // ⭐ 2026-12-22, PEDIDO: los derrames grandes tambien x3,5. Los topes de tiempo
+    // crecen igual que el reloj (420/120 = 3,5): 2 -> 7 ms y 0,90 -> 3,15 ms; y con el
+    // fotograma apurado se siguen partiendo a la mitad (los FPS no quedan sin red).
+    CHECK(m.find("static constexpr double VHFE_MS_TOPE = 7.0;") != std::string::npos);
+    CHECK(m.find("static constexpr double VHFE_MS_SOSTENIDO = 3.15;") != std::string::npos);
+    CHECK(m.find("if (msCpuSuavizado > VHFE_CPU_APURADA_MS) tope *= 0.5;") != std::string::npos);
 #endif
 }
 

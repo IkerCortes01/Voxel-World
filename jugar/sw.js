@@ -1,13 +1,14 @@
 // Service worker: guarda el juego entero en el telefono para jugar sin red
 // despues de la primera visita (la "descarga" de la version Android).
 // Cambiar VERSION en cada publicacion para que los telefonos se actualicen.
-const VERSION = 'vwm-1.1.0-2';
+// Movil 1.2 (2026-12-22): especies nuevas (JSON nuevos) y vida de los colibries.
+const VERSION = 'vwm-1.2.0-1';
 const ARCHIVOS = [
   './', './index.html', './juego.css?v=2', './manifest.webmanifest',
-  './js/main.js?v=2', './js/main.js', './js/bloques.js', './js/ruido.js', './js/mundo.js', './js/malla.js',
+  './js/main.js?v=3', './js/main.js', './js/bloques.js', './js/ruido.js', './js/mundo.js', './js/malla.js',
   './js/render.js', './js/jugador.js', './js/controles.js', './js/audio.js', './js/barras.js', './js/recetas.js',
   './js/fauna/ia.js', './js/fauna/cuerpo.js', './js/fauna/fauna.js',
-  './ia/pecari.json', './ia/colibri.json',
+  './ia/pecari.json', './ia/pecari_labios.json', './ia/colibri.json', './ia/colibri_garganta_rubi.json', './ia/colibri_berilo.json',
   './texturas/atlas.png', './texturas/icono-192.png', './texturas/icono-512.png',
 ];
 

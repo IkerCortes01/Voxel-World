@@ -1,0 +1,193 @@
+{
+  "_meta": {
+    "titulo": "⭐ Pecarí de labios blancos — definición de runtime para la versión web / móvil (Movil 1.2)",
+    "version": "1.2-movil",
+    "fecha": "2026-12-22",
+    "esquema": "AI simulator/30_RUNTIME_WEB_MOVIL.json",
+    "pedido": "PEDIDO: \"actualiza la app y la pagina web\" — \"PC y teléfono\". En PC: \"ahora añade otro, el Pecarí de labios blancos\" como \"SEGUNDA ESPECIE sobre el mismo motor de pecarí, sin duplicar código\". Aquí también: un JSON nuevo, el motor (fauna.js) es el mismo.",
+    "origen": [
+      "AI simulator/Mamiferos/Pecaris/15_TAYASSU_BIOLOGIA.json (masa, pelaje, marca diagnóstica, manadas, conducta, hábitat, conservación)",
+      "AI simulator/Mamiferos/Pecaris/16_TAYASSU_IA.json (qué usa el motor: aparición rara, manada grande y compacta, sesgo de audacia +0.12)",
+      "AI simulator/Mamiferos/Pecaris/18_TAYASSU_ANATOMIA.json (medidas: 1.10 m, cruz 0.55 m, torso más ancho y alto, cuello corto)",
+      "src/fauna/PecariEspecies.h (tabla del PC: manada de juego 18-30, celda 384, 35 % de celdas, solo BIOME_FOREST)",
+      "resourcepacks/Modelos/Animales/Pecari/pecari_labios_blancos_atlas.png (colores MEDIDOS por muestreo de las islas del atlas)",
+      "Lo que la ficha no da (necesidades, dieta en bloques del juego, ritmo) se HEREDA de pecari.json, como en el PC ('la IA del de collar no cambia'; misma familia)."
+    ],
+    "regla": "Este archivo NO es una segunda fuente de verdad. Cada bloque dice de dónde sale y con qué confianza. Lo que es ajuste para el teléfono dice ESTIMADO-MOVIL."
+  },
+
+  "id": "pecari_labios",
+  "nombre": "Pecarí de labios blancos",
+  "cientifico": "Tayassu pecari",
+  "locomocion": "terrestre",
+  "extensiones": ["manada_boids", "dieta_hidrica_nopal", "ingenieria_de_ecosistema", "defensa_en_grupo"],
+
+  "individuo": {
+    "masa_kg": { "media": 35, "sd": 5, "min": 25, "max": 45, "origen": "15_TAYASSU_BIOLOGIA masa 25-45 kg (MEDIDO, ficha); media del rango y sd ESTIMADO", "confianza": "MEDIDO (rango)" },
+    "audacia": { "media": 0.62, "sd": 0.18, "origen": "16_TAYASSU_IA: sesgo +0.12 sobre la audacia del de collar ('más territorial y defensivo', MEDIDO en la ficha). En el PC deja el 17.8 % por encima de AUDACIA_ENCARA frente al 4.9 % del de collar.", "confianza": "MEDIDO (que es más defensivo) / ESTIMADO (+0.12)" },
+    "eficiencia_digestiva": { "audaz": 0.41, "timido": 0.79, "nota": "heredado del de collar (misma familia)", "confianza": "INFERIDO" },
+    "kleiber_masa_ref_kg": 18.2,
+    "kleiber_nota": "Misma referencia que el de collar: con 35 kg come y bebe ~1.6 veces más (escalado de Kleiber, DERIVADO)"
+  },
+
+  "cuerpo": {
+    "metros_por_bloque": 0.6,
+    "escala_visual": 1.15,
+    "escala_visual_nota": "Mismas cajas que el de collar (como en el PC: misma malla, otros parámetros) escaladas: largo 1.10 m frente a ~0.90 (x1.22) y cruz 0.55 frente a 0.50 (x1.10) → 1.15 (DERIVADO, media geométrica de 18_ANATOMIA). Torso algo más alto y cuello corto, abajo.",
+    "hitbox_bloques": { "ancho": 0.55, "alto": 0.85, "largo": 1.58, "confianza": "DERIVADO (la del de collar; se escala con escala_visual)" },
+    "presupuesto": "15 cajas = 180 triángulos por individuo. Manada de 12-20 en el teléfono: 3.6k triángulos, en el mismo draw call.",
+    "partes": [
+      { "nombre": "tronco",  "caja_m": [0, 0.315, 0, 0.135, 0.138, 0.24], "color": "pelaje", "nota": "'Barril compacto': ancho 0.30 y alto 0.34 frente a 0.27/0.29 del de collar (18_, ESTIMADO)" },
+      { "nombre": "cresta",  "caja_m": [0, 0.455, -0.03, 0.034, 0.022, 0.2], "color": "pelaje_oscuro", "anim": "cresta", "nota": "Pelo largo en el dorso (15_ MEDIDO)" },
+      { "nombre": "cabeza",  "caja_m": [0, 0.34, 0.3, 0.1, 0.105, 0.13], "color": "pelaje", "anim": "cabeza", "pivote_m": [0, 0.36, 0.19], "nota": "Cuello corto: la cabeza va 1.5 cm más pegada (18_ largo_cuello 0.10 frente a 0.12)" },
+      { "nombre": "hocico",  "caja_m": [0, 0.29, 0.465, 0.054, 0.05, 0.05], "color": [0.13, 0.12, 0.11], "anim": "cabeza", "pivote_m": [0, 0.36, 0.19] },
+      { "nombre": "disco",   "caja_m": [0, 0.29, 0.518, 0.045, 0.042, 0.004], "color": [0.41, 0.35, 0.34], "anim": "cabeza", "pivote_m": [0, 0.36, 0.19], "nota": "Disco del hocico, más oscuro que el del de collar (atlas 0.41/0.35/0.34, MEDIDO)" },
+      { "nombre": "barbilla", "caja_m": [0, 0.245, 0.43, 0.06, 0.022, 0.07], "color": [0.76, 0.73, 0.67], "anim": "cabeza", "pivote_m": [0, 0.36, 0.19], "nota": "LA MARCA: barbilla y comisuras BLANCAS (15_ MEDIDO; atlas 0.62/0.59/0.54 en la isla ventral, hasta ~0.8)" },
+      { "nombre": "labio_d", "caja_m": [0.075, 0.275, 0.4, 0.03, 0.032, 0.075], "color": [0.74, 0.71, 0.65], "anim": "cabeza", "pivote_m": [0, 0.36, 0.19], "nota": "Comisura y parte de la mejilla blancas (15_ MEDIDO)" },
+      { "nombre": "labio_i", "caja_m": [-0.075, 0.275, 0.4, 0.03, 0.032, 0.075], "color": [0.74, 0.71, 0.65], "anim": "cabeza", "pivote_m": [0, 0.36, 0.19] },
+      { "nombre": "oreja_d", "caja_m": [0.062, 0.46, 0.24, 0.022, 0.034, 0.012], "color": "pelaje_oscuro", "anim": "cabeza", "pivote_m": [0, 0.36, 0.19], "nota": "Orejas ovales y erectas (15_)" },
+      { "nombre": "oreja_i", "caja_m": [-0.062, 0.46, 0.24, 0.022, 0.034, 0.012], "color": "pelaje_oscuro", "anim": "cabeza", "pivote_m": [0, 0.36, 0.19] },
+      { "nombre": "pata_dd", "caja_m": [0.085, 0.10, 0.16, 0.024, 0.10, 0.024], "color": [0.15, 0.13, 0.12], "anim": "pata_a", "pivote_m": [0.085, 0.2, 0.16] },
+      { "nombre": "pata_di", "caja_m": [-0.085, 0.10, 0.16, 0.024, 0.10, 0.024], "color": [0.15, 0.13, 0.12], "anim": "pata_b", "pivote_m": [-0.085, 0.2, 0.16] },
+      { "nombre": "pata_td", "caja_m": [0.085, 0.10, -0.17, 0.024, 0.10, 0.024], "color": [0.15, 0.13, 0.12], "anim": "pata_b", "pivote_m": [0.085, 0.2, -0.17] },
+      { "nombre": "pata_ti", "caja_m": [-0.085, 0.10, -0.17, 0.024, 0.10, 0.024], "color": [0.15, 0.13, 0.12], "anim": "pata_a", "pivote_m": [-0.085, 0.2, -0.17] },
+      { "nombre": "cola",    "caja_m": [0, 0.36, -0.248, 0.01, 0.01, 0.01], "color": "pelaje_oscuro", "nota": "Vestigial: 2 cm (18_, ESTIMADO)" }
+    ],
+    "sin_collar": "SIN banda clara en el hombro (15_ MEDIDO): no hay caja 'collar'.",
+    "pelaje": {
+      "base": [0.19, 0.18, 0.17], "oscuro": [0.12, 0.11, 0.10], "variacion_tono": 0.10,
+      "lodo": [0.36, 0.27, 0.18],
+      "nota": "Negro a pardo oscuro (15_ MEDIDO). RGB MEDIDO por muestreo de pecari_labios_blancos_atlas.png: dorso 0.16-0.18, cara 0.20/0.19/0.18. Algo más claro que el 0.070/0.062/0.058 del dibujo sin atlas del PC (18_) para que en la pantalla de un teléfono no sea una mancha negra: ESTIMADO-MOVIL.",
+      "confianza": "MEDIDO (color) / ESTIMADO-MOVIL (brillo)"
+    }
+  },
+
+  "velocidades_bloques_s": {
+    "pastando": 0.35, "caminar": 1.5, "trote": 5.1, "huida": 9.0,
+    "origen": "heredadas del de collar (13_PECARI_ANATOMIA); caminar algo más rápido por el recorrido diario de ~10 km (15_ MEDIDO; el motor no tiene parámetro de recorrido, 16_ PENDIENTE): ESTIMADO",
+    "ajuste_movil": "Huida limitada a 9 b/s como el de collar (ESTIMADO-MOVIL)",
+    "confianza": "ESTIMADO"
+  },
+
+  "sentidos": {
+    "deteccion_bloques": 14,
+    "factor_agachado": 0.5,
+    "factor_corriendo": 1.6,
+    "factor_quieto": 0.55,
+    "contagio_alarma_bloques": 14,
+    "nota": "Vista POBRE, olfato EXCELENTE (15_ MEDIDO): detecta algo más tarde que el de collar (14 frente a 16) y agacharse le engaña menos (olfato): ESTIMADO.",
+    "confianza": "ESTIMADO"
+  },
+
+  "temperatura_confort_C": { "min": 12, "max": 31, "origen": "Selva tropical húmeda (15_); zona termoneutral AUSENTE: ESTIMADO", "confianza": "ESTIMADO" },
+
+  "ritmo": {
+    "tipo": "gaussiana", "centro_h": 10.5, "ancho_h": 4.5, "minimo": 0.12,
+    "origen": "DIURNO (15_, ficha). Discrepancia declarada en 15_: Falconi-Briones et al. 2022 lo da nocturno en la Lacandona; se sigue la ficha. Centro y ancho heredados del de collar, desplazados 1 h: ESTIMADO.",
+    "confianza": "MEDIDO (diurno) / ESTIMADO (forma)"
+  },
+
+  "necesidades": {
+    "hambre": { "tasa_h": 0.05, "inicial": [0.15, 0.5], "mod_actividad": { "descansar": 1.0, "forrajear": 1.4, "caminar": 1.6, "correr": 3.0 }, "frio_extra": 1.155, "frio_bajo_C": 15,
+      "origen": "heredado del de collar; la masa lo escala por Kleiber", "confianza": "INFERIDO" },
+    "sed": { "tasa_h_verano": 0.062, "tasa_h_invierno": 0.036, "t_verano_C": 32, "t_invierno_C": 10, "inicial": [0.1, 0.45],
+      "origen": "heredado del de collar (Zervanos y Hadley 1973 son de D. tajacu)", "confianza": "INFERIDO" },
+    "fatiga": { "tasa_h": 0.04, "recuperacion_h": 0.55, "inicial": [0.0, 0.3], "modelo": "asimétrico", "confianza": "ESTIMADO (algo más resistente: recorre ~10 km/día)" },
+    "contacto_social": { "tasa_h": 0.6, "baja_h": 1.5, "radio_bloques": 4, "confianza": "ESTIMADO (manada más compacta: 'se mueven en bloque', 15_)" },
+    "estres": { "baja_h": 0.8, "confianza": "DERIVADO" }
+  },
+
+  "dieta": [
+    { "bloque": "NOPAL",   "hambre": -0.30, "sed": -0.26, "consume": true, "prob_consumir": 0.25, "rebrote_h": 30, "preferencia": 0.8, "confianza": "INFERIDO (familia)" },
+    { "bloque": "BIZNAGA", "hambre": -0.18, "sed": -0.12, "consume": true, "prob_consumir": 0.5, "rebrote_h": 48, "preferencia": 0.5, "confianza": "INFERIDO" },
+    { "bloque": "MAGUEY",  "hambre": -0.22, "sed": -0.08, "consume": false, "preferencia": 0.5, "confianza": "INFERIDO" },
+    { "bloque": "AGAVE_AZUL", "hambre": -0.2, "sed": -0.08, "consume": false, "preferencia": 0.45, "confianza": "INFERIDO" },
+    { "bloque": "PASTO",   "accion": "hozar", "hambre": -0.14, "sed": 0, "transforma": "TIERRA", "prob_transformar": 0.4, "preferencia": 0.5,
+      "nota": "Principalmente FRUGÍVORO: frutos caídos, semillas, raíces, invertebrados (15_ MEDIDO). El juego no tiene frutos en el suelo: hozar es lo más cercano (raíces e invertebrados) y pesa más que en el de collar. ESTIMADO-MOVIL; dieta frugívora PENDIENTE también en el PC (16_).", "confianza": "AUSENTE la cuantificación" },
+    { "bloque": "PASTO_CORTO", "hambre": -0.06, "sed": -0.01, "consume": true, "rebrote_h": 8, "preferencia": 0.3, "confianza": "INFERIDO" }
+  ],
+
+  "agua": { "beber_por_h": 2.4, "confianza": "ESTIMADO (heredado)" },
+
+  "revolcadero": {
+    "probabilidad": 0.25, "transforma": ["PASTO", "TIERRA"], "en": "TIERRA_ARCILLOSA", "cerca_de_agua_bloques": 4,
+    "origen": "heredado del de collar (familia: revolcaderos)", "confianza": "INFERIDO"
+  },
+
+  "manada": {
+    "tamano": [12, 20], "tamano_desierto": [12, 20], "k_vecinos": 7,
+    "peso_cohesion": 1.1, "peso_separacion": 1.4, "peso_alineacion": 0.5, "distancia_separacion": 1.0,
+    "radio_ambito_bloques": 64,
+    "jerarquia": "difusa",
+    "origen": "MEDIDO (ficha): 'grupos de decenas a cientos'. PC (PecariEspecies.h): 18-30 por manada, tope de rendimiento de la UHD 620. TELÉFONO: 12-20 (ESTIMADO-MOVIL) — se lee como enorme frente a los 6-10 del de collar sin pasar del tope de 20 de su especie. Más compacta (distancia de separación 1.0 frente a 1.1, cohesión 1.1 frente a 0.9: 'se mueven en bloque', ESTIMADO) y con ámbito más grande (recorre ~10 km/día: ESTIMADO).",
+    "confianza": "MEDIDO (tamaño real) / ESTIMADO-MOVIL (tamaño de juego)"
+  },
+
+  "defensa": {
+    "en_grupo": true,
+    "adultos_minimos": 3,
+    "nota": "MEDIDO (15_, ficha): 'en grupo vocaliza fuerte y ahuyenta a depredadores grandes como el jaguar'. En el teléfono: si al golpearlo hay al menos 3 adultos de su manada a 12 bloques, encara (además de las reglas del de collar: crías cerca, acorralado o audacia >= 0.78); sus compañeros adultos acuden. El 3 es ESTIMADO-MOVIL. En el PC defensaEnGrupo está como DATO (16_: PENDIENTE): aquí ya se usa.",
+    "confianza": "MEDIDO (conducta) / ESTIMADO-MOVIL (umbral)"
+  },
+
+  "comportamientos": [
+    { "id": "HUIR", "rank": 10, "accion": "huir", "interrumpe": true,
+      "consideraciones": [ { "entrada": "amenaza", "curva": { "tipo": "logistica", "centro": 0.55, "pendiente": 12 } } ],
+      "nota": "Más atrevido: huye con más amenaza que el de collar (centro 0.55 frente a 0.45, ESTIMADO sobre 'más defensivo', MEDIDO)" },
+    { "id": "BEBER_URGENTE", "rank": 8, "accion": "beber",
+      "consideraciones": [ { "entrada": "sed", "curva": { "tipo": "logistica", "centro": 0.8, "pendiente": 14 } } ] },
+    { "id": "TERMORREGULAR", "rank": 8, "accion": "termorregular",
+      "consideraciones": [ { "entrada": "estres_termico", "curva": { "tipo": "logistica", "centro": 0.55, "pendiente": 10 } } ] },
+    { "id": "FORRAJEAR", "rank": 5, "accion": "forrajear",
+      "consideraciones": [
+        { "entrada": "hambre", "curva": { "tipo": "cuadratica", "k": 2 } },
+        { "entrada": "ritmo", "curva": { "tipo": "lineal", "m": 0.8, "b": 0.2 } },
+        { "entrada": "seguridad", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "BEBER", "rank": 5, "accion": "beber",
+      "consideraciones": [
+        { "entrada": "sed", "curva": { "tipo": "logistica", "centro": 0.5, "pendiente": 9 } },
+        { "entrada": "seguridad", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "DESCANSAR", "rank": 5, "accion": "descansar",
+      "consideraciones": [
+        { "entrada": "fatiga", "curva": { "tipo": "logistica", "centro": 0.5, "pendiente": 8 } },
+        { "entrada": "ritmo", "curva": { "tipo": "lineal", "m": -0.75, "b": 1 } } ] },
+    { "id": "DORMIR_NOCHE", "rank": 5, "accion": "descansar",
+      "consideraciones": [ { "entrada": "ritmo", "curva": { "tipo": "lineal", "m": -1.4, "b": 1.05 } } ] },
+    { "id": "SEGUIR_MANADA", "rank": 3, "accion": "seguir_manada",
+      "consideraciones": [ { "entrada": "dist_manada", "curva": { "tipo": "cuadratica", "k": 1.6 } } ],
+      "nota": "Más cohesivo que el de collar (k 1.6 frente a 2: se junta antes), ESTIMADO" },
+    { "id": "ACICALAR", "rank": 1, "accion": "acicalar",
+      "consideraciones": [
+        { "entrada": "contacto_social", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.25 } },
+        { "entrada": "seguridad", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "MARCAR_TERRITORIO", "rank": 1, "accion": "marcar",
+      "consideraciones": [ { "entrada": "borde_ambito", "curva": { "tipo": "lineal", "m": 0.7, "b": 0 } } ],
+      "nota": "'Más territorial' (15_ MEDIDO): marca algo más (m 0.7 frente a 0.6, ESTIMADO)" },
+    { "id": "HOZAR", "rank": 1, "accion": "hozar",
+      "consideraciones": [ { "entrada": "hambre", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.15 } }, { "entrada": "ritmo", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "EXPLORAR", "rank": 1, "accion": "explorar",
+      "consideraciones": [ { "entrada": "siempre", "curva": { "tipo": "constante", "v": 0.26 } } ] }
+  ],
+  "seleccion": { "umbral_rank": 0.2, "inercia": 0.12, "intervalo_s": 0.6 },
+
+  "memoria": { "capacidad": 8, "olvido_h": 18, "tipos": ["agua", "comida", "sombra"], "origen": "heredado", "confianza": "DERIVADO" },
+
+  "aparicion": {
+    "biomas": { "BOSQUE": 1.0, "PLANICIE": 0, "DESIERTO": 0, "MONTANA": 0, "PLAYA": 0, "OCEANO": 0 },
+    "region_bloques": 384, "prob_manada_por_region": 0.35,
+    "max_global_movil": 20,
+    "sal": 13,
+    "origen": "PC (PecariEspecies.h): SOLO selva/bosque (BIOME_FOREST; el juego no tiene 'selva húmeda'); celda de 384 bloques (16 veces menos celdas que la del de collar) y 35 % de celdas con manada. Vulnerable (UICN), En peligro en México (NOM-059): MUY ESCASO, pero encontrable. Tope 20 en el teléfono: una manada a la vez (ESTIMADO-MOVIL).",
+    "confianza": "DECISIÓN DE JUEGO sobre dato MEDIDO (escasez)"
+  },
+
+  "cadaver": { "media_h": 1.5, "min_h": 1.5, "max_h": 1.5, "nota": "90 s reales, como VIDA_CADAVER del PC (PecariMundo.h)", "confianza": "ESTIMADO (decisión de juego del PC)" },
+
+  "interaccion_jugador": {
+    "alimentar_con": ["NOPAL", "BIZNAGA", "MAGUEY", "AGAVE_AZUL"],
+    "confianza_por_bocado": 0.2,
+    "efecto_confianza": "Como el de collar, algo más lento de habituar (más defensivo). ESTIMADO-MOVIL."
+  },
+
+  "conservacion": { "UICN": "Vulnerable", "NOM_059": "En peligro de extinción", "confianza": "MEDIDO (ficha)" }
+}

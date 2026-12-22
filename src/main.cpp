@@ -22708,8 +22708,13 @@ public:
     //   - En una inundacion se remalla UN chunk cada decima de segundo, no
     //     uno por fotograma.
     static constexpr int VHFE_PASOS_MAX = 12;
-    static constexpr double VHFE_MS_TOPE = 2.0;        // 2026-12-15: 1.2 -> 2.0
-    static constexpr double VHFE_MS_SOSTENIDO = 0.90;  // 2026-12-15: 0.40 -> 0.90 (una ola tardaba segundos)
+    // ⭐ 2026-12-22, PEDIDO: que los derrames grandes tambien vayan 3,5 veces mas
+    // rapido. MEDIDO (escena D): con 2 ms el derrame grande solo ganaba x1,1-1,3 porque
+    // el tope de tiempo mandaba antes que el reloj de 420 olas/s. Los dos topes x3,5
+    // (2 -> 7 ms, 0,90 -> 3,15 ms). Coste aceptado por el usuario: menos FPS mientras
+    // dura el derrame. Con el fotograma apurado (VHFE_CPU_APURADA_MS) se sigue a la mitad.
+    static constexpr double VHFE_MS_TOPE = 7.0;        // 2026-12-15: 1.2 -> 2.0; 2026-12-22: -> 7.0
+    static constexpr double VHFE_MS_SOSTENIDO = 3.15;  // 2026-12-15: 0.40 -> 0.90; 2026-12-22: -> 3.15
     static constexpr double VHFE_RAFAGA_S = 2.0;
     static constexpr float VHFE_CPU_APURADA_MS = 13.0f;
     // ⭐ EL AGUA, AL RITMO DE MINECRAFT (2026-12-13). PEDIDO: "debe ser a la

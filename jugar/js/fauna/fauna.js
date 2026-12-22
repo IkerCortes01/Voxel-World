@@ -29,6 +29,29 @@ const SEG_POR_HORA = 60;            // 1 hora de juego = 60 s reales
 export const DEF = { DURACION: 10, RADIO_ALARMA: 12, RADIO_CRIA: 8, ALCANCE_EMBESTIDA: 1.6, AUDACIA_ENCARA: 0.78, ALCANCE_GOLPE: 1.9, ENTRE_GOLPES: 1.2 };
 const DIST_LOD = 56, DIST_RETIRO = 150;
 
+// =============================================================================
+// ⭐ LA VIDA EN EL TELEFONO (Movil 1.2)
+// =============================================================================
+// PEDIDO: "actualiza la app [...] PC y telefono": llevar al telefono lo que ya
+// tiene el PC (src/fauna/Colibri.h, seccion "vida" de 21_COLIBRI_IA.json):
+// dormir de noche, morir dejando cadaver y reproducirse, con la poblacion
+// acotada.
+// Diferencias declaradas con el PC (ESTIMADO-MOVIL, no biologia):
+//   * El telefono NO guarda la fauna: los animales existen alrededor del
+//     jugador y se retiran a 150 bloques, con sus nidos y cadaveres.
+//   * Sin calendario ni estaciones: la temporada de nido no se aplica.
+//   * Eje demografico x24 (el PC usa x8): 1 hora de juego = 1 dia biologico,
+//     para que un nido (construccion + incubacion + pollos, ~45 dias reales
+//     del ave) se complete en ~45 min de juego en una sesion de telefono.
+//     Lo dice cada JSON en vida.factor_demografico_movil.
+//   * Topes: 12 cadaveres y 3 nidos a la vez en todo el mundo cargado.
+// La regla de cada especie vive en su JSON ("vida", "cadaver"): este archivo
+// no sabe de ninguna especie.
+// =============================================================================
+const VIDA_MOVIL = { MAX_CADAVERES: 12, MAX_NIDOS: 3, RADIO_PAREJA: 15, RADIO_EVENTO: 48 };
+// Pose de un cadaver: patas quietas, cabeza caida, alas plegadas, cresta lisa.
+const POSE_CADAVER = { fasePaso: 0, ampPaso: 0, cabeza: 0.35, cresta: 0, echado: 0, alas: 0.12, cola: 0 };
+
 let siguienteId = 1;
 
 export class Fauna {
@@ -48,6 +71,41 @@ export class Fauna {
     this.tPoblar = 0;
     this.rng = mulberry32(mundo.semilla ^ 0xA11CE);
     this.eventos = [];               // para el HUD: "Un pecari comio nopal"
+    // ⭐ Movil 1.2: cadaveres y nidos (ver VIDA_MOVIL)
+    this.cadaveres = [];
+    this.nidos = [];
+    this.estad = { nidos: 0, puestas: 0, volantones: 0, fracasos: {}, muertes: {} };
+    // Grupos de aparicion: las especies de un grupo (los colibries) se
+    // reparten las mismas regiones y un tope comun, como la rejilla de
+    // Colibri.h (una celda, una especie sorteada por abundancia y bioma).
+    this.grupos = {};
+    for (const e of especies) if (e.aparicion.grupo) (this.grupos[e.aparicion.grupo] ||= []).push(e);
+    this.cuenta = {};                // individuos vivos por especie y por grupo (se recalcula cada tick)
+  }
+
+  // Tope de poblacion que aplica a una especie (el de su grupo si lo tiene).
+  topeDe(e) {
+    const g = e.aparicion.grupo;
+    if (!g) return { clave: e.id, tope: e.aparicion.max_global_movil };
+    const base = this.grupos[g].find(x => x.aparicion.tope_grupo_movil != null) || e;
+    return { clave: 'grupo:' + g, tope: base.aparicion.tope_grupo_movil ?? e.aparicion.max_global_movil };
+  }
+
+  contar() {
+    const c = {};
+    for (const a of this.agentes) {
+      if (a.muerto) continue;
+      c[a.esp.id] = (c[a.esp.id] || 0) + 1;
+      if (a.esp.aparicion.grupo) { const k = 'grupo:' + a.esp.aparicion.grupo; c[k] = (c[k] || 0) + 1; }
+    }
+    this.cuenta = c;
+    return c;
+  }
+
+  // ¿Cabe uno mas de esta especie (y de su grupo)?
+  cabe(e, n = 1) {
+    const c = this.cuenta, t = this.topeDe(e);
+    return (c[e.id] || 0) + n <= e.aparicion.max_global_movil && (c[t.clave] || 0) + n <= t.tope;
   }
 
   static async cargar(mundo, urls) {
@@ -69,30 +127,52 @@ export class Fauna {
     this.agentes = this.agentes.filter(a => !a.retirar && !a.muerto);
     this.manadas = this.manadas.filter(mn => !mn.fin);
 
-    for (const e of Object.values(this.esp)) {
-      const ap = e.aparicion, R = ap.region_bloques;
-      const cuenta = this.agentes.filter(a => a.esp === e).length;
-      if (cuenta >= ap.max_global_movil) continue;
+    // Pobladores: cada especie suelta, y cada grupo como uno solo (Movil 1.2).
+    // La "sal" del ruido es la de siempre (largo del id) para que el pecari de
+    // collar y el colibri de pico ancho aparezcan donde aparecian en 1.1.
+    const pobladores = [];
+    for (const e of Object.values(this.esp)) if (!e.aparicion.grupo) pobladores.push({ id: e.id, lista: [e], ap: e.aparicion, sal: e.aparicion.sal ?? e.id.length });
+    for (const g in this.grupos) {
+      const l = this.grupos[g], base = l.find(x => x.aparicion.tope_grupo_movil != null) || l[0];
+      pobladores.push({ id: g, lista: l, ap: base.aparicion, sal: base.aparicion.sal ?? base.id.length, grupo: true });
+    }
+    this.contar();
+    for (const Pb of pobladores) {
+      const ap = Pb.ap, R = ap.region_bloques;
+      if (!Pb.lista.some(e => this.cabe(e))) continue;
       const rx0 = Math.floor((jx - 110) / R), rx1 = Math.floor((jx + 110) / R);
       const rz0 = Math.floor((jz - 110) / R), rz1 = Math.floor((jz + 110) / R);
       for (let rz = rz0; rz <= rz1; rz++) for (let rx = rx0; rx <= rx1; rx++) {
-        const clave = e.id + ':' + rx + ',' + rz;
+        const clave = Pb.id + ':' + rx + ',' + rz;
         if (this.regiones.has(clave)) continue;
         // Punto candidato dentro de la region, determinista por semilla.
-        const px = Math.floor((rx + 0.15 + hash2(rx, rz, m.semilla + e.id.length * 101) * 0.7) * R);
-        const pz = Math.floor((rz + 0.15 + hash2(rz, rx, m.semilla + e.id.length * 103) * 0.7) * R);
+        const px = Math.floor((rx + 0.15 + hash2(rx, rz, m.semilla + Pb.sal * 101) * 0.7) * R);
+        const pz = Math.floor((rz + 0.15 + hash2(rz, rx, m.semilla + Pb.sal * 103) * 0.7) * R);
         const d = Math.hypot(px - jx, pz - jz);
         if (d < 18 || d > 105) continue;                 // ni encima del jugador ni fuera del mundo cargado
         if (!m.cargado(px, pz)) continue;
         this.regiones.add(clave);
         const h = m.alturaTerreno(px, pz);
         const bi = NOMBRE_BIOMA_ID[m.bioma(px, pz, h)];
-        const w = ap.biomas[bi] ?? 0;
+        let e = Pb.lista[0], w = ap.biomas[bi] ?? 0;
+        if (Pb.grupo) {
+          // Una region, una especie: prob = la del grupo x el mejor bioma de
+          // sus especies; la especie se sortea por abundancia x bioma
+          // (Colibri.h sortearEspecie; abundancias en cada JSON).
+          const pesos = Pb.lista.map(x => (x.aparicion.biomas[bi] ?? 0) * (x.aparicion.abundancia ?? 1) * (this.cabe(x) ? 1 : 0));
+          const total = pesos.reduce((s, v) => s + v, 0);
+          w = Math.max(...Pb.lista.map(x => x.aparicion.biomas[bi] ?? 0));
+          if (total <= 0) continue;
+          let r = hash2(rx * 11 + 5, rz * 17 + 3, m.semilla + Pb.sal * 7) * total;
+          for (let i = 0; i < pesos.length; i++) { r -= pesos[i]; if (r <= 0 && pesos[i] > 0) { e = Pb.lista[i]; break; } }
+        }
         const prob = (ap.prob_manada_por_region ?? ap.prob_por_region ?? 0.5) * w;
-        if (hash2(rx * 7 + 3, rz * 13 + 1, m.semilla + 99 + e.id.length) >= prob) continue;
+        if (hash2(rx * 7 + 3, rz * 13 + 1, m.semilla + 99 + Pb.sal) >= prob) continue;
+        if (!this.cabe(e)) continue;
         if (e.locomocion === 'terrestre') this.crearManada(e, px, pz, clave, horaAbs, bi);
         else this.crearAves(e, px, pz, clave, horaAbs);
-        if (this.agentes.filter(a => a.esp === e).length >= ap.max_global_movil) break;
+        this.contar();
+        if (!Pb.lista.some(x => this.cabe(x))) break;
       }
     }
   }
@@ -115,7 +195,14 @@ export class Fauna {
     // sin aguaje, el ancla es el nopalera: su agua es la del ambito
     if (!fuente) fuente = suculenta;
     const rango = bioma === 'DESIERTO' ? (e.manada.tamano_desierto || e.manada.tamano) : e.manada.tamano;
-    const n = rango[0] + Math.floor(rng() * (rango[1] - rango[0] + 1));
+    let n = rango[0] + Math.floor(rng() * (rango[1] - rango[0] + 1));
+    // Movil 1.2: la manada no pasa del tope de su especie (la de labios
+    // blancos es grande y su tope es pequeno). Si no cabe ni la minima, no
+    // aparece (MANADA COMPLETA o nada); la region queda decidida hasta que el
+    // jugador se aleje (asi no se repite la busqueda de habitat cada 2 s).
+    const t = this.topeDe(e);
+    n = Math.min(n, t.tope - (this.cuenta[t.clave] || 0), e.aparicion.max_global_movil - (this.cuenta[e.id] || 0));
+    if (n < rango[0]) return;
     const man = { id: siguienteId++, miembros: [], casa: { x: px, z: pz }, fuente, region, cx: px, cz: pz, alarma: 0 };
     for (let i = 0; i < n; i++) {
       const x = px + (rng() - 0.5) * 6, z = pz + (rng() - 0.5) * 6;
@@ -138,20 +225,26 @@ export class Fauna {
     const m = this.mundo, rng = this.rng;
     // Solo donde hay nectar: busca flores cerca del punto.
     let flores = 0;
-    for (let i = 0; i < 160 && flores < 2; i++) {
+    const [n0, n1] = e.aparicion.individuos;
+    for (let i = 0; i < 160 && flores < n1; i++) {
       const x = px + Math.floor((rng() - 0.5) * 48), z = pz + Math.floor((rng() - 0.5) * 48);
       if (!m.cargado(x, z)) continue;
       const h = m.alturaSuperficie(x, z);
       if (esFlor(m.get(x, h, z))) flores++;
     }
     if (e.aparicion.requiere_flores && flores === 0) return;
-    const [n0, n1] = e.aparicion.individuos;
-    const n = n0 + Math.floor(rng() * (n1 - n0 + 1));
+    // Movil 1.2: ahora que mueren de hambre, no aparecen mas aves de las que
+    // el parche de flores sostiene: como mucho una por flor hallada en el
+    // muestreo (~7 % de las columnas). Antes 3 aves podian nacer junto a una
+    // sola flor y morir la primera tarde (visto en ?sim, playa). ESTIMADO-MOVIL.
+    const n = Math.min(n0 + Math.floor(rng() * (n1 - n0 + 1)), Math.max(1, flores));
     for (let i = 0; i < n; i++) {
+      if (!this.cabe(e)) break;
       const x = px + (rng() - 0.5) * 8, z = pz + (rng() - 0.5) * 8;
       const y = m.alturaSuperficie(Math.floor(x), Math.floor(z)) + 2 + rng() * 2;
       const a = this.nuevoAgente(e, x, y, z, horaAbs);
       a.region = region;
+      this.contar();
     }
   }
 
@@ -184,7 +277,12 @@ export class Fauna {
       a.flores = [];   // memoria temporal de flores (trapline)
       a.nocheStats = { NORMOTERMIA: 0, TORPOR_SUPERFICIAL: 0, TORPOR_PROFUNDO: 0 };
       a.posada = false;
+      // Movil 1.2: tamano por sexo (garganta rubi: la hembra es mayor, x1.04 DERIVADO)
+      a.escala = e.cuerpo.escala_sexo?.[a.sexo] ?? 1;
+      a.ahuecado = 1;
+      a.nido = null;
     }
+    a.nacido = horaAbs;
     this.agentes.push(a);
     return a;
   }
@@ -225,13 +323,89 @@ export class Fauna {
       } else this.tickAgente(a, dt, ctx, false);
     }
     this.agentes = this.agentes.filter(a => !a.muerto);
+    // ⭐ Movil 1.2: nidos y cadaveres (listas cortas: <= 3 y <= 12)
+    this.contar();
+    this.vidaNidos(dt, ctx);
+    if (this.cadaveres.length) this.cadaveres = this.cadaveres.filter(c => c.hasta > horaAbs && Math.hypot(c.x - centro[0], c.z - centro[2]) <= DIST_RETIRO);
   }
+
+  // ============================================================ NIDOS (Movil 1.2)
+  // Ciclo de 21_COLIBRI_IA "vida.reproduccion", simplificado para el
+  // telefono: la hembra sola construye -> pone -> incuba -> ceba -> volantones.
+  //   * Etapas por TIEMPO (dias biologicos / factor_demografico_movil); la
+  //     construccion solo avanza con la hembra en el nido.
+  //   * "frio": sube con la hembra fuera y baja con ella encima. Con las tasas
+  //     del JSON ella pasa ~60 % del tiempo en el nido (MEDIDO: 21_COLIBRI_IA).
+  //     Si llega a 1, los huevos o pollos se enfrian: fracaso.
+  //   * Fallo diario constante (depredacion) calibrado para que el exito por
+  //     intento sea el medido (0.26, Nunez-Rosas et al. 2021).
+  //   * Madre en torpor profundo con < 10 C, o madre muerta / retirada: fracasa.
+  vidaNidos(dt, ctx) {
+    if (!this.nidos.length) return;
+    const h = dt / SEG_POR_HORA;
+    for (const n of this.nidos) {
+      const ma = n.madre, V = n.esp.vida, D = 24 / V.factor_demografico_movil;   // horas de juego por dia del ave
+      if (!ma || ma.muerto || ma.retirar) { this.finNido(n, ma && ma.retirar ? null : 'abandono'); continue; }
+      n.madreEn = ma.posada && Math.hypot(ma.x - (n.x + 0.5), ma.z - (n.z + 0.5)) < 0.3 && Math.abs(ma.y - (n.y + 0.05)) < 0.3;
+      const R = V.incubacion_ritmo;
+      n.frio = Math.min(1, Math.max(0, n.frio + (n.madreEn ? -h / R.calentar_h : h / R.enfriar_h)));
+      if (n.etapa === 'construccion') {
+        if (n.madreEn) n.t += h;
+        if (n.t >= V.construccion_dias * D) {
+          n.etapa = 'huevos'; n.t = 0; n.huevos = V.huevos; this.estad.puestas++;
+          this.eventoCerca(ma, `Una hembra de ${n.esp.nombre.toLowerCase()} puso ${V.huevos} huevos en su nido`);
+        }
+        continue;
+      }
+      n.t += h;
+      // para comprobar la meta medida (~60 % de las horas de dia en el nido)
+      const hd = ctx.horaAbs % 24;
+      if (hd > 7 && hd < 18) { this.estad.hDiaNido = (this.estad.hDiaNido || 0) + h; if (n.madreEn) this.estad.hDiaEnNido = (this.estad.hDiaEnNido || 0) + h; }
+      if (n.frio >= 1) { this.finNido(n, 'se enfrió sin la madre'); continue; }
+      if (n.madreEn && ma.regimen === 'TORPOR_PROFUNDO' && (ma.temp ?? 20) < V.frio_nido_C) { this.finNido(n, 'la madre se quedó fría en torpor'); continue; }
+      // supervivencia por hora de juego: exito^(1 / horas de exposicion)
+      const expoH = (V.incubacion_dias + (V.pollo_dias[0] + V.pollo_dias[1]) / 2) * D;
+      if (this.rng() < 1 - Math.pow(Math.pow(V.exito_por_intento, 1 / expoH), h)) { this.finNido(n, 'depredación'); continue; }
+      if (n.etapa === 'huevos' && n.t >= V.incubacion_dias * D) {
+        n.etapa = 'pollos'; n.t = 0; n.pollos = n.huevos;
+        n.duracion = (V.pollo_dias[0] + this.rng() * (V.pollo_dias[1] - V.pollo_dias[0])) * D;
+        this.eventoCerca(ma, `Nacieron ${n.pollos} pollos de ${n.esp.nombre.toLowerCase()}`);
+      } else if (n.etapa === 'pollos' && n.t >= n.duracion) {
+        // Volantones: salen como juveniles si caben en el tope del telefono;
+        // los que no caben se dispersan fuera de la zona (no se crean).
+        let salen = 0;
+        for (let i = 0; i < n.pollos; i++) {
+          if (!this.cabe(n.esp)) break;
+          const j = this.nuevoAgente(n.esp, n.x + 0.5 + (this.rng() - 0.5) * 0.6, n.y + 0.4, n.z + 0.5 + (this.rng() - 0.5) * 0.6, ctx.horaAbs);
+          j.etapa = 'juvenil'; j.escala *= V.escala_juvenil; j.madre = ma; j.region = ma.region;
+          j.nec.grasa = 0.6; j.nec.azucar = 0.7;
+          this.contar(); salen++;
+        }
+        this.estad.volantones += salen;
+        this.eventoCerca(ma, salen ? `${salen === 1 ? 'Un pollo' : salen + ' pollos'} de ${n.esp.nombre.toLowerCase()} dejaron el nido` : `Los pollos de ${n.esp.nombre.toLowerCase()} volaron lejos`);
+        this.finNido(n, null, true);
+      }
+    }
+    this.nidos = this.nidos.filter(n => !n.fin);
+  }
+
+  finNido(n, causa, exito = false) {
+    n.fin = true;
+    const ma = n.madre;
+    if (ma) { ma.nido = null; ma.ultimoNido = this.horaAbs; }
+    if (causa) {
+      this.estad.fracasos[causa] = (this.estad.fracasos[causa] || 0) + 1;
+      if (ma && !ma.muerto) this.eventoCerca(ma, `Fracasó un nido de ${n.esp.nombre.toLowerCase()} (${causa})`);
+    }
+  }
+
+  eventoCerca(a, texto) { if ((a.distJugador ?? 0) < VIDA_MOVIL.RADIO_EVENTO) this.eventos.push(texto); }
 
   tickAgente(a, dt, ctx, lejos) {
     const e = a.esp;
     const E = this.sentir(a, ctx);
     a.E = E;
-    this.necesidades(a, dt, ctx, E);
+    this.necesidades(a, dt, ctx, E, lejos);
     if (a.muerto) return;
 
     a.tPercep -= dt;
@@ -329,16 +503,36 @@ export class Fauna {
       E.puede_volar = a.regimen === 'TORPOR_PROFUNDO' ? 0 : a.regimen === 'TORPOR_SUPERFICIAL' ? 0.3 : 1;
       E.torpor_indicado = this.adipostato(a, hora, T);
       E.mejor_flor = this.mejorFlor(a, ctx.horaAbs)?.u01 ?? 0;
-      // Territorio por flores: otro colibri cerca = intruso; hembra cerca = cortejo
-      let intruso = 0, hembra = 0;
+      // Territorio por flores: otro colibri cerca = intruso; hembra cerca = cortejo.
+      // Movil 1.2: el intruso puede ser de OTRA especie de colibri (24_: "persigue
+      // a intrusos de su especie y de otras"); el macho no persigue a una
+      // hembra con nido ni a una hembra de su especie (21_ "tolerancia").
+      let intruso = 0, hembra = 0, macho = 0;
       for (const o of this.agentes) {
-        if (o === a || o.esp !== e || o.muerto) continue;
+        if (o === a || o.esp.locomocion !== 'vuelo' || o.muerto) continue;
         const d = Math.hypot(o.x - a.x, o.y - a.y, o.z - a.z);
-        if (d < S.radio_territorio_bloques && a.flores.length) { intruso = 1; a.intruso = o; }
-        if (d < 15 && o.sexo === 'hembra') hembra = 1;
+        const tolerada = o.nido || (o.esp === e && a.sexo === 'macho' && o.sexo === 'hembra') || o.madre === a || a.madre === o;
+        if (d < S.radio_territorio_bloques && a.flores.length && !tolerada) { intruso = 1; a.intruso = o; }
+        if (o.esp === e && d < VIDA_MOVIL.RADIO_PAREJA && o.etapa === 'adulto') { if (o.sexo === 'hembra') hembra = 1; else macho = 1; }
       }
       if (!intruso) a.intruso = null;
       E.intruso = intruso; E.hembra_cerca = a.sexo === 'macho' ? hembra : 0;
+      // ⭐ Reproduccion (Movil 1.2): solo especies que anidan en Mexico
+      // (vida.anida), hembra adulta, con un macho de su especie cerca, sin nido
+      // y con hueco en el tope del telefono para sus huevos. La proteina pesa:
+      // la hembra la necesita para poner (21_ "caza").
+      E.ganas_de_anidar = 0; E.nido_desatendido = 0;
+      const V = e.vida;
+      if (V?.anida && a.sexo === 'hembra') {
+        if (a.nido) {
+          // mientras esta encima quiere quedarse hasta templarlo del todo
+          // (histeresis: sin ella se iria a la mitad y no llegaria al 60 %)
+          E.nido_desatendido = a.nido.madreEn && a.nido.frio > 0.02 ? 1 : a.nido.frio;
+        } else if (a.etapa === 'adulto' && macho && ctx.horaAbs - (a.ultimoNido ?? -1e9) >= V.descanso_entre_nidos_h
+          && this.nidos.length < VIDA_MOVIL.MAX_NIDOS && this.cabe(e, V.huevos + 1)) {
+          E.ganas_de_anidar = a.nec.proteina;
+        }
+      }
     }
     return E;
   }
@@ -358,6 +552,9 @@ export class Fauna {
     const deficit = e.energia.tasa_reposo_h * restantes * frio - a.nec.grasa;
     a.deficit = deficit;
     if (deficit <= 0) { a.torporTipo = 'NORMOTERMIA'; return 0; }
+    // Hembra criando (huevos o pollos): solo entra en torpor con las reservas
+    // muy bajas; la taza la abriga (21_ "hembra_criando", INFERIDO eLife 2021).
+    if (a.nido && a.nido.etapa !== 'construccion' && a.regimen !== 'TORPOR_PROFUNDO' && a.nec.grasa >= (e.vida?.reserva_torpor_criando ?? 0)) { a.torporTipo = 'NORMOTERMIA'; return 0; }
     // Histeresis: del torpor profundo no se "sube" al superficial; se sale
     // por recalentamiento cuando ya no hay deficit (con su latencia).
     if (a.regimen === 'TORPOR_PROFUNDO') { a.torporTipo = 'TORPOR_PROFUNDO'; return 1; }
@@ -372,7 +569,7 @@ export class Fauna {
   }
 
   // ============================================================ NECESIDADES
-  necesidades(a, dt, ctx, E) {
+  necesidades(a, dt, ctx, E, lejos = false) {
     const e = a.esp, h = dt / SEG_POR_HORA, n = a.nec;
     if (e.locomocion === 'terrestre') {
       const N = e.necesidades;
@@ -399,7 +596,9 @@ export class Fauna {
       const En = e.energia, R = e.regimenes_metabolicos;
       // Salida de torpor con latencia y pulso de recalentamiento
       if (a.salidaTorpor > 0) { a.salidaTorpor -= h; if (a.salidaTorpor <= 0) { a.regimen = 'REPOSO_PERCHADO'; a.desperto = true; n.grasa = Math.max(0, n.grasa - e.torpor.pulso_recalentamiento); } }
-      const coste = En.tasa_reposo_h * (R[a.regimen] ?? 1) * a.eficiencia * h;
+      // La taza abriga a la hembra que esta en su nido (AISLAMIENTO_NIDO de Colibri.h)
+      const abrigo = a.nido && a.nido.madreEn ? (e.vida?.aislamiento_nido ?? 1) : 1;
+      const coste = En.tasa_reposo_h * (R[a.regimen] ?? 1) * a.eficiencia * abrigo * h;
       // Cambio de combustible (MEDIDO: del azucar recien ingerido a lipidos
       // endogenos en 20-30 min de ayuno). Comiendo quema azucar; en ayuno,
       // grasa, y el azucar circulante se oxida y baja solo.
@@ -416,15 +615,55 @@ export class Fauna {
       n.grasa = Math.min(1, n.grasa);
       for (const k in n) n[k] = Math.max(0, n[k]);
       if (E.noche) a.nocheStats[a.regimen.startsWith('TORPOR') ? a.regimen : 'NORMOTERMIA'] += h;
-      if (n.grasa <= 0 && n.azucar <= 0) this.morir(a, 'sin reservas');
+      if (n.grasa <= 0 && n.azucar <= 0) { this.morir(a, (a.temp ?? 20) < 8 && E.noche ? 'frío' : 'sin reservas'); return; }
+      const V = e.vida;
+      if (V) {
+        const D = 24 / V.factor_demografico_movil;   // horas de juego por dia del ave
+        // El juvenil se independiza (10-14 dias del ave) y crece a adulto
+        if (a.etapa === 'juvenil' && ctx.horaAbs - a.nacido >= V.dependencia_dias * D) {
+          a.etapa = 'adulto'; a.escala = e.cuerpo.escala_sexo?.[a.sexo] ?? 1; a.madre = null;
+        }
+        // Mortalidad de FONDO, solo lejos de la vista (como Colibri.h): riesgo
+        // diario -ln(s)/365 con la supervivencia anual medida; un dia del ave
+        // dura D horas de juego.
+        if (lejos && V.supervivencia_anual) {
+          const s = V.supervivencia_anual[a.sexo];
+          if (s && this.rng() < -Math.log(s) / 365 / D * h) this.morir(a, 'causas naturales');
+        }
+      }
     }
   }
 
   morir(a, causa) {
     a.muerto = true;
     if (a.manada) a.manada.miembros = a.manada.miembros.filter(o => o !== a);
-    this.eventos.push(`Murió un ${a.esp.nombre.toLowerCase()} (${causa})`);
+    // la muerte de fondo ocurre lejos de la vista: no se avisa
+    if (causa !== 'causas naturales') this.eventos.push(`Murió un ${a.esp.nombre.toLowerCase()} (${causa})`);
+    this.estad.muertes[causa] = (this.estad.muertes[causa] || 0) + 1;
     (this.registroMuertes ||= []).push({ esp: a.esp.id, causa, hora: this.horaAbs, comp: a.comp?.id, reg: a.regimen, nec: JSON.parse(JSON.stringify(a.nec)), mem: a.mem.lugares.map(l => l.tipo), flores: a.flores?.length, pos: [Math.round(a.x), Math.round(a.y), Math.round(a.z)] });
+    this.dejarCadaver(a);
+  }
+
+  // ⭐ Movil 1.2 — CADAVER: el cuerpo queda tumbado de lado un tiempo
+  // (exponencial de media cadaver.media_h, recortada a [min_h, max_h]; para el
+  // colibri 1 dia de juego, 21_COLIBRI_IA "vida.cadaver"). Tope en telefono:
+  // VIDA_MOVIL.MAX_CADAVERES (se va el mas viejo).
+  dejarCadaver(a) {
+    const C = a.esp.cadaver;
+    if (!C) return;
+    const dur = Math.min(C.max_h, Math.max(C.min_h, -Math.log(1 - this.rng() * 0.999) * C.media_h));
+    const cu = a.esp.cuerpo, p0 = cu.partes[0].caja_m;
+    const esc = (a.escala ?? 1) * (cu.escala_visual ?? 1) / (cu.metros_por_bloque ?? 0.6);
+    let y = a.y;
+    const s = this.suelo(Math.floor(a.x), Math.floor(a.z), a.y);
+    if (s != null) y = s;
+    // de lado: el tronco gira 90 grados y su semiancho pasa a ser la altura
+    y += (p0[3] - p0[1]) * esc;
+    if (this.cadaveres.length >= VIDA_MOVIL.MAX_CADAVERES) this.cadaveres.shift();
+    this.cadaveres.push({
+      esp: a.esp, x: a.x, y, z: a.z, yaw: a.yaw, escala: a.escala ?? 1, roll: Math.PI / 2,
+      colores: this.colores(a), hasta: this.horaAbs + dur, desde: this.horaAbs,
+    });
   }
 
   // ============================================================ PERCEPCION
@@ -520,7 +759,11 @@ export class Fauna {
       const volando = !a.posada;
       an.alas = volando ? Math.sin(ctx.t * 55 + a.id) * 1.15 : 0.12;
       an.cola = a.accion.flotando ? Math.sin(ctx.t * 7) * 0.3 : 0;
-      a.pitchCuerpo = a.accion.flotando ? -0.55 : volando ? -0.1 : 0;
+      // Movil 1.2 — dormido en torpor: esponjado (x1.12) y con el pico hacia
+      // arriba (23_COLIBRI_ANATOMIA, postura TORPOR: cabeceo 30, cabeza 35).
+      const torpor = !volando && a.regimen && a.regimen.startsWith('TORPOR');
+      a.ahuecado = (a.ahuecado ?? 1) + ((torpor ? 1.12 : 1) - (a.ahuecado ?? 1)) * Math.min(1, dt * 1.5);
+      a.pitchCuerpo = a.accion.flotando ? -0.55 : volando ? -0.1 : torpor ? -0.52 : 0;   // 30 grados (MEDIDO, 23_)
     }
   }
 
@@ -532,6 +775,36 @@ export class Fauna {
       const d = Math.hypot(a.x - ojo[0], a.z - ojo[2]);
       if (d > distMax) continue;
       g.agente(a.esp, a, a.anim, this.colores(a));
+    }
+    // ⭐ Movil 1.2 — cadaveres (tumbados de lado) y nidos (taza + huevos o
+    // pollos). Mismo draw call que los vivos; solo los cercanos (60 bloques:
+    // a mas distancia un nido mide menos de un pixel).
+    for (const c of this.cadaveres) {
+      if (Math.hypot(c.x - ojo[0], c.z - ojo[2]) > distMax) continue;
+      g.agente(c.esp, c, POSE_CADAVER, c.colores);
+    }
+    for (const n of this.nidos) {
+      if (Math.hypot(n.x - ojo[0], n.z - ojo[2]) > Math.min(distMax, 60)) continue;
+      const V = n.esp.vida, k = (n.esp.cuerpo.escala_visual ?? 1) / (n.esp.cuerpo.metros_por_bloque ?? 0.6);
+      const r = V.nido_m.diametro / 2 * k, alto = V.nido_m.alto * k;
+      const cx = n.x + 0.5, cz = n.z + 0.5, y0 = n.y;
+      // taza: fondo y cuatro paredes (se ve el hueco con los huevos dentro)
+      const col = V.nido_m.color, pared = r * 0.28;
+      const prog = n.etapa === 'construccion' ? Math.min(1, 0.35 + n.t / (V.construccion_dias * 24 / V.factor_demografico_movil)) : 1;
+      g.caja(cx, y0 + pared * 0.5, cz, r, pared * 0.5, r, col);
+      const ha = alto * prog / 2;
+      g.caja(cx + r - pared / 2, y0 + ha, cz, pared / 2, ha, r, col);
+      g.caja(cx - r + pared / 2, y0 + ha, cz, pared / 2, ha, r, col);
+      g.caja(cx, y0 + ha, cz + r - pared / 2, r - pared, ha, pared / 2, col);
+      g.caja(cx, y0 + ha, cz - r + pared / 2, r - pared, ha, pared / 2, col);
+      const he = V.huevo_m;
+      if (n.etapa === 'huevos') {
+        for (let i = 0; i < n.huevos; i++) g.caja(cx + (i - (n.huevos - 1) / 2) * he[1] * k * 1.1, y0 + pared + he[1] / 2 * k, cz, he[1] / 2 * k, he[1] / 2 * k, he[0] / 2 * k, [0.95, 0.94, 0.90]);
+      } else if (n.etapa === 'pollos') {
+        // los pollos crecen y asoman por encima del borde
+        const c = Math.min(1, n.t / (n.duracion || 1)), lado = (0.006 + 0.012 * c) * k;
+        for (let i = 0; i < n.pollos; i++) g.caja(cx + (i - (n.pollos - 1) / 2) * lado * 2.1, y0 + pared + lado, cz, lado, lado, lado * 1.2, c > 0.6 ? n.esp.cuerpo.plumaje.hembra.dorso : [0.25, 0.23, 0.22]);
+      }
     }
     return g.resultado();
   }
@@ -550,6 +823,7 @@ export class Fauna {
   apuntado(o, d, max) {
     let mejor = null, mt = max;
     for (const a of this.agentes) {
+      if (a.muerto) continue;
       const hb = a.esp.cuerpo.hitbox_bloques, s = (a.esp.cuerpo.escala_visual ?? 1) * (a.escala ?? 1);
       const r = Math.max(hb.ancho, hb.largo) * 0.5 * s, alto = hb.alto * s;
       const y0 = a.esp.locomocion === 'vuelo' ? a.y - alto / 2 : a.y;
@@ -570,9 +844,26 @@ export class Fauna {
   golpear(a, desdeX, desdeZ) {
     const esCria = a.etapa === 'cria' || a.etapa === 'juvenil';
     a.confianza = 0;
-    if (a.esp.locomocion !== 'terrestre') { a.alarma = 1; return false; }
+    if (a.esp.locomocion !== 'terrestre') {
+      // Movil 1.2: un colibri en torpor no puede escapar (21_ "en_torpor: no
+      // responde al jugador") y un golpe lo mata, dejando cadaver (21_
+      // "jugador: un golpe"). Despierto, huye (ESTIMADO-MOVIL: en el
+      // telefono un toque para romper bloques no debe matar aves al vuelo).
+      if (a.regimen && a.regimen.startsWith('TORPOR')) { this.morir(a, 'golpe'); return false; }
+      a.alarma = 1; return false;
+    }
     const cria = !!a.manada && a.manada.miembros.some(o => o !== a && (o.etapa === 'cria' || o.etapa === 'juvenil') && Math.hypot(o.x - a.x, o.z - a.z) <= DEF.RADIO_CRIA);
-    const defiende = !esCria && (cria || this.acorralado(a) || a.audacia >= DEF.AUDACIA_ENCARA);
+    // Movil 1.2 — defensa en GRUPO (pecari de labios blancos, 15_TAYASSU:
+    // "en grupo vocaliza fuerte y ahuyenta a depredadores grandes", MEDIDO
+    // en la ficha): si hay bastantes adultos de su manada cerca, encara.
+    const Dg = a.esp.defensa;
+    let enGrupo = false;
+    if (Dg?.en_grupo && a.manada) {
+      let n = 0;
+      for (const o of a.manada.miembros) if (o !== a && o.etapa === 'adulto' && Math.hypot(o.x - a.x, o.z - a.z) <= DEF.RADIO_ALARMA) n++;
+      enGrupo = n >= Dg.adultos_minimos;
+    }
+    const defiende = !esCria && (cria || this.acorralado(a) || a.audacia >= DEF.AUDACIA_ENCARA || enGrupo);
     if (defiende) a.defensa = { t: DEF.DURACION }; else a.alarma = 1;
     if (a.manada) {
       a.manada.alarma = 1;
@@ -1047,10 +1338,16 @@ const ACCIONES_VUELO = {
     a.accion.fin = true;
   },
 
-  perchar(a, dt, ctx) {
+  perchar(a, dt, ctx, E) {
     let p = a.accion.percha;
+    const nd = a.nido;
+    // Movil 1.2: la hembra con nido duerme en su nido (lo abriga de noche);
+    // de dia no se queda en el nido "por descansar": eso es INCUBAR, con su
+    // ritmo (si no, pasaria ~90 % del dia encima en vez del ~60 % medido).
+    if (nd && E?.noche) { if (p !== nd) { p = a.accion.percha = nd; a.posada = a.posada && !!nd.madreEn; } }
+    else if (nd && nd.madreEn && a.posada && !p) a.posada = false;
     if (!p) {
-      p = a.accion.percha = a.mem.cercano('percha', a.x, a.z, l => !OPACO[this.mundo.get(l.x, l.y, l.z)]);
+      p = a.accion.percha = a.mem.cercano('percha', a.x, a.z, l => !OPACO[this.mundo.get(l.x, l.y, l.z)] && !(nd && l.x === nd.x && l.y === nd.y && l.z === nd.z));
       if (!p) {
         // sin percha conocida: se posa en el suelo cercano mas alto
         const h = this.mundo.alturaSuperficie(Math.floor(a.x), Math.floor(a.z));
@@ -1059,7 +1356,42 @@ const ACCIONES_VUELO = {
     }
     if (!a.posada) { if (!posarseEn.call(this, a, p, dt) && a.accion.t > 10) a.accion.percha = null; return; }
     if (!a.regimen.startsWith('TORPOR') && a.salidaTorpor <= 0) a.regimen = 'REPOSO_PERCHADO';
-    a.yaw += Math.sin(ctx.t * 0.7 + a.id) * dt * 0.6;     // mira alrededor
+    // de dia mira alrededor; de noche duerme quieto (Movil 1.2)
+    if (!E?.noche) a.yaw += Math.sin(ctx.t * 0.7 + a.id) * dt * 0.6;
+  },
+
+  // ⭐ Movil 1.2 — ANIDAR: la hembra elige un sitio en una copa (una percha
+  // que recuerda, lejos de otros nidos), vuela alli y empieza la taza.
+  // 60_: el pico ancho anida en arbusto o arbol bajo a ~1.1 m; el juego no
+  // tiene arbustos, asi que usa la copa conocida mas cercana (INFERIDO).
+  anidar(a, dt, ctx) {
+    if (a.nido) { a.accion.fin = true; return; }
+    let s = a.accion.sitio;
+    if (!s) {
+      const m = this.mundo;
+      s = a.accion.sitio = a.mem.cercano('percha', a.x, a.z, l => esHoja(m.get(l.x, l.y - 1, l.z)) && m.get(l.x, l.y, l.z) === B.AIRE
+        && !this.nidos.some(n => Math.hypot(n.x - l.x, n.z - l.z) < 4));
+      if (!s) return ACCIONES_VUELO.explorar.call(this, a, dt, ctx);
+    }
+    if (!posarseEn.call(this, a, s, dt)) { if (a.accion.t > 12) { a.mem.quitar(s); a.accion.fin = true; } return; }
+    const V = a.esp.vida;
+    const n = { x: s.x, y: s.y, z: s.z, esp: a.esp, madre: a, etapa: 'construccion', t: 0, frio: 0, huevos: 0, pollos: 0, madreEn: true };
+    a.nido = n; this.nidos.push(n); this.estad.nidos++;
+    this.eventoCerca(a, `Una hembra de ${a.esp.nombre.toLowerCase()} empezó un nido`);
+    a.accion.fin = true;
+  },
+
+  // ⭐ Movil 1.2 — INCUBAR (y construir y cebar): va a su nido y se queda
+  // encima hasta templarlo. Construyendo, la taza avanza; con pollos, los
+  // ceba (insectos regurgitados: le cuesta proteina, 60_ "pollos").
+  incubar(a, dt, ctx) {
+    const n = a.nido;
+    if (!n) { a.accion.fin = true; return; }
+    const d = Math.hypot(n.x + 0.5 - a.x, n.y + 0.05 - a.y, n.z + 0.5 - a.z);
+    if (d > 0.3 || !a.posada) { if (!posarseEn.call(this, a, n, dt) && a.accion.t > 15) a.accion.fin = true; return; }
+    if (!a.regimen.startsWith('TORPOR') && a.salidaTorpor <= 0) a.regimen = 'REPOSO_PERCHADO';
+    if (n.etapa === 'pollos') a.nec.proteina = Math.max(0, a.nec.proteina - a.esp.vida.ceba_proteina_h * n.pollos * dt / SEG_POR_HORA);
+    if (n.frio <= 0.02) a.accion.fin = true;
   },
 
   torpor(a, dt, ctx) {
@@ -1086,7 +1418,8 @@ const ACCIONES_VUELO = {
     const o = a.intruso;
     if (!o || o.muerto) { a.accion.fin = true; return; }
     // RHP = masa * agresividad * energia (* ventaja de residente). Sin energia no compensa pelear.
-    const rhp = x => x.masa * (0.5 + x.agresividad) * (0.3 + x.nec.azucar) * (x.flores.length ? a.esp.territorio.ventaja_residente : 1);
+    // Movil 1.2: x dominancia de la especie (berilo 1.5: domina a los demas, 51_ MEDIDO)
+    const rhp = x => x.masa * (0.5 + x.agresividad) * (0.3 + x.nec.azucar) * (x.flores.length ? a.esp.territorio.ventaja_residente : 1) * (x.esp.vida?.dominancia ?? 1);
     if (rhp(a) < rhp(o) * 0.9) { a.accion.fin = true; return; }
     volarA.call(this, a, o.x, o.y, o.z, a.esp.velocidades_bloques_s.persecucion, dt);
     a.regimen = 'PERSECUCION';

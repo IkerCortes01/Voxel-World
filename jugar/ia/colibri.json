@@ -1,13 +1,16 @@
 {
   "_meta": {
     "titulo": "Colibrí de pico ancho — definición de runtime para la versión web / móvil",
-    "version": "1.0-movil",
-    "fecha": "2026-12-12",
+    "version": "1.2-movil",
+    "fecha": "2026-12-22",
     "esquema": "AI simulator/30_RUNTIME_WEB_MOVIL.json",
     "origen": [
-      "AI simulator/21_COLIBRI_IA.json (depósitos de energía, torpor, memoria de flores, territorio)",
-      "AI simulator/20_COLIBRI_BIOLOGIA.json (morfología, dieta, actividad)"
+      "AI simulator/21_COLIBRI_IA.json (depósitos de energía, torpor, memoria de flores, territorio; sección 'vida')",
+      "AI simulator/20_COLIBRI_BIOLOGIA.json (morfología, dieta, actividad)",
+      "AI simulator/60_COLIBRI_PICO_ANCHO_BIOLOGIA.json y 61_COLIBRI_PICO_ANCHO_IA.json (sección 'vida': nido, huevos, incubación, pollos, éxito)",
+      "src/fauna/Colibri.h y ColibriPicoAncho.h (juego de PC: construccionDias, AISLAMIENTO_NIDO, RESERVA_PARA_PROFUNDO)"
     ],
+    "cambios_1_2": "⭐ Movil 1.2: bloques 'vida' y 'cadaver', comportamientos ANIDAR e INCUBAR, grupo de aparición 'colibri' compartido con el garganta rubí y el berilo.",
     "regla": "Traduce, no inventa. Lo que es ajuste para el teléfono dice ESTIMADO-MOVIL."
   },
 
@@ -118,6 +121,12 @@
       "consideraciones": [ { "entrada": "hambre_proteina", "curva": { "tipo": "logistica", "centro": 0.55, "pendiente": 8 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
     { "id": "PERCHAR", "rank": 5, "accion": "perchar",
       "consideraciones": [ { "entrada": "saciedad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.2 } } ] },
+    { "id": "ANIDAR", "rank": 6, "accion": "anidar",
+      "consideraciones": [ { "entrada": "ganas_de_anidar", "curva": { "tipo": "logistica", "centro": 0.45, "pendiente": 10 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "saciedad", "curva": { "tipo": "lineal", "m": 0.8, "b": 0.3 } } ],
+      "nota": "Movil 1.2. Hembra adulta con un macho de su especie cerca y proteína para poner (la proteína pesa: 21_ 'caza'). La hembra sola construye (60_ MEDIDO)." },
+    { "id": "INCUBAR", "rank": 6, "accion": "incubar",
+      "consideraciones": [ { "entrada": "nido_desatendido", "curva": { "tipo": "logistica", "centro": 0.45, "pendiente": 12 } } ],
+      "nota": "Movil 1.2. Construir, incubar y cebar son la misma conducta: volver al nido cuando se enfría y quedarse hasta templarlo. ALIMENTARSE_URGENTE (rank 9) la puede sacar: el nido se enfría si ella pasa hambre." },
     { "id": "DEFENDER_TERRITORIO", "rank": 4, "accion": "defender",
       "consideraciones": [ { "entrada": "intruso", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "energia_para_pelear", "curva": { "tipo": "logistica", "centro": 0.4, "pendiente": 10 } }, { "entrada": "agresividad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.4 } } ] },
     { "id": "EXHIBIRSE", "rank": 3, "accion": "exhibirse",
@@ -134,11 +143,49 @@
     "region_bloques": 64, "prob_por_region": 0.6, "individuos": [1, 2],
     "max_global_movil": 16,
     "nota": "Especie solitaria y territorial: aparece de uno en uno o dos, y solo donde hay néctar",
-    "confianza": "ESTIMADO"
+    "confianza": "ESTIMADO",
+    "grupo": "colibri",
+    "tope_grupo_movil": 16,
+    "abundancia": 1.0,
+    "sal": 7,
+    "grupo_nota": "Movil 1.2: las tres especies de colibrí se reparten las MISMAS regiones (una región, una especie sorteada por abundancia × bioma, como Colibri.h sortearEspecie) y un tope común de 16 en el teléfono (ESTIMADO-MOVIL, el de 1.1). 'sal' = 7 conserva las posiciones de aparición de la versión 1.1."
+  },
+
+  "vida": {
+    "_nota": "⭐ Movil 1.2. Traducción de 21_COLIBRI_IA 'vida' y 60_/61_ (pico ancho). Lo que el teléfono no hace: guardar la población, estaciones, vejez y migración (ver 30_RUNTIME_WEB_MOVIL).",
+    "factor_demografico_movil": 24,
+    "factor_nota": "1 hora de juego = 1 día del ave. ESTIMADO-MOVIL: el PC usa x8 (21_ 'escala_de_tiempo'); en el teléfono la fauna no se guarda, así que el ciclo (≈45 días del ave) debe caber en una sesión (≈45 min).",
+    "anida": true,
+    "anida_confianza": "MEDIDO (residente que anida en México, 60_)",
+    "construccion_dias": 6, "construccion_confianza": "ESTIMADO (AUSENTE en las tres especies; construccionDias de Colibri.h)",
+    "huevos": 2, "huevos_confianza": "MEDIDO (60_)",
+    "incubacion_dias": 17, "incubacion_confianza": "MEDIDO (60_: AnAge; Audubon)",
+    "pollo_dias": [21, 26], "pollo_confianza": "MEDIDO (60_)",
+    "dependencia_dias": 12, "dependencia_confianza": "INFERIDO (21_: independencia a los 10-14 días)",
+    "exito_por_intento": 0.26, "exito_confianza": "MEDIDO (Núñez-Rosas et al. 2021): fallo diario constante sobre la exposición; el frío y el abandono lo bajan más",
+    "incubacion_ritmo": { "enfriar_h": 0.6, "calentar_h": 0.9, "ajuste_1_2": "Antes 0.3/0.45: misma proporción (60 %), pero con 18 s fuera ya se perdía la mitad de los nidos por frío en la simulación; con 0.6/0.9 aguanta 36 s fuera y los fracasos por frío quedan en ~1 de cada 6 nidos (ESTIMADO-MOVIL, comprobado con ?sim y &pareja=)", "meta_en_nido": 0.6,
+      "nota": "Con estas tasas la hembra vuelve cuando el nido llega a 0.45 de frío y se queda hasta templarlo: ~60 % del tiempo en el nido (MEDIDO: 'la hembra con el 60 % de cada hora en el nido', 21_). Las tasas son DERIVADO de esa meta; si el nido llega a 1 se enfría y fracasa (ESTIMADO)." },
+    "frio_nido_C": 10, "frio_nido_confianza": "ESTIMADO (Colibri.h: fracasa con la madre en torpor profundo bajo 10 °C)",
+    "aislamiento_nido": 0.5, "aislamiento_confianza": "ESTIMADO (Colibri.h AISLAMIENTO_NIDO: la taza abriga a la hembra)",
+    "reserva_torpor_criando": 0.2, "reserva_torpor_confianza": "INFERIDO (eLife 2021) / ESTIMADO (0.20, 21_ 'hembra_criando')",
+    "ceba_proteina_h": 0.04, "ceba_confianza": "ESTIMADO-MOVIL (60_: 'la hembra regurgita insectos'; el coste no está medido)",
+    "descanso_entre_nidos_h": 12, "descanso_confianza": "ESTIMADO-MOVIL (sin estaciones: hasta 2 intentos por temporada, 60_, se traduce en una pausa entre nidos)",
+    "escala_juvenil": 0.85, "escala_juvenil_confianza": "ESTIMADO (21_: 'se dibujan algo menores')",
+    "supervivencia_anual": { "macho": 0.30, "hembra": 0.43 },
+    "supervivencia_confianza": "INFERIDO (las medidas del garganta rubí, Hilton y Miller 2003; 60_ 'vida'). Mortalidad de fondo solo lejos de la vista, como en el PC.",
+    "nido_m": { "diametro": 0.04, "alto": 0.025, "color": [0.62, 0.58, 0.47] },
+    "nido_confianza": "MEDIDO (60_: alto 2.5 cm, interior 1.9 cm; taza de fibras y gramíneas, casi sin líquenes) / ESTIMADO (diámetro exterior 4 cm, color)",
+    "huevo_m": [0.012, 0.008], "huevo_confianza": "MEDIDO (60_: 12 × 8 mm, blancos)"
+  },
+
+  "cadaver": {
+    "media_h": 24, "min_h": 12, "max_h": 72,
+    "nota": "Exponencial de media 1 día de juego (0.5-3): un ave de 3 g la quitan carroñeros e insectos en horas o días (21_ 'vida.cadaver').",
+    "confianza": "INFERIDO (persistencia de cadáveres de aves pequeñas) / ESTIMADO (cifras)"
   },
 
   "pendiente_documentado": [
-    "Nido, incubación y pollos (la hembra con el 60% de cada hora en el nido) — 21_COLIBRI_IA lo especifica; en móvil no se simula todavía la reproducción.",
-    "Depredador aéreo distinto del jugador."
+    "Depredador aéreo distinto del jugador.",
+    "Población persistente, estaciones, vejez y migración (el PC las tiene; el teléfono no guarda la fauna)."
   ]
 }

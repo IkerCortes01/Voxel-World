@@ -1,8 +1,8 @@
 {
   "_meta": {
     "titulo": "Pecarí de collar — definición de runtime para la versión web / móvil",
-    "version": "1.0-movil",
-    "fecha": "2026-12-12",
+    "version": "1.2-movil",
+    "fecha": "2026-12-22",
     "esquema": "AI simulator/30_RUNTIME_WEB_MOVIL.json",
     "origen": [
       "AI simulator/Mamiferos/11_PECARI_IA.json (necesidades, comportamientos, ritmo, manada)",
@@ -29,13 +29,14 @@
     "metros_por_bloque": 0.6,
     "escala_visual": 1.0,
     "hitbox_bloques": { "ancho": 0.55, "alto": 0.85, "largo": 1.58, "origen": "13_PECARI_ANATOMIA derivados_para_el_motor", "confianza": "DERIVADO" },
-    "presupuesto": "12 cajas = 144 triángulos por individuo. Con 40 individuos, 5.8k triángulos en un draw call.",
+    "presupuesto": "13 cajas = 156 triángulos por individuo (Movil 1.2: + el disco del hocico). Con 40 individuos, 6.2k triángulos en un draw call.",
     "partes": [
       { "nombre": "tronco",  "caja_m": [0, 0.315, 0, 0.125, 0.125, 0.245], "color": "pelaje" },
-      { "nombre": "collar",  "caja_m": [0, 0.318, 0.135, 0.128, 0.127, 0.021], "color": [0.80, 0.77, 0.70], "nota": "Diagnóstico: cruza el HOMBRO (z+), no el cuello" },
+      { "nombre": "collar",  "caja_m": [0, 0.318, 0.135, 0.128, 0.127, 0.021], "color": [0.72, 0.68, 0.60], "nota": "Diagnóstico: cruza el HOMBRO (z+), no el cuello. Movil 1.2: color MEDIDO del atlas del PC (pecari_collar_atlas.png, banda 0.58-0.75)" },
       { "nombre": "cresta",  "caja_m": [0, 0.445, -0.03, 0.03, 0.018, 0.19], "color": "pelaje_oscuro", "anim": "cresta" },
       { "nombre": "cabeza",  "caja_m": [0, 0.345, 0.315, 0.095, 0.105, 0.135], "color": "pelaje", "anim": "cabeza", "pivote_m": [0, 0.36, 0.2] },
       { "nombre": "hocico",  "caja_m": [0, 0.295, 0.485, 0.052, 0.05, 0.05], "color": [0.16, 0.14, 0.13], "anim": "cabeza", "pivote_m": [0, 0.36, 0.2] },
+      { "nombre": "disco",   "caja_m": [0, 0.295, 0.538, 0.044, 0.042, 0.004], "color": [0.61, 0.47, 0.45], "anim": "cabeza", "pivote_m": [0, 0.36, 0.2], "nota": "Movil 1.2: disco rosado del hocico (color MEDIDO del atlas: 0.61/0.47/0.45)" },
       { "nombre": "oreja_d", "caja_m": [0.06, 0.465, 0.255, 0.022, 0.032, 0.012], "color": "pelaje_oscuro", "anim": "cabeza", "pivote_m": [0, 0.36, 0.2] },
       { "nombre": "oreja_i", "caja_m": [-0.06, 0.465, 0.255, 0.022, 0.032, 0.012], "color": "pelaje_oscuro", "anim": "cabeza", "pivote_m": [0, 0.36, 0.2] },
       { "nombre": "pata_dd", "caja_m": [0.082, 0.10, 0.165, 0.024, 0.10, 0.024], "color": [0.17, 0.16, 0.15], "anim": "pata_a", "pivote_m": [0.082, 0.2, 0.165] },
@@ -45,7 +46,8 @@
       { "nombre": "cola",    "caja_m": [0, 0.36, -0.255, 0.012, 0.012, 0.014], "color": "pelaje_oscuro" }
     ],
     "pelaje": {
-      "base": [0.33, 0.31, 0.29], "oscuro": [0.20, 0.19, 0.18], "variacion_tono": 0.10,
+      "base": [0.29, 0.26, 0.23], "oscuro": [0.19, 0.17, 0.15], "variacion_tono": 0.10,
+      "base_1_1": [0.33, 0.31, 0.29], "colores_nota": "Movil 1.2: base y oscuro MEDIDOS por muestreo del atlas del PC (resourcepacks/Modelos/Animales/Pecari/pecari_collar_atlas.png: dorso 0.24/0.22/0.20, flancos y cara 0.37/0.34/0.32; pelaje entrecano pardo, más cálido que el gris de 1.1).",
       "lodo": [0.36, 0.27, 0.18],
       "nota": "El pelaje es ESTADO DE SUPERFICIE (13_PECARI_ANATOMIA pelaje._DECISION_DE_MODELADO): tono individual + lodo del revolcadero + cresta erizada. Cero geometría de cerdas.",
       "confianza": "DERIVADO"
@@ -164,6 +166,8 @@
     "origen": "11_PECARI_IA poblacion.aparicion_por_bioma: especie abundante y generalista; aparece como MANADA COMPLETA, nunca suelta",
     "confianza": "ESTIMADO (densidad de juego)"
   },
+
+  "cadaver": { "media_h": 1.5, "min_h": 1.5, "max_h": 1.5, "nota": "Movil 1.2: el cuerpo queda tumbado de lado 90 s reales (1.5 h de juego), como VIDA_CADAVER de src/fauna/PecariMundo.h. Antes (1.1) desaparecía al morir.", "confianza": "ESTIMADO (decisión de juego del PC)" },
 
   "interaccion_jugador": {
     "alimentar_con": ["NOPAL", "BIZNAGA", "MAGUEY", "AGAVE_AZUL"],

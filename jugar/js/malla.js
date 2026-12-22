@@ -85,8 +85,37 @@ const P = (x, y, z) => (x + 1) + (z + 1) * PX + y * PA;
 const opacoEn = (x, y, z) => (y < 0 ? 1 : y >= H ? 0 : OPACO[pad[P(x, y, z)]]);
 const cieloEn = (x, y, z) => (y >= altPad[(x + 1) + (z + 1) * PX] ? 1 : CUEVA);
 
+// =============================================================================
+// ⭐ FOLLAJE QUE NO SE VE COMO CUBOS (Movil 1.2)
+// =============================================================================
+// PEDIDO: llevar al telefono lo nuevo del PC ("las hojas ya no son cubos",
+// src/FollajeArbol.h) "solo si queda barato en FPS".
+// En PC el follaje es geometria nueva (ramas y tarjetas). En el telefono eso
+// multiplica los triangulos de cada copa, asi que aqui se hace lo barato:
+// MISMO numero de vertices y triangulos, pero cada esquina expuesta de una
+// copa se desplaza un poco (ruido determinista por la posicion en el MUNDO).
+// Como dos caras vecinas comparten la esquina en el mundo, el desplazamiento
+// es el mismo para las dos: la copa queda cerrada (sin rendijas) pero su
+// silueta es irregular, como un macizo de hojas y no un cubo.
+// Solo se mueve una esquina cuyos 8 bloques alrededor son hojas o aire: donde
+// toca un tronco, el suelo u otro bloque, queda en su sitio (sin huecos).
+// Coste: solo al mallar un chunk (8 lecturas del padding por vertice de
+// hoja); cero en el dibujo por cuadro. ESTIMADO-MOVIL (amplitud 0.2 bloque).
+const AMPLITUD_HOJA = 0.4;          // desplazamiento total por eje (±0.2 bloque)
+const HOJA_O_AIRE = new Uint8Array(256);
+HOJA_O_AIRE[B.AIRE] = 1;
+for (const id of [B.HOJAS_PINO, B.HOJAS_ENCINO, B.HOJAS_OYAMEL, B.HOJAS_OCOTE]) HOJA_O_AIRE[id] = 1;
+let OX = 0, OZ = 0;                 // origen del chunk en el mundo (ruido continuo entre chunks)
+function esquinaLibre(x, y, z) {
+  if (y < 1 || y >= H) return false;
+  for (let dy = -1; dy <= 0; dy++) for (let dz = -1; dz <= 0; dz++) for (let dx = -1; dx <= 0; dx++)
+    if (!HOJA_O_AIRE[pad[P(x + dx, y + dy, z + dz)]]) return false;
+  return true;
+}
+
 export function mallar(mundo, c) {
   llenarPadding(mundo, c);
+  OX = c.cx * CX; OZ = c.cz * CZ;
   opacos.n = 0; aguas.n = 0;
   for (let y = 0; y < H; y++) {
     for (let z = 0; z < CZ; z++) {
@@ -109,6 +138,7 @@ export function mallar(mundo, c) {
 function cubo(id, x, y, z) {
   const tex = BLOQUES[id].tex;
   const band = 0;   // las hojas en cubo no se mecen: abririan rendijas entre bloques
+  const follaje = HOJA_O_AIRE[id] === 1;   // hojas de arbol (no el techo de hojas, que es construccion)
   for (let f = 0; f < 6; f++) {
     const C = CARAS[f], n = C.n;
     const nx = x + n[0], ny = y + n[1], nz = z + n[2];
@@ -134,12 +164,18 @@ function cubo(id, x, y, z) {
     for (let q = 0; q < 4; q++) {
       const k = (q + giro) & 3;
       const a = esq[k][0], b = esq[k][1];
-      const px = x + C.o[0] + e1[0] * a + e2[0] * b;
-      const py = y + C.o[1] + e1[1] * a + e2[1] * b;
-      const pz = z + C.o[2] + e1[2] * a + e2[2] * b;
+      let px = x + C.o[0] + e1[0] * a + e2[0] * b;
+      let py = y + C.o[1] + e1[1] * a + e2[1] * b;
+      let pz = z + C.o[2] + e1[2] * a + e2[2] * b;
       let u, w;
       if (n[1] !== 0) { u = px - x; w = pz - z; }
       else { u = n[0] !== 0 ? (pz - z) : (px - x); w = 1 - (py - y); }
+      if (follaje && esquinaLibre(px, py, pz)) {
+        const wx = px + OX, wy = py, wz = pz + OZ;   // esquina en el mundo: la misma para las caras vecinas
+        px += (hash3(wx, wy, wz, 21) - 0.5) * AMPLITUD_HOJA;
+        py += (hash3(wx, wy, wz, 22) - 0.5) * AMPLITUD_HOJA;
+        pz += (hash3(wx, wy, wz, 23) - 0.5) * AMPLITUD_HOJA;
+      }
       opacos.v(px, py, pz, u, w, capa, 255 * C.luz * AO[ao[k]] * cielo, band);
     }
   }

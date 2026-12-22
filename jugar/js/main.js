@@ -19,7 +19,9 @@ import { Audio } from './audio.js';
 import { Barras, CAUSAS, BARRAS } from './barras.js';
 import { RECETAS, puedeFabricar, fabricar } from './recetas.js';
 
-const VERSION = '1.1.0-movil';
+// ⭐ Movil 1.2 (2026-12-22): colibries con vida (duermen, mueren, anidan), garganta rubi y berilo,
+// pecari de labios blancos, colores de los atlas del PC y follaje que no se ve como cubos.
+const VERSION = '1.2.0-movil';
 const $ = id => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const PRUEBA = params.has('prueba');
@@ -94,7 +96,8 @@ async function empezar(meta) {
   if (guardado?.jugador) { jugador.yaw = guardado.jugador.yaw; jugador.pitch = guardado.jugador.pitch; jugador.volando = !!guardado.jugador.volando; }
 
   $('carga-texto').textContent = 'Despertando a la fauna…';
-  const fauna = await Fauna.cargar(mundo, ['ia/pecari.json', 'ia/colibri.json']);
+  // PEDIDO (Movil 1.2): las especies nuevas son JSON nuevos; el motor es el mismo.
+  const fauna = await Fauna.cargar(mundo, ['ia/pecari.json', 'ia/pecari_labios.json', 'ia/colibri.json', 'ia/colibri_garganta_rubi.json', 'ia/colibri_berilo.json']);
 
   J = {
     meta, mundo, jugador, fauna,
@@ -201,7 +204,7 @@ function cuadro(t) {
   J.horaAbs += dt / 60;
   const hv = Math.hypot(jug.vel[0], jug.vel[2]);
   const alarmaAntes = J.fauna.manadas.some(m => m.alarma > 0.5 && Math.hypot(m.cx - jug.pos[0], m.cz - jug.pos[2]) < 30);
-  if (J.ver) { for (const a of J.fauna.agentes) { J.fauna.animar(a, dt, { horaAbs: J.horaAbs }); } } else J.fauna.actualizar(dt, { horaAbs: J.horaAbs, t: J.t, jugador: { pos: jug.pos, agachado: jug.agachado, corriendo: jug.corriendo, quieto: hv < 0.3 } });
+  if (J.ver) { for (const a of J.fauna.agentes) { J.fauna.animar(a, dt, { horaAbs: J.horaAbs, t: J.t }); } } else J.fauna.actualizar(dt, { horaAbs: J.horaAbs, t: J.t, jugador: { pos: jug.pos, agachado: jug.agachado, corriendo: jug.corriendo, quieto: hv < 0.3 } });
   const alarmaDespues = J.fauna.manadas.some(m => m.alarma > 0.5 && Math.hypot(m.cx - jug.pos[0], m.cz - jug.pos[2]) < 30);
   if (alarmaDespues && !alarmaAntes) audio.ladrido();
   if (Math.random() < dt * 0.8) for (const a of J.fauna.agentes) if (a.esp.locomocion === 'vuelo' && !a.posada && a.distJugador < 6) { audio.zumbido(a.distJugador); break; }
@@ -440,7 +443,10 @@ function hud(escena) {
   let t = `Día ${dia} · ${fmtHora(J.horaAbs % 24)} · ${bi} · ${temp.toFixed(0)} °C`;
   if (op.fps) {
     const r = J.fauna.resumen();
-    t += `\n${J.fps} FPS · ${render.vistaChunks} chunks · ${Math.round(render.trisDibujados / 1000)}k tri · XYZ ${x} ${y} ${z} · pecaríes ${r.pecari || 0} · colibríes ${r.colibri || 0}`;
+    // Movil 1.2: varias especies por tipo; se cuentan juntas (y nidos)
+    let pec = 0, col = 0;
+    for (const id in r) { if (J.fauna.esp[id].locomocion === 'vuelo') col += r[id]; else pec += r[id]; }
+    t += `\n${J.fps} FPS · ${render.vistaChunks} chunks · ${Math.round(render.trisDibujados / 1000)}k tri · XYZ ${x} ${y} ${z} · pecaríes ${pec} · colibríes ${col} · nidos ${J.fauna.nidos.length}`;
   }
   $('info').textContent = t;
   // Etiqueta bajo la mira
@@ -460,12 +466,16 @@ const CONDUCTA = {
   HUIR: 'huyendo', BEBER_URGENTE: 'buscando agua con urgencia', BEBER: 'bebiendo', TERMORREGULAR: 'protegiéndose del calor o el frío',
   FORRAJEAR: 'forrajeando', DESCANSAR: 'descansando', DORMIR_NOCHE: 'durmiendo', SEGUIR_MANADA: 'siguiendo a la manada',
   ACICALAR: 'acicalándose con la manada', MARCAR_TERRITORIO: 'marcando territorio', HOZAR: 'hozando', EXPLORAR: 'explorando',
-  ENTRAR_EN_TORPOR: 'en torpor', ALIMENTARSE_URGENTE: 'buscando néctar con urgencia', PERCHAR_NOCHE: 'perchado para la noche',
+  ENTRAR_EN_TORPOR: 'en torpor', ALIMENTARSE_URGENTE: 'buscando néctar con urgencia', PERCHAR_NOCHE: 'durmiendo en su percha',
   FORRAJEAR_NECTAR: 'libando néctar', LLENAR_RESERVAS_ATARDECER: 'llenando reservas antes de la noche', CAZAR_INSECTOS: 'cazando insectos',
   PERCHAR: 'perchado', DEFENDER_TERRITORIO: 'defendiendo sus flores', EXHIBIRSE: 'exhibiéndose',
+  ANIDAR: 'buscando dónde hacer su nido', DEFENDER: 'defendiéndose',
 };
+const ETAPA_NIDO = { construccion: 'construyendo su nido', huevos: 'incubando sus huevos', pollos: 'cebando a sus pollos' };
 const nombreConducta = a => {
-  if (a.regimen && a.regimen.startsWith('TORPOR')) return a.regimen === 'TORPOR_PROFUNDO' ? 'en torpor profundo' : 'en torpor superficial';
+  if (a.regimen && a.regimen.startsWith('TORPOR')) return a.regimen === 'TORPOR_PROFUNDO' ? 'dormido en torpor profundo' : 'en torpor superficial';
+  if (a.comp?.id === 'INCUBAR' && a.nido) return ETAPA_NIDO[a.nido.etapa];
+  if (a.comp?.id === 'PERCHAR_NOCHE' && a.nido) return 'durmiendo sobre su nido';
   return a.comp ? (CONDUCTA[a.comp.id] || a.comp.id) : '…';
 };
 
@@ -606,6 +616,15 @@ function pintarPanelAnimal() {
     h += `<p class="tenue">Régimen: ${a.regimen.replace(/_/g, ' ').toLowerCase()} · adipostato: ${a.torporTipo.replace(/_/g, ' ').toLowerCase()}`;
     if (tot > 0.5) h += ` · noches: ${(100 * ns.TORPOR_PROFUNDO / tot).toFixed(0)}% profundo, ${(100 * ns.TORPOR_SUPERFICIAL / tot).toFixed(0)}% superficial (meta medida ~49% / 5%)`;
     h += '</p>';
+    // Movil 1.2: su nido
+    const nd = a.nido;
+    if (nd) {
+      const V = e.vida, D = 24 / V.factor_demografico_movil;
+      const total = nd.etapa === 'construccion' ? V.construccion_dias * D : nd.etapa === 'huevos' ? V.incubacion_dias * D : nd.duracion;
+      const que = nd.etapa === 'construccion' ? 'construyendo' : nd.etapa === 'huevos' ? `${nd.huevos} huevos` : `${nd.pollos} pollos`;
+      h += barra('Nido: ' + que, nd.t / total, `${Math.max(0, total - nd.t).toFixed(1)} h para la siguiente etapa`) + barra('Nido sin abrigo', nd.frio, 'a 100 % se enfría y se pierde');
+    } else if (e.vida?.anida && a.sexo === 'hembra' && a.etapa === 'adulto') h += '<p class="tenue">Sin nido: anida si hay un macho de su especie cerca y le sobra proteína.</p>';
+    else if (e.vida && !e.vida.anida) h += '<p class="tenue">En México pasa el invierno: no anida aquí.</p>';
     const fl = a.flores.slice().sort((p, q) => q.visitas - p.visitas).slice(0, 4);
     h += `<p class="tenue">Recuerda ${a.flores.length} flores` + (fl.length ? ': ' + fl.map(f => `${BLOQUES[f.id].nombre} (recarga aprendida ${f.periodo.toFixed(1)} h, ${f.visitas} visitas)`).join(' · ') : '') + '</p>';
   }
@@ -770,6 +789,21 @@ if (PRUEBA) {
         }
         r.vidaTrasEmbestidas = +J.barras.vida.toFixed(1);
         r.ultimaCausa = J.barras.ultimaCausa;
+        // Movil 1.2 — pecari de labios blancos: un adulto timido SOLO huye;
+        // con 3 adultos de su manada cerca, encara (defensa en grupo)
+        const lejos = sx + 40;
+        const s2 = f.suelo(lejos, sz, j.pos[1] + 2) ?? sy;
+        const lsolo = f.nuevoAgente(f.esp.pecari_labios, lejos + 0.5, s2, sz + 0.5, J.horaAbs); lsolo.audacia = 0.3;
+        r.labiosSoloHuye = !f.golpear(lsolo, j.pos[0], j.pos[2]);
+        const man2 = { id: 998, miembros: [], casa: { x: lejos, z: sz }, cx: lejos, cz: sz, alarma: 0 };
+        for (let i = 0; i < 4; i++) { const a = f.nuevoAgente(f.esp.pecari_labios, lejos + 0.5 + i, s2, sz + 3.5, J.horaAbs); a.audacia = 0.3; a.manada = man2; man2.miembros.push(a); }
+        r.labiosGrupoDefiende = f.golpear(man2.miembros[0], j.pos[0], j.pos[2]) && man2.miembros.every(a => a.defensa);
+        // Colibri en torpor: un golpe lo mata y deja cadaver; despierto huye
+        const ave = f.nuevoAgente(f.esp.colibri, lejos, s2 + 2, sz, J.horaAbs);
+        f.golpear(ave, j.pos[0], j.pos[2]); r.colibriDespiertoHuye = !ave.muerto && ave.alarma === 1;
+        ave.regimen = 'TORPOR_PROFUNDO'; f.horaAbs = J.horaAbs;
+        f.golpear(ave, j.pos[0], j.pos[2]); r.colibriTorporMuere = ave.muerto && f.cadaveres.length > 0;
+        f.agentes = f.agentes.filter(a => !a.muerto && a !== lsolo && !man2.miembros.includes(a));
       }
       r.inv = Object.fromEntries(Object.entries(inv).filter(([, v]) => v).map(([k, v]) => [BLOQUES[k].nombre, v]));
       $('prueba').textContent = JSON.stringify(r);
@@ -794,6 +828,32 @@ if (PRUEBA) {
       p.yaw = j.yaw + 2.2; p.confianza = 1; p.tDecision = 1e9; p.comp = { id: 'VER', accion: 'nada' };
       const c = f.nuevoAgente(f.esp.colibri, j.pos[0] + fx * 1.3 + fz * 0.35, j.pos[1] + 1.2, j.pos[2] + fz * 1.3 - fx * 0.35, J.horaAbs);
       c.yaw = j.yaw - 2.0; c.tDecision = 1e9; c.comp = { id: 'VER', accion: 'nada' }; c.regimen = 'VUELO_ESTACIONARIO';
+      // Movil 1.2 (?ver=2): ademas las especies nuevas, un nido con huevos,
+      // un colibri dormido en torpor y un cadaver
+      if (params.get('ver') === '2') {
+        const fijo = (a, yaw) => { a.yaw = yaw; a.tDecision = 1e9; a.comp = { id: 'VER', accion: 'nada' }; a.confianza = 1; return a; };
+        const sueloEn = (x, z) => f.suelo(Math.floor(x), Math.floor(z), J.mundo.alturaTerreno(Math.floor(x), Math.floor(z)) + 1) ?? j.pos[1] - 1.6;
+        const lx = px + fz * 1.0, lz = pz - fx * 1.0;
+        fijo(f.nuevoAgente(f.esp.pecari_labios, lx, sueloEn(lx, lz), lz, J.horaAbs), j.yaw + 1.0);
+        const r = fijo(f.nuevoAgente(f.esp.garganta_rubi, j.pos[0] + fx * 1.3 - fz * 0.05, j.pos[1] + 1.25, j.pos[2] + fz * 1.3 + fx * 0.05, J.horaAbs), j.yaw - 2.0);
+        r.sexo = 'macho'; r.escala = 1; r.regimen = 'VUELO_ESTACIONARIO';
+        const b = fijo(f.nuevoAgente(f.esp.berilo, j.pos[0] + fx * 1.3 - fz * 0.45, j.pos[1] + 1.2, j.pos[2] + fz * 1.3 + fx * 0.45, J.horaAbs), j.yaw - 2.0);
+        b.sexo = 'macho'; b.escala = 1; b.regimen = 'VUELO_ESTACIONARIO';
+        // nido con dos huevos y, al lado, una hembra dormida en torpor
+        const nx = j.pos[0] + fx * 1.5 - fz * 0.25 - 0.5, nz = j.pos[2] + fz * 1.5 + fx * 0.25 - 0.5, ny = j.pos[1] + 0.85;
+        f.nidos.push({ x: nx, y: ny, z: nz, esp: f.esp.colibri, madre: null, etapa: 'huevos', t: 1, frio: 0, huevos: 2, pollos: 0 });
+        const d = fijo(f.nuevoAgente(f.esp.colibri, nx + 0.5 - fz * 0.35, ny + 0.05, nz + 0.5 + fx * 0.35, J.horaAbs), j.yaw - 1.2);
+        d.sexo = 'hembra'; d.posada = true; d.regimen = 'TORPOR_PROFUNDO'; d.ahuecado = 1.12;
+        // cadaver de pecari tumbado en el suelo
+        const cx = px - fz * 2.0 + fx * 0.6, cz = pz + fx * 2.0 + fz * 0.6;
+        const m = f.nuevoAgente(f.esp.pecari, cx, s, cz, J.horaAbs); m.yaw = j.yaw + 0.4;
+        f.horaAbs = J.horaAbs;
+        f.morir(m, 'prueba visual'); f.agentes = f.agentes.filter(a => !a.muerto);
+        f.eventos.length = 0;
+        f.nidos[0].madre = null;
+        // &vista=suelo: mirar hacia abajo para ver el suelo (cadaver y pecaries)
+        if (params.get('vista') === 'suelo') j.pitch = -0.3;
+      }
       J.ver = true;
     }
     const sim = +(params.get('sim') || 0);
@@ -801,15 +861,34 @@ if (PRUEBA) {
     if (sim) {
       // Poblar alrededor del jugador real y luego simular lejos de el (sin amenaza)
       J.fauna.poblar(J.jugador.pos[0], J.jugador.pos[2], J.horaAbs);
+      // Movil 1.2: &pareja=<especie> suelta un macho y una hembra junto al
+      // jugador para ejercitar el nido (cortejo -> nido -> huevos -> pollos)
+      if (params.get('pareja')) {
+        const e = J.fauna.esp[params.get('pareja')], j = J.jugador;
+        for (const sexo of ['macho', 'hembra']) {
+          const a = J.fauna.nuevoAgente(e, j.pos[0] + (sexo === 'macho' ? 2 : -2), j.pos[1] + 2, j.pos[2] + 1, J.horaAbs);
+          a.sexo = sexo; a.escala = e.cuerpo.escala_sexo?.[sexo] ?? 1; a.nec.proteina = 0.9; a.nec.grasa = 0.6;
+        }
+      }
+      // &manada=<especie terrestre>: fuerza una manada junto al jugador (el de
+      // labios blancos es raro y casi nunca sale en una semilla al azar)
+      if (params.get('manada')) {
+        const j = J.jugador;
+        J.fauna.crearManada(J.fauna.esp[params.get('manada')], j.pos[0], j.pos[2], 'prueba', J.horaAbs, 'BOSQUE');
+        J.fauna.contar();
+      }
       const antes = J.fauna.resumen();
       const conducta = {};
       const muestras = Math.ceil(sim / 30);
-      const traza = [], trazaP = [];
+      const traza = [], trazaP = [], nidosVistos = {}, enNido = { si: 0, n: 0 };
       for (let k = 0; k < muestras; k++) {
         simular(30);
         for (const a of J.fauna.agentes) { const id = a.esp.id + ':' + (a.comp?.id || '-'); conducta[id] = (conducta[id] || 0) + 1; }
-        const c = J.fauna.agentes.find(a => a.esp.id === 'colibri');
-        const pc = J.fauna.agentes.filter(a => a.esp.id === 'pecari').sort((p, q) => q.nec.sed - p.nec.sed)[0];
+        const c = J.fauna.agentes.find(a => a.esp.locomocion === 'vuelo');
+        const pc = J.fauna.agentes.filter(a => a.esp.locomocion === 'terrestre').sort((p, q) => q.nec.sed - p.nec.sed)[0];
+        // la meta medida (~60 % en el nido) es de dia: de noche duerme encima
+        const hDia = J.horaAbs % 24;
+        for (const n of J.fauna.nidos) { const k = n.esp.id + ':' + n.etapa; nidosVistos[k] = (nidosVistos[k] || 0) + 1; if (n.etapa !== 'construccion' && hDia > 7 && hDia < 18) { if (n.madreEn) enNido.si++; enNido.n++; } }
         if (pc && k % 4 === 1) trazaP.push([(J.horaAbs % 24).toFixed(1), pc.id, pc.comp?.id.slice(0, 9), +pc.nec.sed.toFixed(2), +pc.nec.hambre.toFixed(2), pc.mem.de('agua').length, pc.mem.de('comida').map(l => l.bloque).join('/'), pc.mem.vetos.size, Math.round(pc.x), Math.round(pc.z), Math.round(pc.temp ?? 0), pc.accion.objetivo ? 'obj' : '-']);
         if (c && k % 2 === 1) traza.push([(J.horaAbs % 24).toFixed(1), +c.nec.azucar.toFixed(2), +c.nec.grasa.toFixed(2), +(c.deficit ?? 0).toFixed(2), c.torporTipo[7] || 'N', c.regimen.slice(0, 9), +(c.temp ?? 0).toFixed(0), c.comp?.id.slice(0, 10)]);
       }
@@ -817,10 +896,13 @@ if (PRUEBA) {
       salida.trazaP = trazaP.slice(0, 30);
       salida.muertes = J.fauna.eventos.filter(e => e.startsWith('Murió'));
       salida.registro = J.fauna.registroMuertes;
-      const aves = J.fauna.agentes.filter(a => a.esp.id === 'colibri');
+      const aves = J.fauna.agentes.filter(a => a.esp.locomocion === 'vuelo');
       salida.antes = antes; salida.despues = J.fauna.resumen(); salida.conductas = conducta;
       salida.horaFinal = (J.horaAbs % 24).toFixed(2);
-      salida.pecaries = J.fauna.agentes.filter(a => a.esp.id === 'pecari').slice(0, 4).map(a => ({ c: a.comp?.id, h: +a.nec.hambre.toFixed(2), s: +a.nec.sed.toFixed(2), f: +a.nec.fatiga.toFixed(2), mem: a.mem.lugares.length }));
+      // Movil 1.2: vida (nidos por etapa muestreados cada 30 s, fraccion de
+      // muestras con la madre en el nido, volantones, fracasos, cadaveres)
+      salida.vida = { estad: J.fauna.estad, nidosMuestreados: nidosVistos, madreEnNido: enNido.n ? +(enNido.si / enNido.n).toFixed(2) : null, madreEnNidoDiaExacto: J.fauna.estad.hDiaNido ? +(J.fauna.estad.hDiaEnNido / J.fauna.estad.hDiaNido).toFixed(2) : null, nidosAhora: J.fauna.nidos.map(n => n.esp.id + ':' + n.etapa), cadaveres: J.fauna.cadaveres.length, juveniles: aves.filter(a => a.etapa === 'juvenil').length, topeColibries: aves.length };
+      salida.pecaries = J.fauna.agentes.filter(a => a.esp.locomocion === 'terrestre').slice(0, 4).map(a => ({ c: a.comp?.id, h: +a.nec.hambre.toFixed(2), s: +a.nec.sed.toFixed(2), f: +a.nec.fatiga.toFixed(2), mem: a.mem.lugares.length }));
       salida.colibries = aves.slice(0, 4).map(a => ({ c: a.comp?.id, reg: a.regimen, az: +a.nec.azucar.toFixed(2), gr: +a.nec.grasa.toFixed(2), flores: a.flores.length, noche: Object.fromEntries(Object.entries(a.nocheStats).map(([k, v]) => [k, +v.toFixed(2)])) }));
       salida.mods = Object.values(J.mundo.mods).reduce((n, m) => n + Object.keys(m).length, 0);
     }

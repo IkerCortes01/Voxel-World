@@ -1,0 +1,141 @@
+{
+  "_meta": {
+    "titulo": "⭐ Colibrí garganta rubí — definición de runtime para la versión web / móvil (Movil 1.2)",
+    "version": "1.2-movil",
+    "fecha": "2026-12-22",
+    "esquema": "AI simulator/30_RUNTIME_WEB_MOVIL.json",
+    "pedido": "PEDIDO: \"actualiza la app y la pagina web\" — \"PC y teléfono\": llevar al teléfono las especies de colibrí que ya tiene el PC.",
+    "origen": [
+      "AI simulator/Mamiferos/Colibris/24_COLIBRI_GARGANTA_RUBI_BIOLOGIA.json (masa, plumaje, pico, vida)",
+      "AI simulator/Mamiferos/Colibris/25_COLIBRI_GARGANTA_RUBI_IA.json y 27_..._ANATOMIA.json",
+      "src/fauna/ColibriGargantaRubi.h (su fila en la tabla del PC: radioTerritorio, abundancia, escala de la hembra, anidaEnMexico = false)",
+      "resourcepacks/Modelos/Animales/ColibriGargantaRubi/garganta_rubi_atlas_macho.png y _hembra.png (colores MEDIDOS por muestreo de las islas del atlas)",
+      "El resto (energía, torpor, memoria de flores) se HEREDA de colibri.json como en el PC (24_: 'lo que vale para toda la familia se hereda de 20/21')."
+    ],
+    "regla": "Traduce, no inventa. Lo que es ajuste para el teléfono dice ESTIMADO-MOVIL."
+  },
+
+  "id": "garganta_rubi",
+  "nombre": "Colibrí garganta rubí",
+  "cientifico": "Archilochus colubris",
+  "locomocion": "vuelo",
+  "extensiones": ["vuelo", "torpor_adipostato", "memoria_temporal_trapline", "territorio_por_flores"],
+
+  "individuo": {
+    "masa_g": { "media": 3.8, "sd": 0.3, "min": 2.0, "max": 6.0, "bonus_macho": -0.105, "confianza": "MEDIDO (macho 3.4 g, hembra 3.8 g: la HEMBRA es mayor; rango 2-6 g); ESTIMADO (sd). bonus_macho = 3.4/3.8 - 1 (DERIVADO)" },
+    "agresividad": { "media": 0.55, "sd": 0.18, "confianza": "ESTIMADO (24_: 'territorial con flores y bebederos, también en invierno')" },
+    "eficiencia_metabolica": { "min": 0.9, "max": 1.1, "confianza": "ESTIMADO" },
+    "sexo": { "prob_macho": 0.5, "confianza": "AUSENTE para invernantes en México: se toma 1:1 (ColibriGargantaRubi.h)" }
+  },
+
+  "cuerpo": {
+    "metros_por_bloque": 0.6,
+    "escala_visual": 1.5,
+    "escala_visual_nota": "Largo 7-9.5 cm (MEDIDO) frente a ~9 cm del pico ancho: 1.6 × 8.25/9 ≈ 1.5. La regla de LEGIBILIDAD (x1.6) es ESTIMADO-MOVIL; la proporción entre especies es DERIVADO.",
+    "escala_sexo": { "macho": 1.0, "hembra": 1.04, "confianza": "DERIVADO: (3.8/3.4)^(1/3), ColibriGargantaRubi.h" },
+    "hitbox_bloques": { "ancho": 0.25, "alto": 0.2, "largo": 0.3 },
+    "presupuesto": "9 cajas = 108 triángulos por individuo (como el pico ancho).",
+    "partes": [
+      { "nombre": "cuerpo",   "caja_m": [0, 0, 0, 0.012, 0.012, 0.028], "color": "dorso" },
+      { "nombre": "vientre",  "caja_m": [0, -0.006, 0.002, 0.0115, 0.007, 0.024], "color": "vientre" },
+      { "nombre": "garganta", "caja_m": [0, -0.002, 0.024, 0.0105, 0.008, 0.01], "color": "garganta", "nota": "La gorguera del macho: el rasgo de campo de la especie" },
+      { "nombre": "cabeza",   "caja_m": [0, 0.006, 0.036, 0.0095, 0.0095, 0.0095], "color": "dorso" },
+      { "nombre": "pico",     "caja_m": [0, 0.004, 0.062, 0.0016, 0.0016, 0.017], "color": [0.10, 0.10, 0.11], "nota": "Fino, recto o apenas curvo, NEGRO, hasta 2 cm (24_ MEDIDO)" },
+      { "nombre": "punta",    "caja_m": [0, 0.004, 0.08, 0.0012, 0.0012, 0.002], "color": [0.06, 0.05, 0.05] },
+      { "nombre": "cola",     "caja_m": [0, 0.0, -0.04, 0.01, 0.002, 0.016], "color": "cola", "anim": "cola", "pivote_m": [0, 0, -0.026] },
+      { "nombre": "ala_d",    "caja_m": [0.028, 0.008, 0.0, 0.024, 0.0015, 0.01], "color": [0.38, 0.34, 0.29], "anim": "ala_d", "pivote_m": [0.008, 0.008, 0.0], "nota": "Alas cortas: posado no llegan a la punta de la cola (24_). Color MEDIDO del atlas." },
+      { "nombre": "ala_i",    "caja_m": [-0.028, 0.008, 0.0, 0.024, 0.0015, 0.01], "color": [0.38, 0.34, 0.29], "anim": "ala_i", "pivote_m": [-0.008, 0.008, 0.0] }
+    ],
+    "plumaje": {
+      "macho":  { "dorso": [0.30, 0.48, 0.22], "vientre": [0.69, 0.68, 0.65], "garganta": [0.78, 0.14, 0.16], "cola": [0.16, 0.16, 0.14] },
+      "hembra": { "dorso": [0.33, 0.48, 0.25], "vientre": [0.72, 0.71, 0.68], "garganta": [0.80, 0.79, 0.76], "cola": [0.30, 0.31, 0.27] },
+      "nota": "Macho: dorso verde metálico, gorguera ROJA iridiscente, pecho claro, cola oscura ahorquillada. Hembra: garganta blanquecina, partes inferiores blanco grisáceas, cola con puntas blancas (por eso más clara en promedio).",
+      "confianza": "MEDIDO (24_, ficha y guías de campo; RGB muestreado de los atlas del PC: dorso 0.39/0.45/0.29, vientre 0.69/0.68/0.65, garganta de la hembra 0.77/0.76/0.74; la gorguera del atlas mezcla el bigote oscuro y se toma el rojo de las escamas). El destello iridiscente (negra a contraluz) no se simula en el teléfono: ESTIMADO-MOVIL."
+    }
+  },
+
+  "velocidades_bloques_s": { "vuelo": 7.5, "persecucion": 10.5, "huida": 13, "aproximacion_flor": 2.8, "confianza": "ESTIMADO (crucero heredado, AUSENTE en la literatura; algo más ágil: 'frena en seco', ColibriGargantaRubi.h agilidad x1.5)" },
+
+  "sentidos": { "deteccion_bloques": 5, "factor_agachado": 0.6, "factor_corriendo": 1.8, "factor_quieto": 0.4, "radio_flores_bloques": 18, "radio_territorio_bloques": 9, "confianza": "ESTIMADO (radio de territorio como el genérico, ColibriGargantaRubi.h radioTerritorio = 8 del PC)" },
+
+  "temperatura_confort_C": { "min": 18, "max": 34, "nota": "heredado de 20_/21_", "confianza": "ESTIMADO" },
+
+  "regimenes_metabolicos": {
+    "TORPOR_PROFUNDO": 0.013, "TORPOR_SUPERFICIAL": 0.4, "REPOSO_PERCHADO": 1.0,
+    "VUELO_DIRECCIONAL": 7.0, "VUELO_ESTACIONARIO": 10.0, "PERSECUCION": 12.0,
+    "origen": "heredado de colibri.json (21_COLIBRI_IA). A. alexandri, congénere, es la referencia de torpor del framework: para A. colubris la inferencia es directa (24_)",
+    "latencia_salida_h": { "TORPOR_PROFUNDO": 0.42, "TORPOR_SUPERFICIAL": 0.08 }
+  },
+
+  "energia": {
+    "tasa_reposo_h": 0.08, "eficiencia_grasa": 0.85, "ganancia_por_nectar": 0.55,
+    "proteina_tasa_h": 0.02, "proteina_por_insectos": 0.25,
+    "azucar_inicial": [0.4, 0.8], "grasa_inicial": [0.3, 0.7], "proteina_inicial": [0.5, 0.9],
+    "confianza": "heredado de colibri.json: MEDIDO (mecanismo); ESTIMADO (capacidades)"
+  },
+
+  "torpor": {
+    "umbral_profundo": 0.05,
+    "factor_frio": { "t_ref_C": 22, "por_grado": 0.03, "max": 1.6 },
+    "pulso_recalentamiento": 0.04,
+    "origen": "heredado de colibri.json (calibrado en el teléfono contra el reparto medido de A. alexandri, mismo género)",
+    "confianza": "INFERIDO (forma); ESTIMADO (umbral)"
+  },
+
+  "memoria_flores": { "capacidad": 12, "periodo_inicial_h": 4, "aprendizaje": 0.35, "coste_vuelo_por_bloque": 0.07, "confianza": "heredado de colibri.json" },
+
+  "territorio": { "ventaja_residente": 1.3, "nota": "Persigue a intrusos de su especie y de otras (24_ MEDIDO)", "confianza": "MEDIDO (patrón); DERIVADO (formulación)" },
+
+  "comportamientos": [
+    { "id": "HUIR", "rank": 10, "accion": "huir", "interrumpe": true,
+      "consideraciones": [ { "entrada": "amenaza", "curva": { "tipo": "logistica", "centro": 0.5, "pendiente": 14 } }, { "entrada": "puede_volar", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "ENTRAR_EN_TORPOR", "rank": 9, "accion": "torpor",
+      "consideraciones": [ { "entrada": "torpor_indicado", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "noche", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "ALIMENTARSE_URGENTE", "rank": 9, "accion": "nectar",
+      "consideraciones": [ { "entrada": "hambre_azucar", "curva": { "tipo": "logistica", "centro": 0.78, "pendiente": 14 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "PERCHAR_NOCHE", "rank": 8, "accion": "perchar",
+      "consideraciones": [ { "entrada": "noche", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "FORRAJEAR_NECTAR", "rank": 5, "accion": "nectar",
+      "consideraciones": [ { "entrada": "hambre_azucar", "curva": { "tipo": "lineal", "m": 1.1, "b": 0 } }, { "entrada": "mejor_flor", "curva": { "tipo": "lineal", "m": 0.7, "b": 0.3 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ] },
+    { "id": "LLENAR_RESERVAS_ATARDECER", "rank": 5, "accion": "nectar",
+      "consideraciones": [ { "entrada": "atardecer", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "falta_grasa", "curva": { "tipo": "logistica", "centro": 0.3, "pendiente": 8 } } ] },
+    { "id": "CAZAR_INSECTOS", "rank": 5, "accion": "insectos",
+      "consideraciones": [ { "entrada": "hambre_proteina", "curva": { "tipo": "logistica", "centro": 0.5, "pendiente": 8 } }, { "entrada": "dia", "curva": { "tipo": "lineal", "m": 1, "b": 0 } } ],
+      "nota": "'También caza mosquitos, pulgones, arañas' (ficha); más cazador que el berilo (cazaPorMinuto 1.2 frente a 1.0 del PC): centro 0.5 en vez de 0.55 (ESTIMADO)" },
+    { "id": "PERCHAR", "rank": 5, "accion": "perchar",
+      "consideraciones": [ { "entrada": "saciedad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.2 } } ] },
+    { "id": "DEFENDER_TERRITORIO", "rank": 4, "accion": "defender",
+      "consideraciones": [ { "entrada": "intruso", "curva": { "tipo": "lineal", "m": 1, "b": 0 } }, { "entrada": "energia_para_pelear", "curva": { "tipo": "logistica", "centro": 0.4, "pendiente": 10 } }, { "entrada": "agresividad", "curva": { "tipo": "lineal", "m": 0.6, "b": 0.4 } } ] },
+    { "id": "EXPLORAR", "rank": 1, "accion": "explorar",
+      "consideraciones": [ { "entrada": "dia", "curva": { "tipo": "lineal", "m": 0.3, "b": 0 } } ] }
+  ],
+  "comportamientos_nota": "SIN EXHIBIRSE, ANIDAR ni INCUBAR: en México es INVERNANTE y no anida (24_ MEDIDO; ColibriGargantaRubi.h anidaEnMexico = false, el cortejo no se ve en el juego).",
+  "seleccion": { "umbral_rank": 0.2, "inercia": 0.15, "intervalo_s": 0.5 },
+
+  "aparicion": {
+    "biomas": { "PLANICIE": 1.0, "BOSQUE": 1.0, "DESIERTO": 0.7, "MONTANA": 0.3, "PLAYA": 0.4, "OCEANO": 0 },
+    "biomas_confianza": "INFERIDO (24_: bordes de bosque, jardines, matorral tropical y seco, tierras bajas y medias; no pinares altos ni picos) / ESTIMADO (pesos)",
+    "requiere_flores": true,
+    "region_bloques": 64, "prob_por_region": 0.6, "individuos": [1, 2],
+    "max_global_movil": 16,
+    "grupo": "colibri",
+    "abundancia": 1.0,
+    "abundancia_confianza": "INFERIDO (ColibriGargantaRubi.h: 'uno de los invernantes más comunes del sur de México', tan abundante como el genérico)",
+    "migracion_nota": "Migratorio (llega en septiembre-octubre, se va de febrero a abril; 24_). El teléfono no tiene calendario: está todo el año. ESTIMADO-MOVIL, declarado.",
+    "confianza": "ESTIMADO"
+  },
+
+  "vida": {
+    "_nota": "⭐ Movil 1.2. No anida en México: solo duerme, muere y deja cadáver.",
+    "factor_demografico_movil": 24,
+    "anida": false,
+    "anida_confianza": "MEDIDO (24_: anida en el este de Norteamérica, NO en México)",
+    "dependencia_dias": 12,
+    "escala_juvenil": 0.85,
+    "supervivencia_anual": { "macho": 0.30, "hembra": 0.43 },
+    "supervivencia_confianza": "MEDIDO (Hilton y Miller 2003, Condor 105:54)",
+    "dominancia": 1.0
+  },
+
+  "cadaver": { "media_h": 24, "min_h": 12, "max_h": 72, "confianza": "INFERIDO / ESTIMADO (21_ 'vida.cadaver', como el pico ancho)" }
+}

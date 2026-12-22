@@ -36,9 +36,13 @@ export class GeometriaFauna {
   // Dibuja un agente. pose = { cabeza, cresta, echado, fasePaso, ampPaso, alas, cola }
   agente(esp, a, pose, colores) {
     const cuerpo = esp.cuerpo;
-    const s = (cuerpo.escala_visual ?? 1) * (a.escala ?? 1) / (cuerpo.metros_por_bloque ?? 0.6);
+    // ahuecado: plumaje esponjado en torpor (x1.12, 23_COLIBRI_ANATOMIA "TORPOR")
+    const s = (cuerpo.escala_visual ?? 1) * (a.escala ?? 1) * (a.ahuecado ?? 1) / (cuerpo.metros_por_bloque ?? 0.6);
     const th = a.yaw + Math.PI, ct = Math.cos(th), st = Math.sin(th);
     const pitchCuerpo = a.pitchCuerpo || 0, cpb = Math.cos(pitchCuerpo), spb = Math.sin(pitchCuerpo);
+    // ⭐ Movil 1.2 — cadaver: el cuerpo tumbado de lado (giro alrededor del eje
+    // largo, por el centro de la primera caja, que es el tronco).
+    const roll = a.roll || 0, cr = Math.cos(roll), sr = Math.sin(roll), rp = roll ? cuerpo.partes[0].caja_m[1] : 0;
     const c8 = new Float32Array(24);
     this.asegurar(cuerpo.partes.length * 216);
     for (const p of cuerpo.partes) {
@@ -75,6 +79,7 @@ export class GeometriaFauna {
         y += offY;
         // cabeceo de todo el cuerpo (vuelo)
         if (pitchCuerpo) { const ny = y * cpb - z * spb, nz = y * spb + z * cpb; y = ny; z = nz; }
+        if (roll) { const ly = y - rp, nx = x * cr - ly * sr, ny = x * sr + ly * cr; x = nx; y = ny + rp; }
         x *= s; y *= s; z *= s;
         c8[k * 3] = a.x + x * ct + z * st;
         c8[k * 3 + 1] = a.y + y;
@@ -89,6 +94,21 @@ export class GeometriaFauna {
           d[this.n++] = c8[v * 3]; d[this.n++] = c8[v * 3 + 1]; d[this.n++] = c8[v * 3 + 2];
           d[this.n++] = r; d[this.n++] = g; d[this.n++] = b;
         }
+      }
+    }
+  }
+
+  // ⭐ Movil 1.2 — caja suelta en coordenadas del mundo (nido, huevos, pollos).
+  // Mismo formato que las partes: entra en el mismo draw call de la fauna.
+  caja(cx, cy, cz, hx, hy, hz, col) {
+    this.asegurar(216);
+    const d = this.d;
+    for (let f = 0; f < 6; f++) {
+      const q = CARAS[f], sh = SOMBRA_CARA[f];
+      const r = col[0] * sh, g = col[1] * sh, b = col[2] * sh;
+      for (const v of [q[0], q[1], q[2], q[0], q[2], q[3]]) {
+        d[this.n++] = cx + (v & 1 ? hx : -hx); d[this.n++] = cy + (v & 2 ? hy : -hy); d[this.n++] = cz + (v & 4 ? hz : -hz);
+        d[this.n++] = r; d[this.n++] = g; d[this.n++] = b;
       }
     }
   }

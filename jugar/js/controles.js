@@ -10,7 +10,20 @@
 //     observar animal, inventario, pausa. Barra de objetos tocable.
 // PC: WASD, raton (clic en el juego para capturarlo), clic izq. romper,
 //   clic der. colocar, rueda o 1-9 objeto, Espacio, Shift, Ctrl, E, F, Q, Esc.
+//
+// ⭐ Movil 1.3 — DOBLE TOQUE DE AVANZAR = CORRER (en tierra) / NADAR (en agua)
+// PEDIDO: "si presionas W dos veces, empiezas a nadar, y gaste energia como si
+// corrieras". Como src/player/InputManager.h: se mira el FLANCO (de suelto a
+// pulsado), dos flancos dentro de la ventana encienden el sprint, que dura
+// mientras se siga avanzando y se apaga al soltar.
+//   Teclado: W W (ventana 0.35 s, MEDIDO del PC).
+//   Tactil:  empujar el joystick hacia delante, soltar y volver a empujar
+//            (ventana 0.45 s, ESTIMADO-MOVIL: el pulgar tarda mas que un
+//            dedo en la tecla), o el boton » (correr / nadar): se enciende al
+//            tocarlo y se apaga al dejar de avanzar, como soltar W.
+//   En el agua el salto sube y agacharse hunde (como en el PC).
 // =============================================================================
+const VENTANA_TECLA = 0.35, VENTANA_TACTIL = 0.45;
 
 export class Controles {
   constructor(lienzo, capa, opciones) {
@@ -20,6 +33,8 @@ export class Controles {
     this.eventos = [];          // 'colocar', 'inventario', 'pausa', 'volar', 'observar', {slot}
     this.teclas = new Set();
     this.agachadoToggle = false;
+    this.correrToggle = false;
+    this.dt = { antes: false, ultimo: -1000, activo: false, joy: false };   // doble toque de avanzar
     this.tactil = matchMedia('(pointer: coarse)').matches || 'ontouchstart' in window;
     this.punteros = new Map();
     this.joy = { id: null, x0: 0, y0: 0, x: 0, y: 0 };
@@ -50,6 +65,7 @@ export class Controles {
         if (navigator.vibrate && this.op.vibrar) navigator.vibrate(8);
         if (mantener) this.estado[tipo] = true;
         else if (tipo === 'bajar') { this.agachadoToggle = !this.agachadoToggle; b.classList.toggle('activo', this.agachadoToggle); }
+        else if (tipo === 'correr') { this.correrToggle = !this.correrToggle; this.botonCorrer = b; b.classList.toggle('activo', this.correrToggle); }
         else this.emitir(tipo);
       });
       const soltar = ev => { b.classList.remove('pulsado'); if (mantener) this.estado[tipo] = false; };
@@ -160,6 +176,21 @@ export class Controles {
       mx = ux * m; mz = -uy * m;
       if (d > R * 1.15 && -uy > 0.6) correr = true;
     }
+    // Doble toque de avanzar (InputManager.h setForward). El joystick se
+    // suelta entre los dos toques, asi que la ventana tactil se elige por
+    // quien dio el primer toque.
+    const adelante = mz > 0.5, ahora = performance.now() / 1000, D = this.dt;
+    if (adelante && !D.antes) {
+      const ventana = D.joy ? VENTANA_TACTIL : VENTANA_TECLA;
+      if (ahora - D.ultimo <= ventana) { D.activo = true; D.ultimo = -1000; }
+      else { D.ultimo = ahora; D.joy = this.joy.id !== null; }
+    }
+    if (!adelante && D.antes) {
+      D.activo = false;
+      if (this.correrToggle) { this.correrToggle = false; this.botonCorrer?.classList.remove('activo'); }
+    }
+    D.antes = adelante;
+    if (D.activo || this.correrToggle) correr = true;
     const bajar = t.has('ShiftLeft') || t.has('ShiftRight') || this.agachadoToggle;
     return {
       mx, mz, correr,
@@ -178,6 +209,7 @@ export class Controles {
     this.estado.romper = false; this.estado.salto = false; this.estado.bajarVuelo = false;
     for (const p of this.punteros.values()) clearTimeout(p.temporizador);
     this.punteros.clear(); this.joy.id = null;
+    this.dt.activo = false; this.dt.antes = false; this.correrToggle = false; this.botonCorrer?.classList.remove('activo');
     if (this.base) { this.base.hidden = true; this.pomo.hidden = true; }
     this.teclas.clear();
   }

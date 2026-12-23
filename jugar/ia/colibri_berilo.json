@@ -120,7 +120,7 @@
   "seleccion": { "umbral_rank": 0.2, "inercia": 0.15, "intervalo_s": 0.5 },
 
   "aparicion": {
-    "biomas": { "BOSQUE": 1.0, "MONTANA": 0.8, "PLANICIE": 0.6, "DESIERTO": 0, "PLAYA": 0, "OCEANO": 0 },
+    "biomas_1_3_confianza": "INFERIDO (Movil 1.3: matorral, selva seca y volcan son biomas nuevos del telefono; peso por el habitat de la especie: el pecari de collar es de matorral y selva baja, el de labios blancos de selva humeda, los colibries de bordes y matorral)", "biomas": { "BOSQUE": 1.0, "MONTANA": 0.8, "PLANICIE": 0.6, "DESIERTO": 0, "PLAYA": 0, "OCEANO": 0, "MATORRAL": 0.6, "SELVA_SECA": 0.5, "VOLCAN": 0.3 },
     "biomas_confianza": "MEDIDO (encino, pino-encino, matorral, cafetales, parques y jardines; más común a 500-1800 m) / ESTIMADO (traducción a los biomas del teléfono, como ColibriBerilo.h: no playa, desierto ni picos)",
     "requiere_flores": true,
     "region_bloques": 64, "prob_por_region": 0.6, "individuos": [1, 2],

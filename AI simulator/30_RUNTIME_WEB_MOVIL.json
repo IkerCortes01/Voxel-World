@@ -1,142 +1,151 @@
 {
-  "documento": "30_RUNTIME_WEB_MOVIL",
-  "version": "1.2.0",
-  "fecha": "2026-12-22",
-  "cambios_1_2": "⭐ Movil 1.2 (PEDIDO: 'actualiza la app y la pagina web' — 'PC y teléfono'): colibríes con vida (duermen quietos en su percha, mueren y dejan cadáver un rato, la hembra hace nido, incuba y cría), dos colibríes nuevos (garganta rubí y berilo), pecarí de labios blancos, colores de los dos pecaríes tomados de los atlas del PC y follaje que no se ve como cubos. Todo con JSON nuevos y campos genéricos: el motor sigue sin código por especie.",
-  "proposito": "Describe cómo las IA de este simulador corren en la versión para teléfono y navegador (carpeta jugar/ del repositorio, servida en /jugar/ de la página). Las especies del simulador se traducen a un archivo de runtime por especie (jugar/ia/<id>.json) que el motor web lee sin código específico de especie: una especie nueva es un JSON nuevo.",
-
-  "relacion_con_el_simulador": {
-    "fuente_de_verdad": "Los JSON de este directorio (Mamiferos/, 20-22 colibrí) siguen siendo la referencia científica. jugar/ia/*.json es una TRADUCCIÓN para tiempo real: cada valor declara su origen y su confianza (MEDIDO, DERIVADO, INFERIDO, ESTIMADO, AUSENTE), igual que aquí.",
-    "etiqueta_nueva": "ESTIMADO-MOVIL: valor ajustado solo por jugabilidad o presupuesto del teléfono (p. ej. velocidad de huida tope 9 bloques/s, escala visual del colibrí 1.6). Nunca se usa para afirmar biología.",
-    "archivos": {
-      "jugar/ia/pecari.json": "Dicotyles tajacu, desde Mamiferos/ (arquitectura 01 + ficha del pecarí)",
-      "jugar/ia/colibri.json": "Cynanthus latirostris, desde 20_COLIBRI_BIOLOGIA, 21_COLIBRI_IA y 22_COLIBRI_TRAZABILIDAD; vida (nido) desde 21_ 'vida', 60_ y 61_",
-      "jugar/ia/pecari_labios.json": "Tayassu pecari (Movil 1.2), desde Mamiferos/Pecaris/15_, 16_ y 18_TAYASSU y src/fauna/PecariEspecies.h; colores del atlas pecari_labios_blancos_atlas.png",
-      "jugar/ia/colibri_garganta_rubi.json": "Archilochus colubris (Movil 1.2), desde src/fauna/ColibriGargantaRubi.h y su atlas; no anida en México",
-      "jugar/ia/colibri_berilo.json": "Saucerottia beryllina (Movil 1.2), desde src/fauna/ColibriBerilo.h y su atlas; anida, el más dominante"
-    }
-  },
-
-  "esquema_especie_runtime": {
-    "id": "texto corto, nombre del archivo",
-    "nombre / cientifico": "para HUD y panel de observación",
-    "locomocion": "terrestre | vuelo (elige el catálogo de acciones genéricas)",
-    "individuo": "variación entre individuos: masa (media, sd, min, max), audacia o agresividad, eficiencia digestiva/metabólica, proporción de sexos",
-    "cuerpo": "partes como cajas en metros [cx, cy, cz, hx, hy, hz] con pivote, canal de animación (paso, cabeza, alas, cola, cresta) y color; escala_visual. 1 bloque = 0.60 m (LADO_BLOQUE_M del motor nativo)",
-    "velocidades_bloques_s": "caminar, trote, huida...",
-    "sentidos": "detección en bloques y factores (agachado, corriendo, quieto) o radio de flores",
-    "necesidades | energia": "terrestre: hambre, sed, fatiga, contacto social, estrés con tasas por hora; vuelo: depósitos de azúcar, grasa y proteína y regímenes metabólicos",
-    "dieta": "por bloque: efecto en hambre/sed, si consume, prob_consumir, rebrote_h, preferencia, transformación del terreno (hozar)",
-    "comportamientos": "lista con rank (prioridad) y consideraciones {entrada, curva}; curvas: lineal, cuadratica, logistica, gaussiana, umbral, constante, inversa; puntuación IAUS con compensación",
-    "seleccion": "umbral_rank, inercia, intervalo de decisión; un comportamiento con puntuación >= 0.6 en rank urgente interrumpe",
-    "memoria": "capacidad, olvido_h, tipos (agua, comida, sombra, flores)",
-    "aparicion": "biomas con peso, tamaño de región, probabilidad, tope global en teléfono. Movil 1.2: 'grupo' + 'tope_grupo_movil' + 'abundancia' (especies del mismo grupo comparten regiones y tope; en cada región se elige UNA especie con peso bioma × abundancia) y 'sal' (semilla propia de la especie, para que agregar una especie no mueva las demás)",
-    "interaccion_jugador": "amenaza percibida, confianza por alimentación, avisos",
-    "cuerpo.escala_sexo": "Movil 1.2: escala por sexo (hembra/macho) sobre escala_visual (rubí hembra 1.04, berilo hembra 0.97: MEDIDO en las tablas del PC)",
-    "defensa": "Movil 1.2, terrestre: {en_grupo, adultos_minimos}. Al ser golpeado, además de las reglas de DEFENDER, encara si hay al menos N adultos de su manada a 12 bloques (pecarí de labios blancos: 3)",
-    "vida": "Movil 1.2, vuelo: factor_demografico_movil, anida, construccion_dias, huevos, incubacion_dias, pollo_dias, dependencia_dias, exito_por_intento, incubacion_ritmo {enfriar_h, calentar_h}, frio_nido_C, aislamiento_nido, reserva_torpor_criando, ceba_proteina_h, descanso_entre_nidos_h, escala_juvenil, supervivencia_anual {macho, hembra}, dominancia, nido_m, huevo_m",
-    "cadaver": "Movil 1.2: {media_h, min_h, max_h} horas de juego que el cuerpo queda en el suelo (exponencial recortada)"
-  },
-
-  "entradas_del_entorno": {
-    "nota": "Lo que cada agente siente del mundo y del jugador en cada decisión (fauna.js: sentir). Es lo que permite montar simulaciones: cambiar el mundo cambia la conducta.",
-    "amenaza": "distancia al jugador, ajustada por agachado/corriendo/quieto, audacia y confianza ganada",
-    "temperatura": "por bioma, altitud y hora (mundo.temperatura)",
-    "ritmo": "hora del día (crepuscular, diurno, nocturno)",
-    "dist_manada / dist_casa": "cohesión de la manada y ámbito hogareño",
-    "recursos_recordados": "agua (orilla desde la que se puede beber), comida (con valor), sombra (bajo copa de árbol)",
-    "colibri": "adipostato (déficit de grasa para la noche), mejor_flor (U = recarga estimada × calidad / (1 + coste × distancia)), intruso en territorio, hembra cerca",
-    "golpe_del_jugador": "golpear a un animal no lo caza: lo asusta o, si se cumplen las condiciones de DEFENDER, lo hace encarar y embestir (ver calibraciones)",
-    "efectos_en_el_mundo": "el pecarí convierte pasto en tierra al hozar, crea tierra arcillosa al revolcarse, se come nopal y biznaga (rebrotan); el colibrí vacía el néctar de las flores (se recarga en 6 h). Todo queda en el guardado del mundo."
-  },
-
-  "presupuesto_movil": {
-    "agentes": "tope global 40 pecaríes de collar, 20 de labios blancos (una manada a la vez) y 16 colibríes de las tres especies juntas (grupo 'colibri', incluidos los volantones); desaparecen a más de 150 bloques",
-    "vida_movil": "Movil 1.2: máx. 12 cadáveres y 3 nidos a la vez; un nido se dibuja solo a menos de 60 bloques (taza de 5 cajas + 1 por huevo o pollo); los cadáveres van en la misma llamada de dibujo que la fauna viva",
-    "follaje": "Movil 1.2: las esquinas expuestas de las hojas se desplazan hasta ±0.2 bloques con un hash de su posición en el mundo, solo si las 8 celdas que comparten esa esquina son hoja o aire (las caras vecinas quedan pegadas, sin huecos). Se hace al mallar el chunk: 0 triángulos y 0 trabajo extra por cuadro.",
-    "lod": "a más de 56 bloques del jugador la IA corre a 2 Hz; cerca, cada cuadro",
-    "percepcion": "18 columnas aleatorias por percepción, cada 1.2-2 s, no un barrido completo",
-    "navegacion": "camino recto por defecto; A* sobre columnas (máx. 2500 nodos) solo cuando el recto falla por progreso (8 s sin acercarse medio bloque)",
-    "dibujo": "toda la fauna en una sola llamada de dibujo por cuadro (cajas transformadas en CPU)"
-  },
-
-  "calibraciones_hechas_en_runtime": [
-    {
-      "tema": "Torpor del colibrí: umbral del adipostato",
-      "antes": "umbral_profundo 0.35 (ESTIMADO en 21_COLIBRI_IA)",
-      "problema": "simulación de 24 h: ~97 % de la noche en torpor superficial y ~0 % profundo",
-      "cambio": "umbral 0.05 escalado por masa + histéresis (del torpor profundo no se sube al superficial: se sale a normotermia cuando el déficit llega a 0) + el recalentamiento de madrugada es un compromiso (el ave despierta no vuelve a entrar salvo déficit > 3 × umbral)",
-      "resultado": "48 h, 3 semillas, 9 aves: profundo 42-63 % de la noche (medido ~49 %), normotermia 37-58 %, superficial ~0 % (medido ~5 %)",
-      "recomendacion": "actualizar 21_COLIBRI_IA con esta regla si se confirma en el simulador nativo"
-    },
-    {
-      "tema": "Cambio de combustible del colibrí",
-      "cambio": "comiendo (menos de 0.4 h desde el último néctar) quema azúcar; en ayuno quema grasa primero (MEDIDO: paso de azúcar recién ingerido a lípidos endógenos en 20-30 min)"
-    },
-    {
-      "tema": "Agua del pecarí",
-      "problema": "manadas en mesetas sin agua morían de sed: la percepción local nunca encontraba agua",
-      "cambio": "hábitat: una manada solo aparece si en ±64 bloques hay agua o suculentas; el ámbito queda anclado a ese aguaje o nopalera y la manada vuelve a él con sed; se recuerda la ORILLA y no el agua; sin agua conocida se buscan alimentos jugosos (nopal 87 % agua)",
-      "resultado": "48 h, 4 semillas: de decenas de muertes por sed a 0-1 por semilla"
-    },
-    {
-      "tema": "Nopal bajo forrajeo",
-      "cambio": "prob_consumir 0.25: el pecarí come pencas y solo 1 de cada 4 mordidas acaba con el bloque (INFERIDO: la nopalera persiste bajo forrajeo)"
-    },
-    {
-      "tema": "DEFENDER del pecarí (v1.1)",
-      "regla": "Al ser golpeado, un adulto defiende si hay una cría de su manada a 8 bloques, si está acorralado (salida libre en una o ninguna de 4 direcciones a 2.5 bloques) o si su audacia es >= 0.78; si no, huye. Los compañeros a 12 bloques lo ven: los adultos acuden si él defiende, las crías siempre huyen. Defender dura 10 s: encara al agresor y se planta a 1.6 bloques; si lo alcanza (1.9 bloques) embiste: 6 + 6 × escala de vida, cada 1.2 s.",
-      "origen": "Mismas reglas y cifras que el juego de PC (src/fauna/PecariMundo.h recibirDano, estaAcorralado, alarmarManada; PecariEntidad.h PecariAmenaza; daño en main.cpp). Condición de 11_PECARI_IA: 'solo si hay crías cerca Y la huida está bloqueada'; el juego usa O y añade la audacia: es una elección de diseño, no un dato.",
-      "confianza": "INFERIDO (defensa cooperativa en torno a las crías: documentada en 14_PECARI_INVESTIGACION_2026); EXTRAPOLADO (que los adultos acudan: el mobbing coordinado no está documentado en Dicotyles tajacu); ESTIMADO-MOVIL (duración 10 s, daño)",
-      "verificacion": "?prueba=1&superv=1&modo=supervivencia: adulto tímido solo en campo abierto huye; con cría cerca defiende; la cría huye; 4 s de embestidas quitan 48 de vida (4 × 12)"
-    },
-    {
-      "tema": "Memoria con valor",
-      "cambio": "ningún tipo ocupa más de la mitad de la memoria; dentro del tipo se olvida lo que menos vale (preferencia + agua del alimento) y luego lo más viejo; un lugar inalcanzable queda vetado 6 h"
-    },
-    {
-      "tema": "⭐ Vida del colibrí: escala de tiempo (Movil 1.2)",
-      "regla": "factor_demografico_movil 24: 1 hora de juego (60 s reales) = 1 día del ave. Así un nido completo (6 d construcción + 17 d incubación + 21-26 d pollos) dura ~45 h de juego (~45 min de juego real) y se puede ver. El PC usa 8 (FACTOR_DEMOGRAFICO en Colibri.h) porque el jugador pasa más tiempo; en el teléfono las partidas son cortas y la fauna no se guarda.",
-      "confianza": "ESTIMADO-MOVIL (la escala); las duraciones en días son MEDIDO (60_, 61_, 21_)"
-    },
-    {
-      "tema": "⭐ Nido: ritmo de incubación (Movil 1.2)",
-      "regla": "'frío' del nido sube con la madre fuera (1 en enfriar_h) y baja con ella encima (0 en calentar_h); INCUBAR gana cuando el frío pasa de ~0.45 y termina con el nido templado. Proporción en el nido = calentar/(enfriar+calentar) = 0.9/1.5 → ~60 % de las horas de día (MEDIDO, 21_). De noche duerme encima del nido; de día descansar no cuenta como incubar.",
-      "antes": "0.3/0.45 h y la hembra descansaba de día en el nido: ~90 % del día encima; al quitarlo, con 18 s fuera ya se enfriaba la mitad de los nidos",
-      "cambio": "0.6/0.9 h (misma proporción, el doble de margen) y PERCHAR de día lejos del nido",
-      "resultado": "?sim=2880-4320&pareja=colibri|berilo, 15 semillas: madre en el nido 0.55-0.67 de las horas de día (meta 0.60); fracasos sobre todo por depredación (la tasa diaria calibrada a 0.26 de éxito por intento, Núñez-Rosas et al. 2021), alguno por la madre en torpor profundo bajo 10 °C (regla del PC); ya ninguno por abandono breve; volantones en 3 de 15 corridas de 48-72 h",
-      "confianza": "MEDIDO (60 %, éxito 0.26); DERIVADO (tasas); ESTIMADO-MOVIL (margen)"
-    },
-    {
-      "tema": "⭐ Muerte y cadáver (Movil 1.2)",
-      "regla": "Colibrí: muere sin reservas (o de frío si de noche está bajo 8 °C), de 'causas naturales' solo lejos del jugador (supervivencia anual MEDIDA del PC repartida por hora: -ln(s)/365 por día del ave) y si el jugador lo golpea en torpor (despierto huye: ESTIMADO-MOVIL). Deja cadáver tumbado 12-72 h de juego (exponencial, media 24 h). Pecarí: cadáver 90 s reales como VIDA_CADAVER de PecariMundo.h.",
-      "confianza": "MEDIDO (supervivencia 0.30/0.43); ESTIMADO (duración del cadáver)"
-    },
-    {
-      "tema": "⭐ Pecarí de labios blancos (Movil 1.2)",
-      "regla": "Mismo motor que el de collar. Manada 12-20 (PC 18-30: ESTIMADO-MOVIL), solo bosque, región de 384 bloques con 35 % de probabilidad (PC), tope 20. Audacia +0.12 sobre el de collar (PC). Defensa en grupo: con 3 adultos de su manada cerca encara (ficha: 'en grupo ahuyenta al jaguar'; en el PC el dato existe pero aún no se usa).",
-      "verificacion": "?prueba=1&superv=1&modo=supervivencia: labiosSoloHuye true, labiosGrupoDefiende true (y las reglas del de collar siguen igual)"
-    }
-  ],
-
-  "verificacion": {
-    "como": "jugar/index.html?prueba=1&sim=2880&semilla=<texto> simula 48 h de juego sin dibujar y deja en #prueba un JSON con conductas, reparto de torpor, trazas y registro de muertes. ?ver=1 pone un pecarí y un colibrí frente a la cámara para revisar los modelos. Movil 1.2: ?ver=2 añade el pecarí de labios blancos, el garganta rubí, el berilo, un nido con huevos, una hembra en torpor y un cadáver (&vista=suelo mira hacia abajo); &pareja=<id> en ?sim suelta un macho y una hembra junto al jugador para ejercitar el nido; la salida trae 'vida' (nidos por etapa, horas de día con la madre en el nido, volantones, fracasos y muertes por causa, cadáveres). ?superv=1 prueba también la defensa en grupo del de labios blancos y que el colibrí en torpor muera al golpearlo.",
-    "panel_en_juego": "botón del ojo: necesidades, pesos de cada comportamiento y reparto de torpor acumulado contra la meta medida"
-  },
-
-  "como_agregar_una_especie": [
-    "1. Documentarla aquí primero (biología + IA + trazabilidad), como el pecarí y el colibrí.",
-    "2. Copiar jugar/ia/pecari.json (terrestre) o colibri.json (vuelo) a jugar/ia/<id>.json y traducir valores, cada uno con origen y confianza.",
-    "3. Usar solo acciones del catálogo existente (fauna.js: ACCIONES_TIERRA / ACCIONES_VUELO); si hace falta una nueva, que sea genérica.",
-    "4. Agregar <id> a la lista de especies que carga main.js y el archivo a ARCHIVOS en jugar/sw.js (y subir VERSION).",
-    "5. Correr ?prueba=1&sim=2880 con varias semillas y anotar el resultado en este documento."
-  ],
-
-  "pendientes": [
-    "Colibrí: depredador aéreo; estaciones y migración (el teléfono no tiene calendario: el garganta rubí está todo el año y nadie anida por temporada); cortejo antes del nido (hoy basta un macho cerca)",
-    "Colibrí: los nidos y la fauna no se guardan con el mundo (igual que antes): al volver a cargar la población se rehace",
-    "Pecarí: crías que nacen (hoy solo estructura de edades), depredadores (puma, jaguar, coyote), caza (el cadáver ya está en Movil 1.2)",
-    "Pecarí de labios blancos: dieta frugívora (el juego no tiene frutos en el suelo; hoy hoza más), recorrido diario de ~10 km",
-    "Llevar las calibraciones de arriba al motor nativo (src/fauna) y al simulador"
-  ]
+    "documento":  "30_RUNTIME_WEB_MOVIL",
+    "version":  "1.3.0",
+    "fecha":  "2026-12-23",
+    "cambios_1_2":  "⭐ Movil 1.2 (PEDIDO: \u0027actualiza la app y la pagina web\u0027 — \u0027PC y teléfono\u0027): colibríes con vida (duermen quietos en su percha, mueren y dejan cadáver un rato, la hembra hace nido, incuba y cría), dos colibríes nuevos (garganta rubí y berilo), pecarí de labios blancos, colores de los dos pecaríes tomados de los atlas del PC y follaje que no se ve como cubos. Todo con JSON nuevos y campos genéricos: el motor sigue sin código por especie.",
+    "proposito":  "Describe cómo las IA de este simulador corren en la versión para teléfono y navegador (carpeta jugar/ del repositorio, servida en /jugar/ de la página). Las especies del simulador se traducen a un archivo de runtime por especie (jugar/ia/\u003cid\u003e.json) que el motor web lee sin código específico de especie: una especie nueva es un JSON nuevo.",
+    "relacion_con_el_simulador":  {
+                                      "fuente_de_verdad":  "Los JSON de este directorio (Mamiferos/, 20-22 colibrí) siguen siendo la referencia científica. jugar/ia/*.json es una TRADUCCIÓN para tiempo real: cada valor declara su origen y su confianza (MEDIDO, DERIVADO, INFERIDO, ESTIMADO, AUSENTE), igual que aquí.",
+                                      "etiqueta_nueva":  "ESTIMADO-MOVIL: valor ajustado solo por jugabilidad o presupuesto del teléfono (p. ej. velocidad de huida tope 9 bloques/s, escala visual del colibrí 1.6). Nunca se usa para afirmar biología.",
+                                      "archivos":  {
+                                                       "jugar/ia/pecari.json":  "Dicotyles tajacu, desde Mamiferos/ (arquitectura 01 + ficha del pecarí)",
+                                                       "jugar/ia/colibri.json":  "Cynanthus latirostris, desde 20_COLIBRI_BIOLOGIA, 21_COLIBRI_IA y 22_COLIBRI_TRAZABILIDAD; vida (nido) desde 21_ \u0027vida\u0027, 60_ y 61_",
+                                                       "jugar/ia/pecari_labios.json":  "Tayassu pecari (Movil 1.2), desde Mamiferos/Pecaris/15_, 16_ y 18_TAYASSU y src/fauna/PecariEspecies.h; colores del atlas pecari_labios_blancos_atlas.png",
+                                                       "jugar/ia/colibri_garganta_rubi.json":  "Archilochus colubris (Movil 1.2), desde src/fauna/ColibriGargantaRubi.h y su atlas; no anida en México",
+                                                       "jugar/ia/colibri_berilo.json":  "Saucerottia beryllina (Movil 1.2), desde src/fauna/ColibriBerilo.h y su atlas; anida, el más dominante"
+                                                   }
+                                  },
+    "esquema_especie_runtime":  {
+                                    "id":  "texto corto, nombre del archivo",
+                                    "nombre / cientifico":  "para HUD y panel de observación",
+                                    "locomocion":  "terrestre | vuelo (elige el catálogo de acciones genéricas)",
+                                    "individuo":  "variación entre individuos: masa (media, sd, min, max), audacia o agresividad, eficiencia digestiva/metabólica, proporción de sexos",
+                                    "cuerpo":  "partes como cajas en metros [cx, cy, cz, hx, hy, hz] con pivote, canal de animación (paso, cabeza, alas, cola, cresta) y color; escala_visual. 1 bloque = 0.60 m (LADO_BLOQUE_M del motor nativo)",
+                                    "velocidades_bloques_s":  "caminar, trote, huida...",
+                                    "sentidos":  "detección en bloques y factores (agachado, corriendo, quieto) o radio de flores",
+                                    "necesidades | energia":  "terrestre: hambre, sed, fatiga, contacto social, estrés con tasas por hora; vuelo: depósitos de azúcar, grasa y proteína y regímenes metabólicos",
+                                    "dieta":  "por bloque: efecto en hambre/sed, si consume, prob_consumir, rebrote_h, preferencia, transformación del terreno (hozar)",
+                                    "comportamientos":  "lista con rank (prioridad) y consideraciones {entrada, curva}; curvas: lineal, cuadratica, logistica, gaussiana, umbral, constante, inversa; puntuación IAUS con compensación",
+                                    "seleccion":  "umbral_rank, inercia, intervalo de decisión; un comportamiento con puntuación \u003e= 0.6 en rank urgente interrumpe",
+                                    "memoria":  "capacidad, olvido_h, tipos (agua, comida, sombra, flores)",
+                                    "aparicion":  "biomas con peso, tamaño de región, probabilidad, tope global en teléfono. Movil 1.2: \u0027grupo\u0027 + \u0027tope_grupo_movil\u0027 + \u0027abundancia\u0027 (especies del mismo grupo comparten regiones y tope; en cada región se elige UNA especie con peso bioma × abundancia) y \u0027sal\u0027 (semilla propia de la especie, para que agregar una especie no mueva las demás)",
+                                    "interaccion_jugador":  "amenaza percibida, confianza por alimentación, avisos",
+                                    "cuerpo.escala_sexo":  "Movil 1.2: escala por sexo (hembra/macho) sobre escala_visual (rubí hembra 1.04, berilo hembra 0.97: MEDIDO en las tablas del PC)",
+                                    "defensa":  "Movil 1.2, terrestre: {en_grupo, adultos_minimos}. Al ser golpeado, además de las reglas de DEFENDER, encara si hay al menos N adultos de su manada a 12 bloques (pecarí de labios blancos: 3)",
+                                    "vida":  "Movil 1.2, vuelo: factor_demografico_movil, anida, construccion_dias, huevos, incubacion_dias, pollo_dias, dependencia_dias, exito_por_intento, incubacion_ritmo {enfriar_h, calentar_h}, frio_nido_C, aislamiento_nido, reserva_torpor_criando, ceba_proteina_h, descanso_entre_nidos_h, escala_juvenil, supervivencia_anual {macho, hembra}, dominancia, nido_m, huevo_m",
+                                    "cadaver":  "Movil 1.2: {media_h, min_h, max_h} horas de juego que el cuerpo queda en el suelo (exponencial recortada)"
+                                },
+    "entradas_del_entorno":  {
+                                 "nota":  "Lo que cada agente siente del mundo y del jugador en cada decisión (fauna.js: sentir). Es lo que permite montar simulaciones: cambiar el mundo cambia la conducta.",
+                                 "amenaza":  "distancia al jugador, ajustada por agachado/corriendo/quieto, audacia y confianza ganada",
+                                 "temperatura":  "por bioma, altitud y hora (mundo.temperatura)",
+                                 "ritmo":  "hora del día (crepuscular, diurno, nocturno)",
+                                 "dist_manada / dist_casa":  "cohesión de la manada y ámbito hogareño",
+                                 "recursos_recordados":  "agua (orilla desde la que se puede beber), comida (con valor), sombra (bajo copa de árbol)",
+                                 "colibri":  "adipostato (déficit de grasa para la noche), mejor_flor (U = recarga estimada × calidad / (1 + coste × distancia)), intruso en territorio, hembra cerca",
+                                 "golpe_del_jugador":  "golpear a un animal no lo caza: lo asusta o, si se cumplen las condiciones de DEFENDER, lo hace encarar y embestir (ver calibraciones)",
+                                 "efectos_en_el_mundo":  "el pecarí convierte pasto en tierra al hozar, crea tierra arcillosa al revolcarse, se come nopal y biznaga (rebrotan); el colibrí vacía el néctar de las flores (se recarga en 6 h). Todo queda en el guardado del mundo."
+                             },
+    "presupuesto_movil":  {
+                              "agentes":  "tope global 40 pecaríes de collar, 20 de labios blancos (una manada a la vez) y 16 colibríes de las tres especies juntas (grupo \u0027colibri\u0027, incluidos los volantones); desaparecen a más de 150 bloques",
+                              "vida_movil":  "Movil 1.2: máx. 12 cadáveres y 3 nidos a la vez; un nido se dibuja solo a menos de 60 bloques (taza de 5 cajas + 1 por huevo o pollo); los cadáveres van en la misma llamada de dibujo que la fauna viva",
+                              "follaje":  "Movil 1.2: las esquinas expuestas de las hojas se desplazan hasta ±0.2 bloques con un hash de su posición en el mundo, solo si las 8 celdas que comparten esa esquina son hoja o aire (las caras vecinas quedan pegadas, sin huecos). Se hace al mallar el chunk: 0 triángulos y 0 trabajo extra por cuadro.",
+                              "lod":  "a más de 56 bloques del jugador la IA corre a 2 Hz; cerca, cada cuadro",
+                              "percepcion":  "18 columnas aleatorias por percepción, cada 1.2-2 s, no un barrido completo",
+                              "navegacion":  "camino recto por defecto; A* sobre columnas (máx. 2500 nodos) solo cuando el recto falla por progreso (8 s sin acercarse medio bloque)",
+                              "dibujo":  "toda la fauna en una sola llamada de dibujo por cuadro (cajas transformadas en CPU)",
+                              "mundo_1_3":  "Cristales y flora se ponen al generar el chunk (0 trabajo por cuadro). Agua que corre: \u003c= 48 celdas x 5 pasos/s. Clima: 1 llamada de partículas, nubes en el shader del cielo (3 octavas; render.calidadNubes 2 o 0 para gama baja). Mano: 1 llamada, \u003c= 36 triángulos. Atlas: 1 TEXTURE_2D_ARRAY de 157 capas 64x64 con mipmaps (~3.4 MB de VRAM)."
+                          },
+    "calibraciones_hechas_en_runtime":  [
+                                            {
+                                                "tema":  "Torpor del colibrí: umbral del adipostato",
+                                                "antes":  "umbral_profundo 0.35 (ESTIMADO en 21_COLIBRI_IA)",
+                                                "problema":  "simulación de 24 h: ~97 % de la noche en torpor superficial y ~0 % profundo",
+                                                "cambio":  "umbral 0.05 escalado por masa + histéresis (del torpor profundo no se sube al superficial: se sale a normotermia cuando el déficit llega a 0) + el recalentamiento de madrugada es un compromiso (el ave despierta no vuelve a entrar salvo déficit \u003e 3 × umbral)",
+                                                "resultado":  "48 h, 3 semillas, 9 aves: profundo 42-63 % de la noche (medido ~49 %), normotermia 37-58 %, superficial ~0 % (medido ~5 %)",
+                                                "recomendacion":  "actualizar 21_COLIBRI_IA con esta regla si se confirma en el simulador nativo"
+                                            },
+                                            {
+                                                "tema":  "Cambio de combustible del colibrí",
+                                                "cambio":  "comiendo (menos de 0.4 h desde el último néctar) quema azúcar; en ayuno quema grasa primero (MEDIDO: paso de azúcar recién ingerido a lípidos endógenos en 20-30 min)"
+                                            },
+                                            {
+                                                "tema":  "Agua del pecarí",
+                                                "problema":  "manadas en mesetas sin agua morían de sed: la percepción local nunca encontraba agua",
+                                                "cambio":  "hábitat: una manada solo aparece si en ±64 bloques hay agua o suculentas; el ámbito queda anclado a ese aguaje o nopalera y la manada vuelve a él con sed; se recuerda la ORILLA y no el agua; sin agua conocida se buscan alimentos jugosos (nopal 87 % agua)",
+                                                "resultado":  "48 h, 4 semillas: de decenas de muertes por sed a 0-1 por semilla"
+                                            },
+                                            {
+                                                "tema":  "Nopal bajo forrajeo",
+                                                "cambio":  "prob_consumir 0.25: el pecarí come pencas y solo 1 de cada 4 mordidas acaba con el bloque (INFERIDO: la nopalera persiste bajo forrajeo)"
+                                            },
+                                            {
+                                                "tema":  "DEFENDER del pecarí (v1.1)",
+                                                "regla":  "Al ser golpeado, un adulto defiende si hay una cría de su manada a 8 bloques, si está acorralado (salida libre en una o ninguna de 4 direcciones a 2.5 bloques) o si su audacia es \u003e= 0.78; si no, huye. Los compañeros a 12 bloques lo ven: los adultos acuden si él defiende, las crías siempre huyen. Defender dura 10 s: encara al agresor y se planta a 1.6 bloques; si lo alcanza (1.9 bloques) embiste: 6 + 6 × escala de vida, cada 1.2 s.",
+                                                "origen":  "Mismas reglas y cifras que el juego de PC (src/fauna/PecariMundo.h recibirDano, estaAcorralado, alarmarManada; PecariEntidad.h PecariAmenaza; daño en main.cpp). Condición de 11_PECARI_IA: \u0027solo si hay crías cerca Y la huida está bloqueada\u0027; el juego usa O y añade la audacia: es una elección de diseño, no un dato.",
+                                                "confianza":  "INFERIDO (defensa cooperativa en torno a las crías: documentada en 14_PECARI_INVESTIGACION_2026); EXTRAPOLADO (que los adultos acudan: el mobbing coordinado no está documentado en Dicotyles tajacu); ESTIMADO-MOVIL (duración 10 s, daño)",
+                                                "verificacion":  "?prueba=1\u0026superv=1\u0026modo=supervivencia: adulto tímido solo en campo abierto huye; con cría cerca defiende; la cría huye; 4 s de embestidas quitan 48 de vida (4 × 12)"
+                                            },
+                                            {
+                                                "tema":  "Memoria con valor",
+                                                "cambio":  "ningún tipo ocupa más de la mitad de la memoria; dentro del tipo se olvida lo que menos vale (preferencia + agua del alimento) y luego lo más viejo; un lugar inalcanzable queda vetado 6 h"
+                                            },
+                                            {
+                                                "tema":  "⭐ Vida del colibrí: escala de tiempo (Movil 1.2)",
+                                                "regla":  "factor_demografico_movil 24: 1 hora de juego (60 s reales) = 1 día del ave. Así un nido completo (6 d construcción + 17 d incubación + 21-26 d pollos) dura ~45 h de juego (~45 min de juego real) y se puede ver. El PC usa 8 (FACTOR_DEMOGRAFICO en Colibri.h) porque el jugador pasa más tiempo; en el teléfono las partidas son cortas y la fauna no se guarda.",
+                                                "confianza":  "ESTIMADO-MOVIL (la escala); las duraciones en días son MEDIDO (60_, 61_, 21_)"
+                                            },
+                                            {
+                                                "tema":  "⭐ Nido: ritmo de incubación (Movil 1.2)",
+                                                "regla":  "\u0027frío\u0027 del nido sube con la madre fuera (1 en enfriar_h) y baja con ella encima (0 en calentar_h); INCUBAR gana cuando el frío pasa de ~0.45 y termina con el nido templado. Proporción en el nido = calentar/(enfriar+calentar) = 0.9/1.5 → ~60 % de las horas de día (MEDIDO, 21_). De noche duerme encima del nido; de día descansar no cuenta como incubar.",
+                                                "antes":  "0.3/0.45 h y la hembra descansaba de día en el nido: ~90 % del día encima; al quitarlo, con 18 s fuera ya se enfriaba la mitad de los nidos",
+                                                "cambio":  "0.6/0.9 h (misma proporción, el doble de margen) y PERCHAR de día lejos del nido",
+                                                "resultado":  "?sim=2880-4320\u0026pareja=colibri|berilo, 15 semillas: madre en el nido 0.55-0.67 de las horas de día (meta 0.60); fracasos sobre todo por depredación (la tasa diaria calibrada a 0.26 de éxito por intento, Núñez-Rosas et al. 2021), alguno por la madre en torpor profundo bajo 10 °C (regla del PC); ya ninguno por abandono breve; volantones en 3 de 15 corridas de 48-72 h",
+                                                "confianza":  "MEDIDO (60 %, éxito 0.26); DERIVADO (tasas); ESTIMADO-MOVIL (margen)"
+                                            },
+                                            {
+                                                "tema":  "⭐ Muerte y cadáver (Movil 1.2)",
+                                                "regla":  "Colibrí: muere sin reservas (o de frío si de noche está bajo 8 °C), de \u0027causas naturales\u0027 solo lejos del jugador (supervivencia anual MEDIDA del PC repartida por hora: -ln(s)/365 por día del ave) y si el jugador lo golpea en torpor (despierto huye: ESTIMADO-MOVIL). Deja cadáver tumbado 12-72 h de juego (exponencial, media 24 h). Pecarí: cadáver 90 s reales como VIDA_CADAVER de PecariMundo.h.",
+                                                "confianza":  "MEDIDO (supervivencia 0.30/0.43); ESTIMADO (duración del cadáver)"
+                                            },
+                                            {
+                                                "tema":  "⭐ Pecarí de labios blancos (Movil 1.2)",
+                                                "regla":  "Mismo motor que el de collar. Manada 12-20 (PC 18-30: ESTIMADO-MOVIL), solo bosque, región de 384 bloques con 35 % de probabilidad (PC), tope 20. Audacia +0.12 sobre el de collar (PC). Defensa en grupo: con 3 adultos de su manada cerca encara (ficha: \u0027en grupo ahuyenta al jaguar\u0027; en el PC el dato existe pero aún no se usa).",
+                                                "verificacion":  "?prueba=1\u0026superv=1\u0026modo=supervivencia: labiosSoloHuye true, labiosGrupoDefiende true (y las reglas del de collar siguen igual)"
+                                            }
+                                        ],
+    "verificacion":  {
+                         "como":  "jugar/index.html?prueba=1\u0026sim=2880\u0026semilla=\u003ctexto\u003e simula 48 h de juego sin dibujar y deja en #prueba un JSON con conductas, reparto de torpor, trazas y registro de muertes. ?ver=1 pone un pecarí y un colibrí frente a la cámara para revisar los modelos. Movil 1.2: ?ver=2 añade el pecarí de labios blancos, el garganta rubí, el berilo, un nido con huevos, una hembra en torpor y un cadáver (\u0026vista=suelo mira hacia abajo); \u0026pareja=\u003cid\u003e en ?sim suelta un macho y una hembra junto al jugador para ejercitar el nido; la salida trae \u0027vida\u0027 (nidos por etapa, horas de día con la madre en el nido, volantones, fracasos y muertes por causa, cadáveres). ?superv=1 prueba también la defensa en grupo del de labios blancos y que el colibrí en torpor muera al golpearlo.",
+                         "panel_en_juego":  "botón del ojo: necesidades, pesos de cada comportamiento y reparto de torpor acumulado contra la meta medida",
+                         "movil_1_3":  "Edge headless + SwiftShader en localhost: ?prueba=1 LISTO sin #error (gen 2 y \u0026gen=1); ?superv=1 igual que 1.2 en lo que no cambió y con pruebas nuevas de nado, aire, resistencia y lava; ?sim=720\u0026gen=1 idéntico a 1.2; hash del terreno gen 1 idéntico a 1.2; \u0026ir=VOLCAN|MATORRAL|SELVA_SECA empieza en ese bioma y \u0026censo=1 cuenta los bloques nuevos; \u0026horno=1 prueba combustible y calor; \u0026flujo=1 el agua; \u0026galeria=\u003cid\u003e pone 24 bloques en fila. No medido: FPS en un teléfono real."
+                     },
+    "como_agregar_una_especie":  [
+                                     "1. Documentarla aquí primero (biología + IA + trazabilidad), como el pecarí y el colibrí.",
+                                     "2. Copiar jugar/ia/pecari.json (terrestre) o colibri.json (vuelo) a jugar/ia/\u003cid\u003e.json y traducir valores, cada uno con origen y confianza.",
+                                     "3. Usar solo acciones del catálogo existente (fauna.js: ACCIONES_TIERRA / ACCIONES_VUELO); si hace falta una nueva, que sea genérica.",
+                                     "4. Agregar \u003cid\u003e a la lista de especies que carga main.js y el archivo a ARCHIVOS en jugar/sw.js (y subir VERSION).",
+                                     "5. Correr ?prueba=1\u0026sim=2880 con varias semillas y anotar el resultado en este documento."
+                                 ],
+    "pendientes":  [
+                       "Colibrí: depredador aéreo; estaciones y migración (el teléfono no tiene calendario: el garganta rubí está todo el año y nadie anida por temporada); cortejo antes del nido (hoy basta un macho cerca)",
+                       "Colibrí: los nidos y la fauna no se guardan con el mundo (igual que antes): al volver a cargar la población se rehace",
+                       "Pecarí: crías que nacen (hoy solo estructura de edades), depredadores (puma, jaguar, coyote), caza (el cadáver ya está en Movil 1.2)",
+                       "Pecarí de labios blancos: dieta frugívora (el juego no tiene frutos en el suelo; hoy hoza más), recorrido diario de ~10 km",
+                       "Llevar las calibraciones de arriba al motor nativo (src/fauna) y al simulador",
+                       "Modelos texturizados de pecarí y colibrí con el atlas del PC (hoy cajas de color)",
+                       "Horno con tiempo de cocción real y casillas (hoy instantáneo desde la lista)",
+                       "Agua que se seca (el PC conserva el volumen; aquí el agua derramada se queda)",
+                       "FPS en un Android de gama media real con gen 2 y clima"
+                   ],
+    "cambios_1_3":  {
+                        "pedido":  "⭐ Movil 1.3 (PEDIDO: \"añade todos los sistemas originales de la version de Computadora, adaptarlas para que funcionan igual pero en telefono y añade los modelos 3D, sistemas mejores y todos los bloques, minerales y atmosfera\")",
+                        "bloques":  "157 capas de textura del paquete del PC en tres hojas (atlas.png 64 capas, atlas_b.png 14 con alfa, atlas_c.jpg 79 opacas; js/capas.js lo genera tools/generar_atlas_movil13.ps1). 146 bloques (1.2 tenía 38): 10 maderas nuevas (ocote chino, patula, piñonero, de las alturas, pseudostrobus, mezquite, granadillo, Campeche, palo verde, guayacán: tronco, hojas y tablones), 14 agaves (roseta y tallo por especie), 17 cristales minerales (Minerales.h: modelo, agarre a la roca, 1-10 piezas con el reparto 18/17/15/12/10/8/7/6/4/3 %), basalto, lava (luz propia), obsidiana, granizo, vidrio, coral, algas, tunas, horno de barro (apagado/encendido), mesa de refinería, 7 niveles de agua y 27 objetos (herramientas, lingotes, materiales). Ids de 1.2 sin cambiar.",
+                        "mundo":  "Generador versionado: los mundos guardados de 1.2 (sin meta.gen) se generan con gen 1, idénticos (hash de 81 chunks igual a 1.2: abb82a4c). Mundos nuevos gen 2: volcanes (celda 640, 35 %, R 40-60, cráter con lava, basalto, obsidiana), ríos y lagos, 3 biomas nuevos (Matorral, Selva seca, Volcán), lagos de lava en cuevas hondas, cristales por hondura y terreno (abundancia del PC; densidad POR_CARA 0.0018 x3 ESTIMADO-MOVIL), flora por bioma (agaves del mezcal en el matorral, henequén y sisal en la selva seca, piñonar, ocotales por altitud, mezquite y palo verde, coral y algas en el mar templado).",
+                        "agua":  "Agua que corre por niveles (fuente 8, cae con 7, se extiende nivel-1): cola de celdas apuntadas por set(), 48 celdas por paso, 5 pasos/s (ESTIMADO-MOVIL); ningún barrido del mundo. ?flujo=1 lo prueba (zanja de 6 desde la orilla: niveles 7,6,5,4,3,2).",
+                        "recetas":  "71 recetas: las del PC (patrones 3x3 de main.cpp en lista) y el horno de barro de Horno.h (calor bajo/medio/alto, segundos de fuego por combustible y por receta, fuego que sobra se queda). Herramientas aceleran el romper de su tipo (piedra x2, cobre x3, hierro x4.5 ESTIMADO-MOVIL). La grava suelta pedernal 15 % (INFERIDO).",
+                        "atmosfera":  "js/clima.js: Clima.h portado (13 tiempos, regiones de 640 bloques, rayos), nubes procedurales, fase lunar, niebla por clima, lluvia/granizo/nieve en una llamada de dibujo (600 gotas táctil / 1200 PC, ESTIMADO-MOVIL). ?clima=\u003cnombre\u003e lo fuerza.",
+                        "jugador":  "barras.js = Barras.h (vida, resistencia entrenable, energía máx 80..150, AIRE 0..100 por hondura, altura y roca encima; lava, fuego, frío y calor). jugador.js: agua del PC (inmersión, flotar, nadar con doble toque adelante o botón », bucear mirando abajo/arriba, salir por la orilla).",
+                        "modelos":  "Objeto en la mano en primera persona (cubo texturizado o tarjeta recortada) y brazo con balanceo al andar y brazada al nadar: máx. 18 quads en 1 llamada. Hojas siguen con las esquinas desplazadas de 1.2 (no cubos lisos). Pecaríes y colibríes: mismos modelos de cajas de 1.2 (AUSENTE: modelos texturizados, ver pendientes).",
+                        "peso_descarga":  "Instalación completa (sw.js ARCHIVOS): 1.2 = 1 243 448 B; 1.3 = 1 770 222 B (+527 KB: +389 KB de atlas, +138 KB de código)."
+                    }
 }

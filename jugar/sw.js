@@ -2,14 +2,16 @@
 // despues de la primera visita (la "descarga" de la version Android).
 // Cambiar VERSION en cada publicacion para que los telefonos se actualicen.
 // Movil 1.2 (2026-12-22): especies nuevas (JSON nuevos) y vida de los colibries.
-const VERSION = 'vwm-1.2.0-1';
+// Movil 1.3 (2026-12-23): bloques, minerales, biomas, clima, horno, nado y aire del PC.
+//   Atlas en tres hojas (atlas.png + atlas_b.png con alfa, atlas_c.jpg opaca).
+const VERSION = 'vwm-1.3.0-1';
 const ARCHIVOS = [
-  './', './index.html', './juego.css?v=2', './manifest.webmanifest',
-  './js/main.js?v=3', './js/main.js', './js/bloques.js', './js/ruido.js', './js/mundo.js', './js/malla.js',
+  './', './index.html', './juego.css?v=3', './manifest.webmanifest',
+  './js/main.js?v=4', './js/main.js', './js/bloques.js', './js/capas.js', './js/clima.js', './js/ruido.js', './js/mundo.js', './js/malla.js',
   './js/render.js', './js/jugador.js', './js/controles.js', './js/audio.js', './js/barras.js', './js/recetas.js',
   './js/fauna/ia.js', './js/fauna/cuerpo.js', './js/fauna/fauna.js',
   './ia/pecari.json', './ia/pecari_labios.json', './ia/colibri.json', './ia/colibri_garganta_rubi.json', './ia/colibri_berilo.json',
-  './texturas/atlas.png', './texturas/icono-192.png', './texturas/icono-512.png',
+  './texturas/atlas.png', './texturas/atlas_b.png', './texturas/atlas_c.jpg', './texturas/icono-192.png', './texturas/icono-512.png',
 ];
 
 self.addEventListener('install', ev => {

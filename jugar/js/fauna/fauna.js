@@ -16,13 +16,13 @@
 //     distancia (cerca: cada frame; lejos: 2 Hz) y retirada mas alla de 150.
 // =============================================================================
 
-import { B, BLOQUES, SOLIDO, OPACO, esHoja, esFlor } from '../bloques.js';
+import { B, BLOQUES, SOLIDO, OPACO, FORMA, esHoja, esFlor, esTronco } from '../bloques.js';
 import { NIVEL_MAR, BIOMA } from '../mundo.js';
 import { hash2, mulberry32 } from '../ruido.js';
 import { Cerebro, Memoria, normal } from './ia.js';
 import { GeometriaFauna } from './cuerpo.js';
 
-const NOMBRE_BIOMA_ID = ['OCEANO', 'PLAYA', 'PLANICIE', 'BOSQUE', 'DESIERTO', 'MONTANA'];
+const NOMBRE_BIOMA_ID = ['OCEANO', 'PLAYA', 'PLANICIE', 'BOSQUE', 'DESIERTO', 'MONTANA', 'MATORRAL', 'SELVA_SECA', 'VOLCAN'];   // 1.3: +3 biomas
 const SEG_POR_HORA = 60;            // 1 hora de juego = 60 s reales
 // Defensa del pecari: mismas constantes que src/fauna/PecariEntidad.h
 // (PecariAmenaza). DURACION comprimida a escala jugable, como alli.
@@ -700,14 +700,14 @@ export class Fauna {
         else if (e.dietaPorBloque[id]) a.mem.recordar('comida', x, h, z, horaAbs, { bloque: id, valor: valorComida(e, id) });
         else if (debajo === B.PASTO && rng() < 0.25) a.mem.recordar('comida', x, h - 1, z, horaAbs, { bloque: B.PASTO, valor: valorComida(e, B.PASTO) });
         // sombra: la columna tiene copa de arbol encima del suelo
-        if (esHoja(debajo) || debajo === B.PINO || debajo === B.ENCINO || debajo === B.OYAMEL || debajo === B.OCOTE) {
+        if (esHoja(debajo) || esTronco(debajo)) {   // 1.3: las 14 maderas
           const s = this.suelo(x, z, h - 2);
           if (s != null && s < h - 1) a.mem.recordar('sombra', x, s, z, horaAbs);
         }
       } else {
         if (esFlor(id)) this.recordarFlor(a, x, h, z, id, horaAbs);
         if (esHoja(debajo)) a.mem.recordar('percha', x, h, z, horaAbs);
-        else if (id === B.MAGUEY || id === B.AGAVE_AZUL) a.mem.recordar('percha', x, h + 1, z, horaAbs);
+        else if (FORMA[id] === 'maguey') a.mem.recordar('percha', x, h + 1, z, horaAbs);   // 1.3: los 16 agaves
       }
     }
   }
@@ -1314,7 +1314,7 @@ const ACCIONES_VUELO = {
     }
     const f = a.accion.flor;
     if (!esFlor(m.get(f.x, f.y, f.z))) { a.flores = a.flores.filter(x => x !== f); a.accion.fin = true; return; }
-    const alto = f.id === B.MAGUEY || f.id === B.AGAVE_AZUL ? 1.25 : 0.85;
+    const alto = FORMA[f.id] === 'maguey' ? 1.25 : 0.85;
     const px = f.x + 0.5, py = f.y + alto, pz = f.z + 0.5 + 0.28;
     const d = Math.hypot(px - a.x, py - a.y, pz - a.z);
     if (d > 0.2 && !a.accion.flotando) { a.accion.flotando = false; volarA.call(this, a, px, py, pz, d > 3 ? V.vuelo : V.aproximacion_flor, dt); return; }

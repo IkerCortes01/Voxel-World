@@ -160,7 +160,7 @@
   "memoria": { "capacidad": 8, "olvido_h": 18, "tipos": ["agua", "comida", "sombra"], "origen": "01_ARQUITECTURA memoria de 5-10 lugares con olvido por no revisita", "confianza": "DERIVADO" },
 
   "aparicion": {
-    "biomas": { "DESIERTO": 1.0, "PLANICIE": 1.0, "BOSQUE": 0.9, "MONTANA": 0.25, "PLAYA": 0.15, "OCEANO": 0 },
+    "biomas_1_3_confianza": "INFERIDO (Movil 1.3: matorral, selva seca y volcan son biomas nuevos del telefono; peso por el habitat de la especie: el pecari de collar es de matorral y selva baja, el de labios blancos de selva humeda, los colibries de bordes y matorral)", "biomas": { "DESIERTO": 1.0, "PLANICIE": 1.0, "BOSQUE": 0.9, "MONTANA": 0.25, "PLAYA": 0.15, "OCEANO": 0, "MATORRAL": 1.0, "SELVA_SECA": 1.0, "VOLCAN": 0.1 },
     "region_bloques": 96, "prob_manada_por_region": 0.55,
     "max_global_movil": 40,
     "origen": "11_PECARI_IA poblacion.aparicion_por_bioma: especie abundante y generalista; aparece como MANADA COMPLETA, nunca suelta",

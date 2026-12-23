@@ -13,7 +13,7 @@
     <link rel="manifest" href="manifest.webmanifest">
     <link rel="icon" href="texturas/icono-192.png">
     <link rel="apple-touch-icon" href="texturas/icono-192.png">
-    <link rel="stylesheet" href="juego.css?v=2">
+    <link rel="stylesheet" href="juego.css?v=3">
 </head>
 <body>
     <canvas id="lienzo"></canvas>
@@ -23,12 +23,13 @@
         <div id="capa-tactil"></div>
         <div id="mira" aria-hidden="true"><div id="progreso-romper"></div></div>
         <div id="esquina">
-        <!-- Vida, resistencia y energia (como src/player/Barras.h); aire bajo el agua -->
+        <!-- ⭐ Movil 1.3: vida, resistencia, energia y aire, como src/player/Barras.h -->
         <div id="barras" hidden>
             <div class="barra" id="barra-vida" title="Vida"><span>Vida</span></div>
-            <div class="barra" id="barra-resistencia" title="Resistencia"><span>Resistencia</span></div>
-            <div class="barra" id="barra-energia" title="Energía"><span>Energía</span></div>
-            <div class="barra" id="barra-aire" title="Aire" hidden><span>Aire</span></div>
+            <div class="barra" id="barra-resistencia" title="Resistencia: se entrena corriendo, saltando y nadando"><span>Resistencia</span></div>
+            <div class="barra" id="barra-energia" title="Energía: su máximo crece con la resistencia (80 a 150)"><span>Energía</span></div>
+            <div class="barra" id="barra-aire" title="Aire: baja bajo el agua, en cuevas hondas y en lo alto de la montaña"><span>Aire</span></div>
+            <div id="estado-nado" hidden>Nadando</div>
         </div>
         <pre id="info"></pre>
         </div>
@@ -52,7 +53,8 @@
             <button type="button" class="bt grande" data-boton="romper" title="Romper (mantener)" aria-label="Romper">⛏</button>
             <button type="button" class="bt grande" data-boton="colocar" title="Colocar / dar de comer" aria-label="Colocar">▣</button>
             <button type="button" class="bt grande" data-boton="salto" title="Saltar (Espacio)" aria-label="Saltar">⤒</button>
-            <button type="button" class="bt" data-boton="bajar" title="Agacharse: los animales te notan menos (Shift)" aria-label="Agacharse">⇩</button>
+            <button type="button" class="bt" data-boton="bajar" title="Agacharse: los animales te notan menos (Shift). En el agua, hundirse" aria-label="Agacharse">⇩</button>
+            <button type="button" class="bt" data-boton="correr" id="b-correr" title="Correr / nadar (doble toque de W)" aria-label="Correr o nadar">»</button>
             <button type="button" class="bt solo-creativo" data-boton="volar" id="b-volar" title="Volar (F)" aria-label="Volar">✈</button>
         </div>
     </div>
@@ -157,7 +159,8 @@
             <h2>Cómo se juega</h2>
             <h3>En el teléfono (de lado)</h3>
             <ul>
-                <li><b>Moverte:</b> apoya el pulgar en la mitad izquierda y arrástralo. Llévalo hasta el borde hacia delante para correr.</li>
+                <li><b>Moverte:</b> apoya el pulgar en la mitad izquierda y arrástralo. Para correr llévalo hasta el borde hacia delante, empújalo hacia delante dos veces seguidas o toca <b>»</b>.</li>
+                <li><b>Nadar:</b> en agua honda flotas y chapoteas. Con dos toques hacia delante (o <b>»</b>) nadas rápido y gastas energía como al correr. Mira abajo para bucear y arriba para volver a la superficie; <b>⤒</b> sube, <b>⇩</b> te hunde, y saltando contra la orilla sales del agua.</li>
                 <li><b>Mirar:</b> arrastra el dedo en la mitad derecha.</li>
                 <li><b>Romper:</b> mantén el dedo quieto sobre el bloque, o el botón ⛏.</li>
                 <li><b>Colocar:</b> toque corto, o el botón ▣. Con nopal, biznaga o maguey en la mano, apunta a un pecarí y tócalo para darle de comer.</li>
@@ -165,11 +168,14 @@
                 <li><b>👁 Observar:</b> apunta a un animal para ver qué siente y por qué hace lo que hace.</li>
             </ul>
             <h3>En la computadora</h3>
-            <p>WASD moverse · ratón mirar (clic para capturarlo) · clic izquierdo romper · clic derecho colocar · Espacio saltar · Shift agacharse · Ctrl correr · F volar · E inventario · R observar · 1-9 o rueda objeto · Esc pausa.</p>
+            <p>WASD moverse · ratón mirar (clic para capturarlo) · clic izquierdo romper · clic derecho colocar · Espacio saltar · Shift agacharse (en el agua, hundirse) · W W o Ctrl correr (en el agua, nadar) · F volar · E inventario · R observar · 1-9 o rueda objeto · Esc pausa.</p>
             <h3>Supervivencia</h3>
             <ul>
                 <li><b>Vida:</b> caer más de 3.5 bloques duele; bajo el agua tienes 20 s de aire; un pecarí que se defiende te embiste. Vuelve sola si llevas 8 s sin daño y te queda energía. A cero te desmayas y despiertas donde empezaste, con tus cosas.</li>
-                <li><b>Energía:</b> correr, nadar, saltar y golpear la gastan; estar quieto o agachado la recarga. Si se acaba, no puedes correr hasta recuperarte.</li>
+                <li><b>Energía:</b> correr, nadar, saltar y golpear la gastan; estar quieto o agachado la recarga (y flotar quieto en el agua). Si se acaba, no puedes correr ni nadar hasta recuperarte.</li>
+                <li><b>Resistencia:</b> empieza en 0 y se entrena: 20 saltos seguidos, 1000 bloques corriendo o 400 nadando. Con más resistencia la energía dura más y su máximo sube hasta 150. Si pasas días sin ejercicio, se pierde poco a poco.</li>
+                <li><b>Aire:</b> en tierra está al 100. Bajo el agua baja (más cuanto más hondo) y al acabarse te ahogas; en cuevas hondas y en lo alto de la montaña el aire es fino y te cansas antes.</li>
+                <li><b>Peligros:</b> la lava quema mucho, estar pegado al fuego también, y el frío o el calor extremos quitan vida poco a poco.</li>
                 <li><b>Fabricar:</b> 🎒 → Fabricar. Troncos en tablones, tablones en palos, hojas y palos en techo de hojas, tierra en pasto: las recetas del juego de PC.</li>
             </ul>
             <h3>La fauna</h3>
@@ -192,6 +198,6 @@
     <pre id="error" hidden></pre>
     <pre id="prueba" hidden></pre>
     <noscript><p style="padding:2em">Hace falta JavaScript para jugar.</p></noscript>
-    <script type="module" src="js/main.js?v=3"></script>
+    <script type="module" src="js/main.js?v=4"></script>
 </body>
 </html>

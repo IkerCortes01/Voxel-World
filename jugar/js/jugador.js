@@ -5,9 +5,29 @@
 // se sienta igual: caja de 0.6 x 1.8, ojo a 1.62, caminar 4.317 b/s, correr
 // 5.612, gravedad 28 con 1.28 extra al caer, salto de 1.252 bloques.
 // Paso fijo de 120 Hz como el nativo: mismo movimiento a cualquier framerate.
+//
+// ⭐ Movil 1.3 — EL AGUA COMO AGUA Y EL NADO DEL PC
+// PEDIDO: "si presionas W dos veces, empiezas a nadar, y gaste energia como si
+// corrieras, pero con animacion de nadar y flotes etc y si miras abajo te
+// hundes y si miras arriba subes a la superficie" (en el PC) y "añade todos los
+// sistemas originales de la version de Computadora [...] en telefono".
+// Traduccion de PhysicsSystem.h, MovementSystem.h, GravitySystem.h,
+// JumpSystem.h y CollisionSystem.h (inmersion/profundidad):
+//   - Lo que cuenta es CUANTA agua le cubre (inmersion 0..1), no tocarla.
+//   - Solo esta EN el agua si la columna tiene 1.75 bloques (sale con 1.60) y
+//     le cubre 0.60 (sale con 0.45): con menos VADEA, anda por el fondo, mas
+//     despacio y saltando menos cuanto mas le cubre.
+//   - En el agua honda flota por Arquimedes (linea de flotacion 0.90): quieto,
+//     queda con la cabeza fuera. Sin mas, CHAPOTEA (1.15 b/s); con el doble
+//     toque de avanzar NADA (2.2 b/s) y gasta como correr (barras.js).
+//   - Bajo el agua, o nadando desde la superficie mirando abajo mas de 8°,
+//     avanza hacia donde mira: mirando abajo se hunde, mirando arriba sube.
+//   - Agacharse lo hunde; el salto lo sube (3.2 b/s) y, contra la orilla con la
+//     cabeza fuera, lo saca de un impulso (7 b/s).
+// En tierra todo queda como en Movil 1.2 (sin regresiones).
 // =============================================================================
 
-import { B, SOLIDO, APUNTABLE, BLOQUES } from './bloques.js';
+import { B, SOLIDO, APUNTABLE, BLOQUES, AGUA, NIVEL } from './bloques.js';
 import { H } from './mundo.js';
 
 export const FISICA = {
@@ -16,8 +36,26 @@ export const FISICA = {
   gravedad: 28, extraCaida: 1.28, velMaxCaida: 78.4, gravedadAgua: 4.5,
   alturaSalto: 1.252, nadoArriba: 3.2, aceleracion: 40, friccionAire: 0.25,
   alcance: 5.0,
+  // ---- ⭐ El agua del PC (PlayerTypes.h, MEDIDO = las constantes del PC) ----
+  chapotear: 1.15, aceleracionAgua: 12, friccionAgua: 6, salirOrilla: 7,
+  entrarNado: 0.60, salirNado: 0.45, lineaFlotacion: 0.90, frenoVadeo: 0.55, saltoVadeo: 0.45, vadeoMin: 0.08,
+  hondoEntrar: 1.75, hondoSalir: 1.60, buceoMin: 8 * Math.PI / 180, amortiguaAgua: 2.2, hundirMax: -6,
+  // ESTIMADO-MOVIL: la lava frena como vadear con el agua al pecho (el PC no
+  // tiene fisica propia de lava: solo dano)
+  frenoLava: 0.5,
 };
 const PASO = 1 / 120;
+const MARGEN_OJO = 0.1;
+const HONDO = 8;         // CollisionSystem.h: "lo que pase de ahi cuenta como hondo"
+
+// El agua que hay en una casilla (0..1): un nivel n llena n/8; llena si encima
+// tambien hay agua (la columna de un rio o del mar).
+function nivelLiquido(mundo, x, y, z) {
+  const id = mundo.get(x, y, z);
+  if (!AGUA[id]) return 0;
+  return AGUA[mundo.get(x, y + 1, z)] ? 1 : NIVEL[id] / 8;
+}
+const damp = (v, obj, tasa, dt) => v + (obj - v) * (1 - Math.exp(-tasa * dt));
 
 export class Jugador {
   constructor(x, y, z) {
@@ -25,8 +63,10 @@ export class Jugador {
     this.yaw = 0; this.pitch = 0;
     this.enSuelo = false; this.enAgua = false; this.ojoEnAgua = false;
     this.volando = false; this.agachado = false; this.corriendo = false;
+    this.nadando = false; this.vadeando = false; this.inmersion = 0; this.profundidad = 0;
+    this.profCabeza = 0; this.enLava = false; this.chocoPared = false;
     this.acum = 0; this.ojoSuave = FISICA.ojo;
-    this.distCaida = 0; this.pasoFase = 0;
+    this.distCaida = 0; this.pasoFase = 0; this.nadoFase = 0;
     this.saltos = 0; this.aterrizajes = [];   // los lee y vacia main.js (barras)
   }
 
@@ -41,14 +81,69 @@ export class Jugador {
     this.ojoSuave += (objetivo - this.ojoSuave) * Math.min(1, dt * 12);
   }
 
+  // ---- CollisionSystem.h: inmersion (0..1) y profundidad de la columna ----
+  medirAgua(mundo) {
+    const p = this.pos, alto = this.altoActual;
+    const x = Math.floor(p[0]), z = Math.floor(p[2]);
+    const y0 = Math.floor(p[1]), y1 = Math.floor(p[1] + alto);
+    let sup = -1e9, fondo = 1e9;
+    for (let y = y0; y <= y1; y++) {
+      const n = nivelLiquido(mundo, x, y, z);
+      if (n <= 0) continue;
+      if (y < fondo) fondo = y;
+      if (y + n > sup) sup = y + n;
+    }
+    let inm = 0;
+    if (sup > -1e8) {
+      if (nivelLiquido(mundo, x, y1 + 1, z) > 0 && sup >= y1 + 1 - 0.08) inm = 1;
+      else inm = Math.max(0, Math.min(1, (sup - Math.max(fondo, p[1])) / alto));
+    }
+    this.inmersion = inm;
+    // Profundidad: solo hace falta saber si llega a 2 (PC: de +3 sobre la cabeza a -4 bajo los pies)
+    let prof = 0;
+    if (inm > FISICA.vadeoMin) {
+      const arriba = y1 + 3;
+      if (nivelLiquido(mundo, x, arriba, z) > 0) prof = HONDO;
+      else {
+        let ys = arriba - 1;
+        while (ys >= y0 - 1 && nivelLiquido(mundo, x, ys, z) <= 0) ys--;
+        if (ys >= y0 - 1) {
+          const s = ys + nivelLiquido(mundo, x, ys, z);
+          let yf = ys;
+          prof = -1;
+          while (nivelLiquido(mundo, x, yf - 1, z) > 0) { if (--yf < y0 - 4) { prof = HONDO; break; } }
+          if (prof < 0) prof = s - yf;
+        }
+      }
+    }
+    this.profundidad = prof;
+    // Agua sobre la cabeza (para el aire): de los ojos a la superficie
+    const ey = p[1] + this.ojoSuave, ec = Math.floor(ey);
+    const nOjo = nivelLiquido(mundo, x, ec, z);
+    // ESTIMADO-MOVIL: flotando quieto la linea de flotacion (0.90 x 1.80 =
+    // 1.62) cae justo en el ojo; con 0.1 de margen la cabeza fuera respira y
+    // el ojo no entra y sale del agua a cada vaiven.
+    this.ojoEnAgua = nOjo > 0 && ey < ec + nOjo - (AGUA[mundo.get(x, ec + 1, z)] ? 0 : MARGEN_OJO);
+    if (this.ojoEnAgua) {
+      let y = ec;
+      while (y < H - 1 && y - ec < 40 && nivelLiquido(mundo, x, y + 1, z) > 0) y++;
+      this.profCabeza = y + nivelLiquido(mundo, x, y, z) - ey;
+    } else this.profCabeza = 0;
+    const pies = mundo.get(x, Math.floor(p[1] + 0.1), z), pecho = mundo.get(x, Math.floor(p[1] + 1.0), z);
+    this.enLava = pies === B.LAVA || pecho === B.LAVA;
+  }
+
   paso(dt, mundo, ent, creativo) {
-    const p = this.pos, v = this.vel;
-    const pies = mundo.get(Math.floor(p[0]), Math.floor(p[1] + 0.1), Math.floor(p[2]));
-    const pecho = mundo.get(Math.floor(p[0]), Math.floor(p[1] + 1.0), Math.floor(p[2]));
-    this.enAgua = pies === B.AGUA || pecho === B.AGUA;
-    this.ojoEnAgua = mundo.get(Math.floor(p[0]), Math.floor(p[1] + this.ojoSuave), Math.floor(p[2])) === B.AGUA;
+    const p = this.pos, v = this.vel, F = FISICA;
     if (!creativo) this.volando = false;
-    this.agachado = !!ent.bajar && !this.volando;
+    this.medirAgua(mundo);
+    // Con histeresis: el oleaje no lo saca y lo mete de nadar a cada ola.
+    const hondo = this.profundidad >= (this.enAgua ? F.hondoSalir : F.hondoEntrar);
+    this.enAgua = !this.volando && hondo && (this.enAgua ? this.inmersion > F.salirNado : this.inmersion >= F.entrarNado);
+    this.vadeando = !this.enAgua && !this.volando && this.inmersion > F.vadeoMin;
+    // En el agua agacharse es hundirse: no encoge la caja
+    this.agachado = !!ent.bajar && !this.volando && !this.enAgua;
+    const avanza = ent.mz > 0.1;
 
     // Direccion deseada en el plano, relativa a la mirada
     const s = Math.sin(this.yaw), c = Math.cos(this.yaw);
@@ -56,28 +151,58 @@ export class Jugador {
     let dz = -ent.mx * s - ent.mz * c;
     const mag = Math.hypot(dx, dz);
     if (mag > 1) { dx /= mag; dz /= mag; }
-    this.corriendo = !!ent.correr && ent.mz > 0.3 && !this.agachado && !ent.agotado;
-    let vmax = this.volando ? (this.corriendo ? FISICA.volarRapido : FISICA.volar)
-      : this.enAgua ? FISICA.nadar
-      : this.agachado ? FISICA.agachado
-      : this.corriendo ? FISICA.correr : FISICA.caminar;
-    const objX = dx * vmax, objZ = dz * vmax;
-    const acel = (this.enSuelo || this.volando || this.enAgua) ? FISICA.aceleracion : FISICA.aceleracion * FISICA.friccionAire;
-    v[0] += clamp(objX - v[0], -acel * dt, acel * dt);
-    v[2] += clamp(objZ - v[2], -acel * dt, acel * dt);
+    // NADAR: el mismo doble toque que corre en tierra (PhysicsSystem.h)
+    this.nadando = this.enAgua && !!ent.correr && avanza && !ent.agotado;
+    this.corriendo = this.enAgua ? this.nadando : (!!ent.correr && ent.mz > 0.3 && !this.agachado && !ent.agotado);
+    const buceaVista = this.enAgua && !ent.bajar && !ent.salto && avanza &&
+      (this.inmersion >= 0.999 || (this.nadando && this.pitch < -F.buceoMin));
+    const pitchBuceo = Math.abs(this.pitch) < F.buceoMin ? 0 : this.pitch;
+
+    let vmax;
+    if (this.volando) vmax = this.corriendo ? F.volarRapido : F.volar;
+    else if (this.enAgua) vmax = this.nadando ? F.nadar : F.chapotear;
+    else {
+      vmax = this.agachado ? F.agachado : this.corriendo ? F.correr : F.caminar;
+      if (this.vadeando) vmax *= 1 - F.frenoVadeo * Math.min(1, this.inmersion / F.entrarNado);
+    }
+    if (this.enLava) vmax *= F.frenoLava;
+    let vHoriz = vmax;
+    if (buceaVista) vHoriz *= Math.cos(pitchBuceo);
+    const objX = dx * vHoriz, objZ = dz * vHoriz;
+    if (this.enAgua) {
+      // Modelo exponencial del PC (independiente del paso)
+      const tasa = mag > 1e-4 ? F.aceleracionAgua : F.friccionAgua;
+      v[0] = damp(v[0], objX, tasa, dt); v[2] = damp(v[2], objZ, tasa, dt);
+    } else {
+      const acel = (this.enSuelo || this.volando) ? F.aceleracion : F.aceleracion * F.friccionAire;
+      v[0] += clamp(objX - v[0], -acel * dt, acel * dt);
+      v[2] += clamp(objZ - v[2], -acel * dt, acel * dt);
+    }
 
     if (this.volando) {
       const vy = (ent.salto ? 1 : 0) - (ent.bajarVuelo ? 1 : 0);
+      const acel = F.aceleracion;
       v[1] += clamp(vy * vmax * 0.8 - v[1], -acel * dt, acel * dt);
     } else if (this.enAgua) {
-      v[1] -= FISICA.gravedadAgua * dt;
-      if (ent.salto) v[1] = Math.min(v[1] + 18 * dt, FISICA.nadoArriba);
-      v[1] = Math.max(v[1], -3);
+      // MovementSystem: hundirse agachado, o bucear hacia donde mira
+      if (ent.bajar) v[1] = damp(v[1], -F.nadar, F.aceleracionAgua, dt);
+      else if (buceaVista) v[1] = damp(v[1], Math.sin(pitchBuceo) * vmax * Math.min(1, ent.mz), F.aceleracionAgua, dt);
+      // JumpSystem: el salto sube; contra la orilla con la cabeza fuera, sale
+      if (ent.salto) {
+        const orilla = this.chocoPared && !this.ojoEnAgua && mag > 0.1;
+        v[1] = orilla ? F.salirOrilla : F.nadoArriba;
+      }
+      // GravitySystem: Arquimedes + amortiguacion
+      v[1] -= F.gravedadAgua * (1 - this.inmersion / F.lineaFlotacion) * dt;
+      v[1] = damp(v[1], 0, F.amortiguaAgua, dt);
+      if (v[1] < F.hundirMax) v[1] = F.hundirMax;
     } else {
-      const g = FISICA.gravedad * (v[1] < 0 ? FISICA.extraCaida : 1);
-      v[1] = Math.max(v[1] - g * dt, -FISICA.velMaxCaida);
+      const g = F.gravedad * (v[1] < 0 ? F.extraCaida : 1);
+      v[1] = Math.max(v[1] - g * dt, -F.velMaxCaida);
       if (ent.salto && this.enSuelo) {
-        v[1] = Math.sqrt(2 * FISICA.gravedad * FISICA.alturaSalto);
+        v[1] = Math.sqrt(2 * F.gravedad * F.alturaSalto);
+        // Con agua hasta la cintura se salta menos: hay que sacar las piernas
+        if (this.vadeando) v[1] *= 1 - F.saltoVadeo * Math.min(1, this.inmersion / F.entrarNado);
         this.saltos++;
         if (this.corriendo) { v[0] += dx * 0.6; v[2] += dz * 0.6; }
         this.enSuelo = false;
@@ -90,12 +215,13 @@ export class Jugador {
     const borde = this.agachado && this.enSuelo;
     const chocoX = this.moverConBorde(mundo, 0, v[0] * dt, borde);
     const chocoZ = this.moverConBorde(mundo, 2, v[2] * dt, borde);
+    this.chocoPared = chocoX || chocoZ;
     // Salto automatico (pensado para la pantalla tactil): si choca andando
     // contra un escalon de un bloque con hueco encima, sube solo.
     if ((chocoX || chocoZ) && this.enSuelo && ent.autoSalto && mag > 0.2 && !this.volando && !this.enAgua) {
       const fx = Math.floor(p[0] + Math.sign(dx) * 0.5), fz = Math.floor(p[2] + Math.sign(dz) * 0.5), fy = Math.floor(p[1]);
       if (mundo.solido(fx, fy, fz) && !mundo.solido(fx, fy + 1, fz) && !mundo.solido(fx, fy + 2, fz))
-        v[1] = Math.sqrt(2 * FISICA.gravedad * FISICA.alturaSalto);
+        v[1] = Math.sqrt(2 * F.gravedad * F.alturaSalto);
     }
     if (chocoX) v[0] = 0;
     if (chocoZ) v[2] = 0;
@@ -105,15 +231,18 @@ export class Jugador {
       v[1] = 0;
     } else this.enSuelo = false;
 
-    if (!this.enSuelo && v[1] < 0 && !this.enAgua && !this.volando) this.distCaida += -v[1] * dt;
-    else if (this.enSuelo || this.enAgua || this.volando) {
-      // al tocar suelo se anota la caida (el agua y el vuelo la amortiguan)
-      if (this.enSuelo && !this.volando && this.distCaida > 0.05) this.aterrizajes.push(this.distCaida);
+    // El agua (aunque sea poca) y el vuelo amortiguan la caida, como en 1.2
+    const amortigua = this.enAgua || this.inmersion > F.vadeoMin || this.volando;
+    if (!this.enSuelo && v[1] < 0 && !amortigua) this.distCaida += -v[1] * dt;
+    else if (this.enSuelo || amortigua) {
+      // al tocar suelo se anota la caida
+      if (this.enSuelo && !amortigua && this.distCaida > 0.05) this.aterrizajes.push(this.distCaida);
       this.distCaida = 0;
     }
 
     const hv = Math.hypot(v[0], v[2]);
     if (this.enSuelo && hv > 0.5) this.pasoFase += hv * dt;
+    if (this.enAgua && hv > 0.2) this.nadoFase += hv * dt;   // brazadas (animacion de la mano)
     if (p[1] < -20) { p[1] = H + 5; v[1] = 0; }
   }
 
@@ -154,6 +283,18 @@ export class Jugador {
   ocupa(x, y, z) {
     const r = FISICA.ancho / 2, p = this.pos;
     return x + 1 > p[0] - r && x < p[0] + r && y + 1 > p[1] && y < p[1] + this.altoActual && z + 1 > p[2] - r && z < p[2] + r;
+  }
+
+  // ⭐ Los bloques solidos que tiene encima de la cabeza hasta el cielo (para
+  // el aire de las cuevas, Barras.h). Barato: si la cabeza esta sobre la
+  // superficie del chunk no hay nada; si no, se cuenta la columna (<= 80).
+  rocaEncima(mundo) {
+    const x = Math.floor(this.pos[0]), z = Math.floor(this.pos[2]);
+    const y0 = Math.floor(this.pos[1] + this.ojoSuave) + 1;
+    const tope = mundo.alturaSuperficie(x, z);
+    let n = 0;
+    for (let y = y0; y < tope; y++) if (SOLIDO[mundo.get(x, y, z)]) n++;
+    return n;
   }
 
   direccion() {

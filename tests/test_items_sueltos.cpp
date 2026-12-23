@@ -13,6 +13,7 @@
 // PNG en un test daria un error de enlazado.
 #define STB_IMAGE_IMPLEMENTATION
 #include "stb/stb_image.h"
+#include "render/StbVolteo.h"   // al derecho, en el hilo (2026-12-22)
 
 // ============================================================================
 // LOS ITEMS TIRADOS EN EL SUELO
@@ -240,7 +241,7 @@ TEST_CASE("Maguey: el borde lateral de la textura esta VACIO") {
 
     // Se lee el PNG a pelo con stb_image, igual que hace SiluetaItem.
     int w = 0, h = 0, canales = 0;
-    unsigned char* datos = stbi_load(ruta.c_str(), &w, &h, &canales, 4);
+    unsigned char* datos = StbVolteo::cargar(ruta.c_str(), &w, &h, &canales, 4, false);
     REQUIRE(datos != nullptr);
     REQUIRE(w > 0);
     REQUIRE(h > 0);
@@ -440,7 +441,7 @@ TEST_CASE("Cactus: el largo y el ancho salen de la textura, no de una constante"
         const std::string completa = raiz + p;
         INFO("textura de cactus: " << p);
         REQUIRE(existe(completa));
-        unsigned char* datos = stbi_load(completa.c_str(), &w, &h, &canales, 4);
+        unsigned char* datos = StbVolteo::cargar(completa.c_str(), &w, &h, &canales, 4, false);
         REQUIRE(datos != nullptr);
         // ⚠️ CUADRADA, Y NO ES UN CAPRICHO DEL TEST.
         //
@@ -473,7 +474,7 @@ TEST_CASE("Cactus: hasta la textura mas vacia da un solido cerrado") {
     REQUIRE(existe(p));
 
     int w = 0, h = 0, canales = 0;
-    unsigned char* datos = stbi_load(p.c_str(), &w, &h, &canales, 4);
+    unsigned char* datos = StbVolteo::cargar(p.c_str(), &w, &h, &canales, 4, false);
     REQUIRE(datos != nullptr);
 
     int opacos = 0;

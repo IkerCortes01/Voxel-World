@@ -6,7 +6,7 @@
 // posibles, cayendo y creando cascadas, y esto debe ser realista y veloz".
 //
 // Aqui se ejecuta el MISMO motor que usa el juego (src/VHFE.h) sobre una
-// rejilla, en OLAS como el juego (`tanda`: una ola cada 1/420 s). Lo que se
+// rejilla, en OLAS como el juego (`tanda`: una ola cada 1/500 s). Lo que se
 // comprueba es la regla del pedido: el agua dormida que tiene un hueco de
 // aire al lado o debajo se pone a fluir en cuanto algo cambia (romper una
 // pared, quitar el suelo, destapar, cargarse el chunk de al lado), cae en un
@@ -142,7 +142,7 @@ TEST_CASE("Cascada viva: romper la pared de un estanque dormido lo vacia en una 
         if (t.arriba() > t.agua / 3 && olas > 12) peorHueco = (std::max)(peorHueco, huecosDelChorro(t.r));
     }
     MESSAGE("estanque roto: llega abajo en la ola " << primeraAbajo << ", se asienta en " << olas
-            << " olas (" << olas / 420.0 << " s); huecos en el chorro: " << peorHueco);
+            << " olas (" << olas / 500.0 << " s); huecos en el chorro: " << peorHueco);
     CHECK(primeraAbajo >= 0);
     CHECK(primeraAbajo <= 16);                    // 8 bloques de caida: en 0,13 s ya esta abajo
     CHECK(peorHueco == 0);                        // en una caida de 8 el chorro va entero
@@ -166,7 +166,7 @@ TEST_CASE("Cascada viva: quitar el suelo bajo agua dormida la hace caer por el h
     t.r.quitar(3, 7, 1);
     m.despertarZona(3, 7, 1);
     const int olas = asentar(m, t.r);
-    MESSAGE("suelo quitado: se asienta en " << olas << " olas (" << olas / 420.0 << " s)");
+    MESSAGE("suelo quitado: se asienta en " << olas << " olas (" << olas / 500.0 << " s)");
     CHECK(t.r.total() == t.agua);
     CHECK(m.celdasActivas() == 0);
     CHECK(t.abajo() > t.agua * 8 / 10);

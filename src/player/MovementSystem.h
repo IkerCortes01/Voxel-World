@@ -81,9 +81,15 @@ private:
     }
 
     // Bucea con la vista: en el agua, entero debajo, avanzando sin SHIFT ni salto.
-    static bool buceaConLaVista(const MovementState& s, const InputCommand& in) {
-        return s.isInWater && !s.isFlying && !in.crouch && !in.jump &&
-               in.moveForward > 0.1f && s.inmersion >= 0.999f;
+    // ⭐ 2026-12-22, PEDIDO: "si presionas W dos veces, empiezas a nadar [...] y si
+    // miras abajo te hundes y si miras arriba subes a la superficie". NADANDO (el
+    // doble toque de W) tambien desde la superficie: mirando abajo (mas que
+    // diveMinPitch) se mete bajo el agua; ya dentro, mirando arriba sube y al
+    // asomar la cabeza la flotacion lo deja en la superficie. Chapoteando sin
+    // nadar, en la superficie, mirar abajo sigue sin hundirlo.
+    bool buceaConLaVista(const MovementState& s, const InputCommand& in) const {
+        if (!s.isInWater || s.isFlying || in.crouch || in.jump || in.moveForward <= 0.1f) return false;
+        return s.inmersion >= 0.999f || (s.isSwimming && s.pitch < -cfg->diveMinPitch);
     }
     float pitchDeBuceo(const MovementState& s) const {
         return fabsf(s.pitch) < cfg->diveMinPitch ? 0.0f : s.pitch;

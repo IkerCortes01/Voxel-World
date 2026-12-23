@@ -32,7 +32,7 @@
 //
 //   ENERGIA (80..150)  "se gasta al correr, saltar, etc y se recarga sola al
 //                      estar parado, dormido y caminando con sigilo":
-//                        gasta   correr 7/s, nadar (doble toque de W) 3/s,
+//                        gasta   correr 7/s, nadar (doble toque de W) 7/s, como correr,
 //                                golpear o picar 1,2/s, cada salto 5.
 //                        recarga parado 9/s, dormido 16/s, con sigilo 5/s,
 //                                flotando quieto en la superficie 4/s.
@@ -87,8 +87,69 @@ constexpr float MAXIMO = 100.0f;
 
 constexpr float CAIDA_LIBRE = 3.5f;            // bloques que no duelen
 constexpr float DANO_POR_BLOQUE = 9.0f;
-constexpr float AIRE_SEG = 20.0f;
+constexpr float AIRE_SEG = 20.0f;             // lo que aguanta la respiracion justo bajo la superficie
 constexpr float DANO_AHOGO = 6.0f;             // por segundo, sin aire
+
+// ============================================================================
+// ⭐ EL AIRE: UNA BARRA NUEVA (0..100)
+// ============================================================================
+// PEDIDO (2026-12-22): "añade una nueva estadistica, el Aire, osea la cantidad
+// que tienen, al 100 cuando esta en tierra, y entre mas profundo en agua y
+// cuevas y mas profundo o lo mas alto de altitud etc baje, solo en las partes
+// bajas o normales esta al 100".
+//
+//   BAJO EL AGUA  se aguanta la respiracion: baja 100 / AIRE_SEG = 5 por
+//                 segundo justo bajo la superficie, y mas cuanto mas hondo
+//                 (x2 a 12 bloques, tope x3 a 24): cuesta mas bajar y volver.
+//                 A 0, el ahogo de siempre (6 de vida por segundo).
+//                 INFERIDO: la apnea real no dura menos por la profundidad,
+//                 pero el pedido es que "entre mas profundo, baje".
+//   FUERA         el aire va hacia el del LUGAR (aireDelLugar):
+//                   - hasta la cota y = 140 (todo el terreno normal y bajo:
+//                     playas, valles, llanuras, cerros) y con menos de 16
+//                     bloques de roca encima: 100;
+//                   - mas alto, 0,30 menos por bloque (tope 35): la montana
+//                     alta y los volcanes tienen el aire fino;
+//                   - en una cueva, por cada bloque de roca encima pasados 16,
+//                     0,8 menos (tope 45): el fondo de una cueva honda.
+//                 Si el lugar tiene menos aire que el que lleva, baja despacio
+//                 (3/s: se nota al subir); si tiene mas, se recupera deprisa
+//                 (25/s, como al sacar la cabeza del agua).
+//   QUE HACE      con poco aire FUERA del agua cansa: el gasto de energia
+//                 sube hasta un 80 % (a aire 0) y las recargas bajan hasta la
+//                 mitad. No quita vida: eso solo lo hace el ahogo.
+//                 ESTIMADO: numeros de jugabilidad, no fisiologia medida.
+// ============================================================================
+constexpr float AIRE_MAX = 100.0f;
+constexpr float AIRE_POR_SEG = AIRE_MAX / AIRE_SEG;   // 5/s bajo la superficie
+constexpr float AIRE_PROF_DOBLE = 12.0f;               // bloques de agua encima que doblan el gasto
+constexpr float AIRE_PROF_TOPE = 3.0f;                 // como mucho x3
+constexpr float AIRE_RECUPERA = 25.0f;                 // por segundo, al respirar
+constexpr float AIRE_SE_ENRARECE = 3.0f;               // por segundo, hacia el aire fino del lugar
+constexpr float AIRE_COTA_NORMAL = 140.0f;             // hasta aqui, aire lleno (el mar esta en 64)
+constexpr float AIRE_POR_BLOQUE_ALTO = 0.30f;
+constexpr float AIRE_MIN_ALTURA = 35.0f;
+constexpr float AIRE_ROCA_NORMAL = 16.0f;              // bloques de roca encima que aun no se notan
+constexpr float AIRE_POR_BLOQUE_ROCA = 0.8f;
+constexpr float AIRE_MIN_CUEVA = 45.0f;
+constexpr float AIRE_GASTO_EXTRA = 0.8f;               // gasto x1,8 con el aire a 0
+constexpr float AIRE_RECARGA_MIN = 0.5f;               // recargas a la mitad con el aire a 0
+
+// El aire del sitio donde se esta (fuera del agua): `y` la altura de los pies,
+// `roca` los bloques solidos que hay encima de la cabeza hasta el cielo.
+inline float aireDelLugar(float y, float roca) {
+    float a = AIRE_MAX;
+    if (y > AIRE_COTA_NORMAL)
+        a = (std::min)(a, (std::max)(AIRE_MIN_ALTURA, AIRE_MAX - (y - AIRE_COTA_NORMAL) * AIRE_POR_BLOQUE_ALTO));
+    if (roca > AIRE_ROCA_NORMAL)
+        a = (std::min)(a, (std::max)(AIRE_MIN_CUEVA, AIRE_MAX - (roca - AIRE_ROCA_NORMAL) * AIRE_POR_BLOQUE_ROCA));
+    return a;
+}
+// Lo que baja por segundo bajo el agua con `profundidad` bloques de agua encima.
+inline float gastoDeAire(float profundidad) {
+    const float k = 1.0f + (std::max)(0.0f, profundidad) / AIRE_PROF_DOBLE;
+    return AIRE_POR_SEG * (std::min)(AIRE_PROF_TOPE, k);
+}
 constexpr float DANO_LAVA = 25.0f;
 constexpr float DANO_FUEGO = 4.0f;             // por segundo, pegado a el
 constexpr float FUEGO_CERCA = 0.6f;            // desde que cercania quema (0..1)
@@ -98,7 +159,9 @@ constexpr float SIN_DANO_PARA_CURAR = 8.0f;
 constexpr float CURA = 0.8f, CURA_DORMIDO = 2.5f;
 constexpr float ENERGIA_PARA_CURAR = 30.0f;
 
-constexpr float GASTO_CORRER = 7.0f, GASTO_NADAR = 3.0f, GASTO_GOLPEAR = 1.2f, GASTO_SALTO = 5.0f;
+// PEDIDO (2026-12-22): "si presionas W dos veces, empiezas a nadar, y gaste energia
+// como si corrieras": nadar gasta lo mismo que correr (antes 3/s).
+constexpr float GASTO_CORRER = 7.0f, GASTO_NADAR = GASTO_CORRER, GASTO_GOLPEAR = 1.2f, GASTO_SALTO = 5.0f;
 constexpr float RECARGA_PARADO = 9.0f, RECARGA_DORMIDO = 16.0f, RECARGA_SIGILO = 5.0f;
 // PEDIDO: "al quedarce quieto y flotar en el agua, recarga energia". Menos que
 // parado en tierra: flotar tambien es un poco de esfuerzo. Bajo el agua,
@@ -159,6 +222,10 @@ struct Entradas {
     float temperatura = 0.0f;      // -5 (demasiado frio) .. +5 (demasiado calor)
     bool creativo = false;
     float dias = 0.0f;             // dias/noche del mundo que han pasado en este paso
+    // ⭐ EL AIRE (ver "EL AIRE: UNA BARRA NUEVA"): los bloques de agua sobre la
+    // cabeza y el aire del lugar (aireDelLugar), que pone el motor.
+    float profundidad = 0.0f;
+    float aireLugar = AIRE_MAX;
 };
 
 // Lo entrenado: se guarda con el mundo (ver texto() y leer()).
@@ -188,7 +255,7 @@ inline float perdidaPorDia(float diasSinEjercicio) {
 
 struct Estado {
     float vida = MAXIMO, resistencia = 0.0f, energia = ENERGIA_BASE;
-    float aire = AIRE_SEG;
+    float aire = AIRE_MAX;         // 0..100 (antes, segundos de apnea)
     float sinDano = 99.0f;         // segundos desde el ultimo dano
     float golpe = 0.0f;            // 1 al recibir dano, se apaga en ~0,5 s (para el HUD)
     bool agotado = false;
@@ -259,7 +326,7 @@ struct Estado {
         if (e.creativo) {
             vida = MAXIMO;
             energia = energiaMax();
-            aire = AIRE_SEG;
+            aire = AIRE_MAX;
             agotado = false;
             sinDano = 99.0f;
             return;
@@ -268,12 +335,15 @@ struct Estado {
 
         // --- La vida ---
         const Ajustes& a = ajustes;
-        const float aireMax = AIRE_SEG * a.aire;
+        // El aire: OPCIONES > AIRE alarga (o acorta) lo que se aguanta.
         if (e.bajoAgua) {
-            aire = (std::max)(0.0f, (std::min)(aire, aireMax) - dt);
+            const float gastoAire = gastoDeAire(e.profundidad) / (std::max)(0.05f, a.aire);
+            aire = (std::max)(0.0f, (std::min)(aire, AIRE_MAX) - gastoAire * dt);
             if (aire <= 0.0f) danar(DANO_AHOGO * a.ahogo * dt, Causa::AHOGO);
         } else {
-            aire = (std::min)(aireMax, aire + dt * 5.0f * a.recuperarAire);
+            const float lugar = (std::max)(0.0f, (std::min)(AIRE_MAX, e.aireLugar));
+            if (aire < lugar) aire = (std::min)(lugar, aire + dt * AIRE_RECUPERA * a.recuperarAire);
+            else aire = (std::max)(lugar, aire - dt * AIRE_SE_ENRARECE);
         }
         if (e.enLava) danar(DANO_LAVA * a.lava * dt, Causa::LAVA);
         else if (e.fuego > FUEGO_CERCA) danar(DANO_FUEGO * a.fuego * e.fuego * dt, Causa::FUEGO);
@@ -323,6 +393,11 @@ struct Estado {
         else if (quieto && e.enSuelo) cambio = RECARGA_PARADO * a.recargaParado * lleno;
         else if (e.sigilo && e.enSuelo) cambio = RECARGA_SIGILO * a.recargaSigilo * lleno;
         if (e.golpeando && !e.durmiendo) cambio = (std::min)(cambio, 0.0f) - GASTO_GOLPEAR * a.gastoGolpear * g;
+        // ⭐ El aire fino cansa (fuera del agua; bajo ella el aire es la apnea).
+        if (!e.bajoAgua) {
+            const float falta = 1.0f - (std::max)(0.0f, (std::min)(AIRE_MAX, aire)) / AIRE_MAX;
+            cambio *= cambio < 0.0f ? 1.0f + AIRE_GASTO_EXTRA * falta : 1.0f - (1.0f - AIRE_RECARGA_MIN) * falta;
+        }
         if (cambio < 0.0f) gastar(-cambio * dt);
         else energia = energia + cambio * dt;
         energia = (std::min)(maximo, energia);          // si el maximo baja, la energia con el

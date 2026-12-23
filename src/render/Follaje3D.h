@@ -65,6 +65,10 @@ enum Especie {
     MEZQUITE, DALBERGIA, CAMPECHE, PARKINSONIA, GUAYACAN, N_ESPECIES
 };
 constexpr int CELDA_CORTEZA = 12;           // la celda 12 del atlas: la corteza de la ramita
+// ⭐ FPS (2026-12-22): lo que se oscurece el DORSO de un ramillete (le llega menos
+// luz). Lo hornea main en la segunda copia de la tarjeta o, con el follaje de una
+// cara, lo aplica el shader del terreno con gl_FrontFacing (uDorsoFollaje).
+constexpr float DORSO = 0.80f;
 
 // La especie de follaje de un bloque; -1 si no es hoja de las que se hacen
 // 3D (el ocote va aparte, con sus mechones: AciculaOcote.h).

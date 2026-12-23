@@ -39,6 +39,7 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+#include "render/StbVolteo.h"   // el volteo de stb, del hilo (2026-12-22)
 
 namespace SiluetaItem {
 
@@ -83,9 +84,9 @@ inline bool leerAlpha(const char* ruta, std::vector<unsigned char>& opaco,
                       int& w, int& h, unsigned char umbral = 26) {
     if (!ruta) return false;
     int canales = 0;
-    stbi_set_flip_vertically_on_load(false);
-    unsigned char* datos = stbi_load(ruta, &w, &h, &canales, 4);
-    stbi_set_flip_vertically_on_load(true);   // dejarlo como estaba
+    // Con el volteo del HILO (render/StbVolteo.h, 2026-12-22): con el global,
+    // en cuanto el cesped ponia el suyo en el principal, la silueta salia volteada.
+    unsigned char* datos = StbVolteo::cargar(ruta, &w, &h, &canales, 4, false);
     if (!datos) return false;
 
     opaco.assign((size_t)w * h, 0);

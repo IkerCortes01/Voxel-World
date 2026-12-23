@@ -136,7 +136,7 @@ TEST_CASE("Nado: sumergirse con SHIFT, subir con el salto, y bucear hacia donde 
     CHECK_FALSE(p.s.isSubmerged);
 }
 
-TEST_CASE("Nado: en la superficie, mirar abajo no lo hunde (solo bucea quien ya esta debajo)") {
+TEST_CASE("Nado: en la superficie, chapoteando, mirar abajo no lo hunde; nadando, si (y mirando arriba vuelve a salir)") {
     Prueba p(10, 0.0f, 18.3f);                         // superficie en y = 20: flotando
     p.pasos(120 * 10);
     const float flota = p.s.position.y;
@@ -147,10 +147,20 @@ TEST_CASE("Nado: en la superficie, mirar abajo no lo hunde (solo bucea quien ya 
         p.pasos(1, avanza);
         REQUIRE(p.s.position.y > flota - 0.15f);       // (los ojos van a ras: la linea de flotacion)
     }
-    avanza.sprint = true;                              // nadando, igual
+    // ⭐ 2026-12-22, PEDIDO: "si presionas W dos veces, empiezas a nadar [...] y si
+    // miras abajo te hundes y si miras arriba subes a la superficie".
+    avanza.sprint = true;                              // nadando: mirando abajo, se mete
     p.pasos(120 * 3, avanza);
-    CHECK(p.s.position.y > flota - 0.15f);
-    CHECK(p.s.inmersion < 0.95f);
+    CHECK(p.s.isSwimming);
+    CHECK(p.s.inmersion > 0.999f);
+    CHECK(p.s.position.y < flota - 1.5f);
+    const float hondo = p.s.position.y;
+    p.s.pitch = 50.0f;                                 // mirando arriba, sube...
+    p.pasos(120 * 2, avanza);
+    CHECK(p.s.position.y > hondo + 1.0f);
+    p.pasos(120 * 4, avanza);                          // ...y la flotacion lo deja en la superficie
+    CHECK(p.s.position.y > flota - 0.4f);
+    CHECK(p.s.inmersion < 0.999f);
 }
 
 TEST_CASE("Nado: con doble toque de W se nada; sin el, chapotea a flote y despacio") {

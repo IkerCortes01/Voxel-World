@@ -104,7 +104,8 @@ TEST_CASE("Rendimiento r2: lo del primer cuadro se adelanta a la carga") {
     REQUIRE(anima != std::string::npos);
     CHECK(en(src, "if (aguaHilo.joinable()) aguaHilo.join();", anima) < en(src, "if (!aguaAnimPreparada) prepararAguaAnimada();", anima));
     // En el hilo, el volteo de stb es el del hilo (el global es del principal).
-    CHECK(en(src, "if (enHilo) stbi_set_flip_vertically_on_load_thread(0);") != std::string::npos);
+    // (2026-12-22: con StbVolteo::cargarGif, que pone el del hilo en CUALQUIER hilo.)
+    CHECK(en(src, "unsigned char* todos = StbVolteo::cargarGif(datos.data(), (int)tam, &retardos, &w, &h, &n, &canales, 4, false);") != std::string::npos);
     // La pantalla de carga prepara el cuerpo, el musgo y el agua, despues del cesped.
     const size_t cesped = en(src, "if (g_cargaDeArranque.hecha) g_gameState->world.prepararCespedDenso();");
     REQUIRE(cesped != std::string::npos);

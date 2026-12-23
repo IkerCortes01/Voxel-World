@@ -73,7 +73,82 @@ TEST_CASE("Barras: bajo el agua aguanta 20 s y luego se ahoga; al salir recupera
     CHECK(s.ultimaCausa == Causa::AHOGO);
     Entradas fuera;
     pasar(s, fuera, 5.0f);
-    CHECK(s.aire == doctest::Approx(AIRE_SEG));
+    CHECK(s.aire == doctest::Approx(AIRE_MAX));
+}
+
+// ⭐ 2026-12-22, PEDIDO: "añade una nueva estadistica, el Aire [...] al 100 cuando
+// esta en tierra, y entre mas profundo en agua y cuevas y mas profundo o lo mas
+// alto de altitud etc baje, solo en las partes bajas o normales esta al 100".
+TEST_CASE("Aire: 100 en tierra baja y normal; baja en lo alto y en cuevas hondas") {
+    CHECK(aireDelLugar(40.0f, 0.0f) == AIRE_MAX);          // bajo el nivel del mar, al aire libre
+    CHECK(aireDelLugar(64.0f, 0.0f) == AIRE_MAX);          // la playa
+    CHECK(aireDelLugar(140.0f, 10.0f) == AIRE_MAX);        // un cerro, o bajo un techo
+    CHECK(aireDelLugar(240.0f, 0.0f) == doctest::Approx(70.0f));
+    CHECK(aireDelLugar(500.0f, 0.0f) == AIRE_MIN_ALTURA);   // tope en lo mas alto
+    CHECK(aireDelLugar(30.0f, 41.0f) == doctest::Approx(80.0f));   // 41 bloques de roca encima
+    CHECK(aireDelLugar(10.0f, 200.0f) == AIRE_MIN_CUEVA);
+    CHECK(aireDelLugar(300.0f, 0.0f) < aireDelLugar(200.0f, 0.0f));
+    CHECK(aireDelLugar(20.0f, 60.0f) < aireDelLugar(20.0f, 30.0f));
+}
+
+TEST_CASE("Aire: bajo el agua se acaba antes cuanto mas hondo; fuera, va al aire del lugar") {
+    CHECK(gastoDeAire(0.0f) == doctest::Approx(AIRE_POR_SEG));
+    CHECK(gastoDeAire(12.0f) == doctest::Approx(2.0f * AIRE_POR_SEG));
+    CHECK(gastoDeAire(100.0f) == doctest::Approx(AIRE_PROF_TOPE * AIRE_POR_SEG));
+    auto tras = [](float prof, float seg) {
+        Estado s;
+        Entradas e; e.nadando = e.bajoAgua = true; e.profundidad = prof;
+        pasar(s, e, seg);
+        return s.aire;
+    };
+    CHECK(tras(0.0f, 10.0f) == doctest::Approx(50.0f).epsilon(0.02));
+    CHECK(tras(12.0f, 10.0f) == doctest::Approx(0.0f).epsilon(0.02));
+    CHECK(tras(24.0f, 5.0f) < tras(6.0f, 5.0f));
+    // Subiendo a una montana alta el aire baja despacio hasta el del lugar, y
+    // al bajar se recupera deprisa.
+    Estado s;
+    Entradas cima; cima.aireLugar = 60.0f;
+    pasar(s, cima, 5.0f);
+    CHECK(s.aire == doctest::Approx(85.0f).epsilon(0.02));
+    pasar(s, cima, 30.0f);
+    CHECK(s.aire == doctest::Approx(60.0f));
+    Entradas llano;
+    pasar(s, llano, 2.0f);
+    CHECK(s.aire == doctest::Approx(AIRE_MAX));
+    // En creativo no baja.
+    Estado c;
+    Entradas cr = cima; cr.creativo = true;
+    pasar(c, cr, 30.0f);
+    CHECK(c.aire == AIRE_MAX);
+}
+
+TEST_CASE("Aire: con el aire fino se cansa antes y recarga menos; con aire lleno, igual que siempre") {
+    auto energiaTras = [](float aireLugar, bool corre) {
+        Estado s;
+        s.energia = 40.0f;
+        Entradas e; e.aireLugar = aireLugar;
+        if (corre) { e.corriendo = true; e.rapidez = 5.6f; }
+        s.aire = aireLugar;
+        pasar(s, e, 2.0f);
+        return s.energia;
+    };
+    CHECK(energiaTras(AIRE_MAX, true) == doctest::Approx(40.0f - 2.0f * GASTO_CORRER).epsilon(0.02));
+    CHECK(energiaTras(50.0f, true) < energiaTras(AIRE_MAX, true));
+    CHECK(energiaTras(50.0f, false) < energiaTras(AIRE_MAX, false));
+    CHECK(energiaTras(50.0f, false) > 40.0f);          // aun recarga
+}
+
+TEST_CASE("Nadar gasta energia como correr (doble toque de W)") {
+    // PEDIDO (2026-12-22): "y gaste energia como si corrieras".
+    CHECK(GASTO_NADAR == GASTO_CORRER);
+    auto tras = [](bool agua) {
+        Estado s;
+        Entradas e; e.corriendo = true;
+        if (agua) { e.nadando = true; e.enSuelo = false; e.rapidez = 2.2f; } else e.rapidez = 5.6f;
+        pasar(s, e, 3.0f);
+        return s.energia;
+    };
+    CHECK(tras(true) == doctest::Approx(tras(false)).epsilon(0.01));
 }
 
 TEST_CASE("Barras: la lava, el fuego y la temperatura extrema quitan vida") {

@@ -3727,6 +3727,13 @@ inline BlockType cadaverColibriDe(const char* id) {
     return BLOCK_AIR;
 }
 
+// ⭐ (2026-12-22) Los items que se dibujan como el ANIMAL en 3D (huevos de spawn
+// y cadaveres): en el inventario (drawItemIcon), sueltos y en la mano
+// (dibujarAnimalComoItem). No llevan PNG a proposito: el icono ES el animal.
+inline bool esItemConAnimal3D(BlockType t) {
+    return esHuevoDeSpawn(t) || esCadaverDePecari(t) || esCadaverColibri(t);
+}
+
 // El mismo tazon, lleno de AGUAMIEL. Devuelve BLOCK_AIR si no era un tazon
 // vacio.
 //

@@ -69,6 +69,81 @@ constexpr int NPERFIL_PECARI = 64;
 // Se usa en el mundo (main.cpp) y en el icono (IconoAnimal3D.h).
 constexpr float GANANCIA_ATLAS_PECARI = 1.4f;
 
+// ============================================================================
+// ⭐ POR QUE SEGUIA CASI NEGRO CON LA GANANCIA, Y LOS DOS ARREGLOS (2026-12-22)
+// ============================================================================
+// PEDIDO: "mejora la calidad" -> "los pecaris se ven casi negros y no se
+// distingue el collar ni los labios blancos".
+//
+// MEDIDO en los PNG (System.Drawing, media de cada isla): dorsal del collar
+// 61/57/51, ventral 89/77/69, cara 86/77/69; labios blancos: dorsal 41/39/35,
+// ventral 69/62/56. El fondo entre islas es gris 48 (opaco), asi que los
+// mipmaps no oscurecen las islas: el problema no es la textura en la GPU.
+// Tampoco el volteo (eso ya se arreglo, ver main.cpp texturaPecari).
+//
+// Son dos multiplicaciones que se apilan:
+//   1. LA LAMINA ES OSCURA. Es una ilustracion y lleva su propio sombreado
+//      pintado: el lomo esta en 61/255 (24 %), cuando un pecari de collar al
+//      sol se lee gris pardo medio (~40 %). GL_MODULATE nunca puede pasar del
+//      color de la lamina: el color del vertice se recorta a 1 en el pipeline
+//      fijo, asi que la GANANCIA de 1.4 solo levantaba los costados, el lomo ya
+//      estaba en el techo (61).
+//   2. LA LUZ DEL MUNDO ES DURA PARA UNA PIEL YA SOMBREADA. A mediodia el
+//      contraste del motor llega a 0.85: f = 1 - 0.85 (1 - n.l) deja el costado
+//      en 0.45 y la panza en 0.15. Encima de la sombra PINTADA de la lamina,
+//      los costados salian en 61*0.63 = 38/255 y la panza, donde esta el
+//      blanco de los labios y el collar de abajo, en negro.
+//
+// ARREGLOS (los dos gratis por cuadro):
+//   1. ACLARAR LA LAMINA AL CARGARLA, con una curva de gamma (sale = entra^g).
+//      Levanta las sombras sin quemar los blancos: 61 -> 81, 89 -> 110,
+//      200 (collar) -> 210, 255 -> 255. Una pasada por pixel al subir el atlas
+//      (1 M de pixeles con una tabla de 256: ~3 ms una vez por especie).
+//   2. LA SOMBRA DEL MUNDO, A DOS TERCIOS, SOLO CON ATLAS: la lamina ya trae su
+//      volumen pintado, asi que el animal texturizado aplica una fraccion del
+//      contraste (CONTRASTE_ATLAS_PECARI). Sin atlas (color por vertice) la luz
+//      es la de siempre. Los bloques del mundo hacen lo mismo: su cara mas
+//      oscura (abajo) queda en ~0.5, no en 0.15.
+// ============================================================================
+// MEDIDO en el banco (fotos de cerca a mediodia, VOXELWORLD_PECARI_GAMMA y
+// VOXELWORLD_PECARI_CONTRASTE): con 0.70 / 0.55 salian gris plata, mas claros
+// que un pecari de verdad; con 0.85 / 0.70, otra vez casi negros de lejos.
+// 0.80 / 0.65 deja el gris pardo oscuro entrecano y el collar a la vista.
+constexpr float GAMMA_ATLAS_PECARI = 0.80f;
+constexpr float CONTRASTE_ATLAS_PECARI = 0.65f;
+// Cuanto baja la isla DORSAL por debajo del ecuador del anillo, a cada lado
+// (radianes; 0.40 = 23 grados). Ver `cuerpo` en CalcularUVPecari.
+constexpr float COSTURA_PECARI = 0.40f;
+
+// La tabla de la curva: tabla[v] = 255 * (v/255)^gamma, redondeada. Es
+// monotona, deja el 0 en 0 y el 255 en 255.
+inline void TablaAclaradoPecari(float gamma, uint8_t tabla[256]) {
+    for (int v = 0; v < 256; ++v) {
+        const float s = 255.0f * std::pow((float)v / 255.0f, gamma) + 0.5f;
+        tabla[v] = (uint8_t)(s < 0.0f ? 0.0f : (s > 255.0f ? 255.0f : s));
+    }
+}
+
+// Aclara un atlas RGBA en sitio: R, G y B por la tabla; el alfa no se toca.
+inline void AclararAtlasPecari(uint8_t* rgba, size_t nPixeles, float gamma = GAMMA_ATLAS_PECARI) {
+    if (!rgba || gamma == 1.0f) return;
+    uint8_t tabla[256];
+    TablaAclaradoPecari(gamma, tabla);
+    for (size_t i = 0; i < nPixeles; ++i) {
+        uint8_t* p = rgba + i * 4;
+        p[0] = tabla[p[0]];
+        p[1] = tabla[p[1]];
+        p[2] = tabla[p[2]];
+    }
+}
+
+// El contraste que aplica el animal: el del mundo si se dibuja con su color
+// por vertice, una fraccion si lleva el atlas (que ya trae la sombra pintada).
+inline float ContrasteDibujoPecari(float contrasteMundo, bool conAtlas,
+                                   float fraccion = CONTRASTE_ATLAS_PECARI) {
+    return conAtlas ? contrasteMundo * fraccion : contrasteMundo;
+}
+
 
 // Una isla del atlas (la escribe la herramienta; ver PecariAtlasDatos.h).
 struct IslaAtlasPecari {
@@ -244,18 +319,28 @@ inline void CalcularUVPecari(MallaAnimal& malla, const ParametrosPecari& p,
 
     // El cuerpo: mitad de arriba del anillo a la dorsal, la de abajo a la ventral.
     // `ang` en radianes (0 = +X, pi/2 = arriba); `dorsal` lo decide el triangulo.
+    // ⭐ LA COSTURA LOMO/VIENTRE, BAJO EL COSTADO (2026-12-22). PEDIDO: "mejora la
+    // calidad". Antes la dorsal cubria justo la mitad de arriba del anillo y la
+    // costura caia en el ECUADOR del costado (lo mas ancho, lo que mas se ve de
+    // lado): pelo canoso de la dorsal contra el pardo rosado de la ventral (la
+    // lamina: 61 contra 89 de luma), una raya horizontal a lo largo del animal.
+    // En el pecari de verdad el costado es del pelo del lomo y la panza clara
+    // solo se ve por debajo. La dorsal baja ahora COSTURA_PECARI por cada lado
+    // (la costura queda a media altura de la panza, en sombra) y la ventral se
+    // queda con el arco de abajo. Mismas islas, mismos bordes: solo cambia donde
+    // empieza cada una.
     auto cuerpo = [&](float z, float ang, bool dorsal, float* uv) {
         if (dorsal) {
             if (ang > 1.5f * PI) ang -= TAU;
             // c = 0 en +X (izquierda del animal) -> borde de ABAJO de la isla
             // (visto desde arriba con el morro a la izquierda, su derecha queda arriba).
-            const float c = lim(ang / PI, 0.0f, 1.0f);
+            const float c = lim((ang + COSTURA_PECARI) / (PI + 2.0f * COSTURA_PECARI), 0.0f, 1.0f);
             columnas(DOR, tramos(zD, xD, 4, z), 1.0f - c, uv);
         } else {
             if (ang < 0.5f * PI) ang += TAU;
             // c = 0 en -X (derecha del animal) -> borde de ARRIBA (visto desde abajo
             // con el morro a la derecha, su derecha queda arriba).
-            const float c = lim((ang - PI) / PI, 0.0f, 1.0f);
+            const float c = lim((ang - PI - COSTURA_PECARI) / (PI - 2.0f * COSTURA_PECARI), 0.0f, 1.0f);
             columnas(VEN, tramos(zV, xV, 4, z), c, uv);
         }
     };
@@ -351,7 +436,8 @@ inline void CalcularUVPecari(MallaAnimal& malla, const ParametrosPecari& p,
         for (int k = 0; k < 3; ++k) zc += V[k]->pos.z;
         zc /= 3.0f;
         const float angMedio = (an[0] + an[1] + an[2]) / 3.0f * TAU;
-        const bool arriba = std::sin(angMedio) >= 0.0f;
+        // Dorsal hasta COSTURA_PECARI por debajo del ecuador (ver `cuerpo`).
+        const bool arriba = std::sin(angMedio) >= -std::sin(COSTURA_PECARI);
 
         float uv[3][2];
         for (int k = 0; k < 3; ++k) {
@@ -385,7 +471,18 @@ inline void CalcularUVPecari(MallaAnimal& malla, const ParametrosPecari& p,
                 case PIEZA_CRIN: {
                     // La raya del lomo: la linea media de la dorsal.
                     const float c = 0.5f - v.pos.x / (PI * C.anchoTorso * 0.5f);
-                    columnas(DOR, tramos(zD, xD, 4, v.pos.z), 1.0f - lim(c, 0.0f, 1.0f), o);
+                    float nx = tramos(zD, xD, 4, v.pos.z);
+                    // ⭐ LAS RAYAS DE LA GRUPA (2026-12-22). PEDIDO: "mejora la
+                    // calidad". La lamina pinta la GLANDULA (el ovalo rosado del
+                    // lomo, marca 3 de la dorsal) justo en la linea media, y la
+                    // crin es una aleta alta: toda su altura caia en esas pocas
+                    // columnas y salia una raya clara estirada sobre la grupa.
+                    // En el animal la glandula queda bajo el pelo de la crin, que
+                    // es oscuro: la crin toma el pelo de justo antes de la
+                    // glandula. El lomo (TRONCO) la sigue mostrando, como la lamina.
+                    const float xG = DOR.marcas[6], RADIO_GLANDULA = 0.06f;
+                    if (std::fabs(nx - xG) < RADIO_GLANDULA) nx = xG - RADIO_GLANDULA;
+                    columnas(DOR, nx, 1.0f - lim(c, 0.0f, 1.0f), o);
                     break;
                 }
                 case PIEZA_PATA_DEL_DER: case PIEZA_PATA_DEL_IZQ:

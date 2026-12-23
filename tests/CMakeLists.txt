@@ -48,6 +48,7 @@ add_executable(voxel_tests
     test_pecari_malla.cpp
     test_pecari_atlas.cpp          # PEDIDO 2026-12-17: el atlas de la lamina del usuario
     test_pecari_labios.cpp         # PEDIDO 2026-12-17: el pecari de labios blancos
+    test_calidad_pecari.cpp        # PEDIDO 2026-12-22: "mejora la calidad" (pecari oscuro, volteo stb, iconos)
     test_pecari_pulido.cpp
     test_perfil.cpp
     test_ocotales.cpp
@@ -172,6 +173,7 @@ add_executable(voxel_tests
     test_colibri_anim.cpp
     test_colibri_huevo.cpp
     test_colibri_vida.cpp
+    test_colibri_carga.cpp
     test_arranque.cpp
     test_arranque_rend2.cpp
     test_celdas_juntas.cpp

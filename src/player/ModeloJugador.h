@@ -309,6 +309,12 @@ struct Estado {
     bool  agachado = false;
     bool  tumbado = false;   // boca abajo (SHIFT dos veces, ver Postura.h)
     bool  volando = false;
+    // ⭐ EN EL AGUA HONDA (2026-12-22, PEDIDO: "con animacion de nadar y flotes"):
+    // nadando (doble toque de W) va tendido y da brazadas de crol; sin nadar,
+    // flota en vertical pedaleando. `faseNado` avanza con las brazadas.
+    bool  nadando = false;
+    bool  flotando = false;
+    float faseNado = 0;      // radianes: una vuelta = una brazada de cada brazo
     bool  golpeando = false; // clic izquierdo mantenido: el brazo derecho pica
     float tiempo = 0;        // segundos
     float giroCuello = 0;    // radianes: cabeza menos pelvis (ver GiroCuerpo)
@@ -1250,6 +1256,89 @@ inline Pose poseDe(const Estado& e) {
     // medio ciclo detras de la izquierda.
     const float t0 = e.fasePaso / (2.0f * PI);
     const float tPierna[2] = { t0 - std::floor(t0), t0 + 0.5f - std::floor(t0 + 0.5f) };
+
+    // ⭐ NADANDO: CROL (2026-12-22, PEDIDO: "con animacion de nadar y flotes").
+    // Tendido boca abajo (el mismo giro que tumbado, `resolver`), cada brazo da
+    // su brazada medio ciclo detras del otro: TRACCION bajo el agua (55 % del
+    // ciclo: de estirado al frente a la cadera, con el codo alto a media
+    // brazada) y RECOBRO por fuera (el codo sube y sale por el lado). Tres
+    // patadas por brazada, piernas casi rectas y la punta estirada, y el
+    // cuerpo rota sobre la columna hacia el brazo que tira. Mirar arriba
+    // levanta el pecho; mirar abajo lo tiende del todo (va a bucear).
+    // Proporciones de la brazada: crol de nado libre (~55/45 traccion/recobro,
+    // patada de 6 tiempos) -- INFERIDO de la tecnica estandar, no medido aqui.
+    if (e.nadando && !e.volando) {
+        const float u0 = e.faseNado / (2.0f * PI);
+        p.tumbado = 0.92f;
+        p.levantaPecho = sujetar((e.mirada + 10.0f) / 60.0f, 0.0f, 1.0f) * 0.8f;
+        for (int l = 0; l < 2; ++l) {
+            float u = u0 + (l == 0 ? 0.0f : 0.5f);
+            u -= std::floor(u);
+            Brazo& b = p.brazo[l];
+            if (u < 0.55f) {
+                const float t = u / 0.55f;
+                const float s = 0.5f - 0.5f * std::cos(PI * t);          // 0..1 suave
+                b.flex = 3.00f - 3.55f * s;                             // del frente a la cadera
+                b.codo = 0.25f + 1.05f * std::sin(PI * t);              // codo alto a media traccion
+                b.abd = 0.20f + 0.10f * std::sin(PI * t);
+                b.prono = 0.9f;
+                b.munFlex = 0.15f;
+            } else {
+                const float t = (u - 0.55f) / 0.45f;
+                const float s = 0.5f - 0.5f * std::cos(PI * t);
+                b.flex = -0.55f + 3.55f * s;                            // de vuelta al frente, por fuera
+                b.codo = 0.35f + 1.35f * std::sin(PI * t);
+                b.abd = 0.35f + 0.75f * std::sin(PI * t);               // el codo sale por el lado
+                b.rot = 0.45f * std::sin(PI * t);
+                b.prono = 1.1f;
+                b.munFlex = -0.10f;
+            }
+            manoRelajada(b, 0.05f);
+            for (int d = 0; d < 4; ++d) { b.abre[d] = 0.04f; b.dedo[d][0] = 0.10f; }   // la mano en pala
+            Pierna& g = p.pierna[l];
+            const float k = 6.0f * PI * u0 + (l == 0 ? 0.0f : PI);
+            g.flex = 0.06f + 0.22f * std::sin(k);
+            g.rodilla = 0.18f + 0.30f * std::fmax(0.0f, std::sin(k + 0.7f));
+            g.abd = 0.05f;
+            g.tobillo = -0.85f;                                         // la punta estirada
+        }
+        p.giroTorso = 0.32f * std::sin(2.0f * PI * u0);                 // rota hacia el brazo que tira
+        // Respira por el lado del brazo que recobra: la cara gira un momento.
+        const float giraCara = std::fmax(0.0f, std::sin(2.0f * PI * u0 - 1.2f));
+        p.cuelloGiro = 0.75f * giraCara * giraCara;
+        p.cuelloFlex = -0.45f + 0.25f * p.levantaPecho;
+        limitar(p);
+        return p;
+    }
+    // ⭐ FLOTANDO: en vertical, "pedaleando" (piernas en batidora, una tras otra)
+    // y los brazos abiertos haciendo ochos con las manos para sostenerse. Al
+    // chapotear hacia delante el cuerpo se inclina un poco.
+    if (e.flotando && !e.volando) {
+        const float t = e.tiempo * 3.0f;
+        const float avanza = sujetar(e.rapidez / 1.2f, 0.0f, 1.0f);
+        p.tumbado = 0.30f * avanza;
+        for (int l = 0; l < 2; ++l) {
+            const float ph = t + (l == 0 ? 0.0f : PI);
+            Pierna& g = p.pierna[l];
+            g.flex = 0.80f + 0.28f * std::sin(ph);
+            g.rodilla = 1.20f + 0.45f * std::sin(ph + 1.2f);
+            g.abd = 0.42f + 0.10f * std::cos(ph);
+            g.rot = 0.30f;
+            g.tobillo = 0.10f * std::sin(ph + 0.5f);
+            Brazo& b = p.brazo[l];
+            const float c = std::sin(t * 1.3f + (l == 0 ? 0.0f : PI));
+            b.flex = 0.55f + 0.10f * c;
+            b.abd = 0.95f;
+            b.codo = 0.80f + 0.10f * c;
+            b.rot = 0.35f * c;                                          // la mano barre adelante y atras
+            b.prono = 1.25f + 0.35f * c;                                // y se gira en cada pasada (los ochos)
+            manoRelajada(b, 0.08f);
+        }
+        p.cuelloFlex = -0.15f;
+        p.giroTorso = e.giroCuello * 0.35f;
+        limitar(p);
+        return p;
+    }
 
     // TUMBADO: boca abajo, con los antebrazos delante en el suelo y las
     // piernas estiradas con el empeine apoyado. Al moverse, se arrastra: el

@@ -482,6 +482,12 @@ in float vMarTop;
 // color esta enmascarado y no hay recorte (uRecorte = 0): el fragmento solo
 // sirve por su profundidad, que la pone el rasterizador. Se sale en seco.
 uniform float uSoloProf;
+// ⭐ FPS (2026-12-22): EL FOLLAJE DE UNA CARA (emitirFollaje en main.cpp). Cada
+// tarjeta va una sola vez y su batch se dibuja sin descarte de caras: el dorso
+// se oscurece aqui (> 0: el factor, Follaje3D::DORSO), lo que antes horneaba la
+// segunda copia de la tarjeta en su color. 0 = las dos copias de antes.
+uniform float uCapaFollaje;
+uniform float uDorsoFollaje;
 
 in vec2 vUV;
 in vec3 vColor;
@@ -568,11 +574,13 @@ void main() {
     // La luz del dia de ESTE instante, no la de cuando se mallo el chunk: lo
     // que esta al cielo se escala de la una a la otra (brilloDeLuz es lineal
     // en el cielo: 0.10 + 0.90 * cielo a la intemperie). Lo cerrado no cambia.
-    float lumHorneada = dot(vColor, vec3(0.333));
+    vec3 colorV = vColor;
+    if (uDorsoFollaje > 0.0 && !gl_FrontFacing && abs(vCapa - uCapaFollaje) < 0.5) colorV *= uDorsoFollaje;
+    float lumHorneada = dot(colorV, vec3(0.333));
     float exteriorAlMallar = 0.10 + 0.90 * uSolMalla.x;
     float alCieloMalla = smoothstep(0.11, max(0.12, 0.55 * exteriorAlMallar), lumHorneada);
     float corrige = (0.10 + 0.90 * uSolMalla.y) / max(0.10 + 0.90 * uSolMalla.x, 0.001);
-    vec3 horneada = vColor * mix(1.0, corrige, alCieloMalla);
+    vec3 horneada = colorV * mix(1.0, corrige, alCieloMalla);
 
     vec3 luz = max(horneada * uIntensidad, vec3(uLuzMin));
     luz = pow(luz, vec3(uGamma));
@@ -658,6 +666,7 @@ struct ProgramaTerreno {
     GLint uTexturas = -1, uScroll = -1, uRecorte = -1, uOla = -1;
     GLint uCapaHoja = -1, uCapaFlora = -1, uCapaFollaje = -1;
     GLint uFollajeRigido = -1, uVientoFollaje = -1;     // 2026-12-20: la copa rigida (FollajeArbol.h)
+    GLint uDorsoFollaje = -1;   // 2026-12-22: el dorso del follaje de una cara (FPS)
     GLint uCapaMata = -1, uTiempoMata = -1, uNumEmpuje = -1, uEmpuje = -1;
     GLint uNieblaColor = -1, uNieblaIni = -1, uNieblaFin = -1;
     GLint uNieblaModo = -1, uNieblaDensidad = -1;
@@ -913,6 +922,7 @@ inline ProgramaTerreno crearPrograma(bool conRecorte = true) {
     p.uCapaFollaje = pglGetUniformLocation(prog, "uCapaFollaje");
     p.uFollajeRigido = pglGetUniformLocation(prog, "uFollajeRigido");
     p.uVientoFollaje = pglGetUniformLocation(prog, "uVientoFollaje");
+    p.uDorsoFollaje = pglGetUniformLocation(prog, "uDorsoFollaje");
     p.uTiempoMata  = pglGetUniformLocation(prog, "uTiempoMata");
     p.uNumEmpuje   = pglGetUniformLocation(prog, "uNumEmpuje");
     p.uEmpuje      = pglGetUniformLocation(prog, "uEmpuje");

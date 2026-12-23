@@ -17,6 +17,7 @@
 // ============================================================================
 #include <doctest/doctest.h>
 #include "stb/stb_image.h"
+#include "render/StbVolteo.h"
 #include "SiluetaItem.h"
 #include "ModeloItem3D.h"
 
@@ -261,8 +262,7 @@ TEST_CASE("Modelos de items: dibujarlos a .bmp (solo con VW_RENDER_ITEMS)") {
         const std::string nombre = std::filesystem::path(ruta).stem().string();
         if (filtro && nombre.find(filtro) == std::string::npos) continue;
         int tw = 0, th = 0, ch = 0;
-        stbi_set_flip_vertically_on_load(false);
-        unsigned char* datos = stbi_load(ruta.c_str(), &tw, &th, &ch, 4);
+        unsigned char* datos = StbVolteo::cargar(ruta.c_str(), &tw, &th, &ch, 4, false);   // al derecho, en el hilo
         if (!datos) continue;
         // Como en el juego: la textura del modelo va RELLENA (sin transparencias).
         // Con VW_RENDER_ORIGINAL se usa la original, para ver los agujeros de antes.

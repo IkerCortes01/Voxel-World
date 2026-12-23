@@ -383,3 +383,64 @@ TEST_CASE("FollajeArbol: un arbol talado deja pocas hojas, no un item por ramill
     CHECK(palos > 0);
     CHECK(palos < nodos / 4);
 }
+
+// ⭐ FPS (2026-12-22): EL FOLLAJE DE UNA CARA (main.cpp, emitirFollaje). Cada
+// tarjeta va una sola vez, sin descarte de caras, y el shader oscurece su dorso
+// con gl_FrontFacing (Follaje3D::DORSO). Es la misma imagen que las dos copias
+// de antes si: (1) el dorso es el mismo factor que se horneaba (0,80), y (2) las
+// ramas y ramitas, que antes iban a 0,85/0,80 por detras, son tubos cuya cara
+// (el orden de sus vertices) mira HACIA FUERA: desde fuera se ve su cara, nunca
+// su dorso. Esto comprueba las dos cosas.
+TEST_CASE("FollajeArbol (FPS): una cara por tarjeta da la misma imagen: dorso 0,80 y tubos que miran hacia fuera") {
+    CHECK(Follaje3D::DORSO == doctest::Approx(0.80f));
+    auto haciaFuera = [](const std::vector<Flora3D::Cuadro>& q, size_t desde, size_t n) {
+        // El eje del tubo: el centro de sus n caras.
+        double c[3] = { 0, 0, 0 };
+        for (size_t k = desde; k < desde + n; ++k)
+            for (int i = 0; i < 4; ++i) for (int e = 0; e < 3; ++e) c[e] += q[k].p[i][e] / (4.0 * (double)n);
+        int bien = 0;
+        for (size_t k = desde; k < desde + n; ++k) {
+            const auto& p = q[k].p;
+            const double a[3] = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
+            const double b[3] = { p[3][0] - p[0][0], p[3][1] - p[0][1], p[3][2] - p[0][2] };
+            const double nr[3] = { a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0] };
+            double m[3] = { 0, 0, 0 };
+            for (int i = 0; i < 4; ++i) for (int e = 0; e < 3; ++e) m[e] += p[i][e] / 4.0;
+            const double d = nr[0] * (m[0] - c[0]) + nr[1] * (m[1] - c[1]) + nr[2] * (m[2] - c[2]);
+            bien += d > 0.0 ? 1 : 0;
+        }
+        return bien;
+    };
+    // Las ramas maestras: tramos de 4 caras.
+    auto hoja = [](int dx, int dy, int dz) {
+        const BlockType v = arbolEn(8 + dx, 5 + dy, 8 + dz);
+        if (!esHojaDeArbol(v)) return -2;
+        const int e = Follaje3D::especieDe(v);
+        return e >= 0 ? e : -1;
+    };
+    std::vector<Flora3D::Cuadro> q;
+    Follaje3D::ramasDeTronco(8, 5, 8, hoja, q);
+    REQUIRE(!q.empty());
+    REQUIRE(q.size() % 4 == 0);
+    for (size_t t = 0; t < q.size(); t += 4) CHECK(haciaFuera(q, t, 4) == 4);
+    // La ramita de cada celda (las 4 primeras piezas de construir, con madre).
+    int celdas = 0;
+    for (int x = 0; x < 16; ++x)
+        for (int y = 0; y < 16; ++y)
+            for (int z = 0; z < 16; ++z) {
+                if (!esHojaDeArbol(arbolEn(x, y, z))) continue;
+                Follaje3D::Celda cel;
+                cel.especie = Follaje3D::especieDe(arbolEn(x, y, z));
+                if (cel.especie < 0) continue;
+                cel.x = x; cel.y = y; cel.z = z;
+                cel.detalle = 2;
+                Follaje3D::vecindad(cel, [&](int dx, int dy, int dz) { return tipoDe(arbolEn(x + dx, y + dy, z + dz)); });
+                std::vector<Flora3D::Cuadro> pz;
+                Follaje3D::construir(cel, pz);
+                const bool conMadre = cel.madreX != 0 || cel.madreY != 0 || cel.madreZ != 0;
+                if (!conMadre || pz.size() < 4) continue;
+                CHECK(haciaFuera(pz, 0, 4) == 4);
+                ++celdas;
+            }
+    CHECK(celdas > 10);
+}

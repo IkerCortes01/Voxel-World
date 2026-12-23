@@ -17,6 +17,7 @@
 #include "fauna/ColibriPicoAncho.h"
 #include "../AI simulator/ColibriPicoAnchoModelo3D.h"
 #include "stb/stb_image.h"   // la implementacion esta en test_items_sueltos.cpp
+#include "render/StbVolteo.h"
 
 namespace {
 namespace C = Colibries;
@@ -35,7 +36,7 @@ std::string carpetaPA() {
 struct Img { int w = 0, h = 0; std::vector<unsigned char> px; bool ok() const { return w > 0; } };
 Img leer(const std::string& ruta) {
     Img im; int c = 0;
-    unsigned char* d = stbi_load(ruta.c_str(), &im.w, &im.h, &c, 4);
+    unsigned char* d = StbVolteo::cargar(ruta.c_str(), &im.w, &im.h, &c, 4, false);   // al derecho (2026-12-22)
     if (!d) { im.w = 0; return im; }
     im.px.assign(d, d + (size_t)im.w * im.h * 4);
     stbi_image_free(d);

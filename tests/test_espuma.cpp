@@ -7,6 +7,7 @@
 // mayoria".
 
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include <algorithm>
 #include <cmath>
@@ -148,7 +149,7 @@ TEST_CASE("Agua: el color cambia con el fondo la mitad de deprisa que antes") {
 TEST_CASE("Agua: sin paredes, un solo mallador, y el shader dice lo mismo que Oleaje.h") {
     const std::string raiz = raizOlas();
     REQUIRE_FALSE(raiz.empty());
-    const std::string m = leerOlas(raiz + "src/main.cpp");
+    const std::string m = FuenteMotor::con([&](const std::string& r_) { return leerOlas(raiz + r_); });
     const std::string g = leerOlas(raiz + "src/render/TerrenoGL.h");
     REQUIRE_FALSE(m.empty());
     REQUIRE_FALSE(g.empty());
@@ -575,7 +576,7 @@ TEST_CASE("Agua: todas sus caras llevan la textura del bloque, el chorro tambien
     const std::string raiz = raizOlas();
     REQUIRE_FALSE(raiz.empty());
     const std::string g = leerOlas(raiz + "src/render/TerrenoGL.h");
-    const std::string m = leerOlas(raiz + "src/main.cpp");
+    const std::string m = FuenteMotor::con([&](const std::string& r_) { return leerOlas(raiz + r_); });
     REQUIRE_FALSE(g.empty());
     REQUIRE_FALSE(m.empty());
     // El vertice pasa su altura y el fragmento arma la posicion en el mundo.

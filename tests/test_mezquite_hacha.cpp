@@ -3,6 +3,7 @@
 // SOBRE NIVELES Y EL BARRO QUE SE SECA EN LUGAR SECO
 // ============================================================================
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BarroAlSol.h"
 #include "BlockType.h"
@@ -19,13 +20,13 @@
 namespace {
 std::string raizMz() {
     for (const char* p : { "", "../", "../../", "../../../" }) {
-        std::ifstream f(std::string(p) + "src/main.cpp");
+        FuenteMotor::Flujo f{std::string(p)};
         if (f.good()) return p;
     }
     return "";
 }
 std::string fuenteMz() {
-    std::ifstream f(raizMz() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizMz()};
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
 }  // namespace

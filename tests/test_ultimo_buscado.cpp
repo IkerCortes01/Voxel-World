@@ -4,6 +4,7 @@
 // mismo que el find del std::map, con altas, bajas, vaciados y reasignaciones
 // (subiendo la epoca como lo hace World), y con dos mapas a la vez.
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "UltimoBuscado.h"
 
 #include <atomic>
@@ -83,13 +84,8 @@ TEST_CASE("UltimoBuscado: con dos mapas no se cruzan") {
 TEST_CASE("UltimoBuscado: World::getChunk lo usa y cada cambio del mapa sube la epoca") {
     // Comprobacion de fuente: getChunk pasa por aqui, y cada erase/clear/
     // asignacion de `chunks` en main.cpp va seguida de la subida de epoca.
-    std::FILE* f = std::fopen(RAIZ_PROYECTO "/src/main.cpp", "rb");
-    REQUIRE(f != nullptr);
-    std::string src;
-    char buf[1 << 16];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) src.append(buf, n);
-    std::fclose(f);
+    const std::string src = FuenteMotor::leer(RAIZ_PROYECTO "/");   // Motor.h + motor/*.cpp + main.cpp
+    REQUIRE_FALSE(src.empty());
     CHECK(src.find("thread_local UltimoBuscado<Vec3i, Chunk> ultimo;") != std::string::npos);
     const std::string sube = "g_epocaChunks.fetch_add(1, std::memory_order_relaxed);";
     int cambios = 0, sinSubir = 0;

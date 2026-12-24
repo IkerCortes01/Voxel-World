@@ -7,6 +7,7 @@
 // tu crearas 50 tipos de combinaciones [...] cada [combustible] da mas calor y
 // dura mas que otros, los minerales duran mas que los vegetales".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include <cstring>
 #include <fstream>
@@ -23,7 +24,7 @@ using namespace Horno;
 namespace {
 std::string raizH() {
     for (const char* p : { "", "../", "../../", "../../../" }) {
-        std::ifstream f(std::string(p) + "src/main.cpp");
+        FuenteMotor::Flujo f{std::string(p)};
         if (f.good()) return p;
     }
     return "";
@@ -309,7 +310,7 @@ TEST_CASE("Horno: lo nuevo son items con nombre, imagen y sitio en el juego") {
     const char* const IMAGEN[] = { "Lingote de cobre.png", "Lingote de zinc.png", "Lingote de laton.png",
                                    "Lingote de hierro.png", "Lingote de acero.png", "Cal.png", "Ceniza.png",
                                    "Mortero.png", "Ladrillo cocido.png" };
-    const std::string src = leerH("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerH);
     REQUIRE(!src.empty());
     for (int i = 0; i < 9; ++i) {
         CAPTURE(i);
@@ -382,7 +383,7 @@ TEST_CASE("Horno: la boca mira a quien lo coloca, y se enciende sin cambiar de l
     CHECK_FALSE(esHorno(BLOCK_MESA_REFINERIA));
     // En el inventario solo hay un horno: los girados y encendidos no salen en el creativo.
     for (int g = 1; g < 4; ++g) CHECK(fueraDelCreativo(hornoCon(g, false)));
-    const std::string src = leerH("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerH);
     REQUIRE(!src.empty());
     CHECK(src.find("blockToPlace = hornoCon(giroDeHornoAlColocar(direction.x, direction.z), false);") != std::string::npos);
     CHECK(src.find("if (face == caraDeLaBoca(type)) return getTexture(\"Horno de Barro.png\");") != std::string::npos);

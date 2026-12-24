@@ -3,6 +3,7 @@
 // PEDIDO: "agrega en todo Voxel World que puedas escribir con minusculas, poner
 // acentos, simbolos, signos y poner manual mayusculas y el @, y otros mas".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "Cuenta.h"
 #include "WorldName.h"
@@ -168,7 +169,7 @@ TEST_CASE("Texto: el nombre de un mundo y el de la cuenta admiten todo el teclad
 }
 
 TEST_CASE("Texto: el motor escribe y dibuja con todo el teclado en sus campos") {
-    const std::string src = fuente("src/main.cpp");
+    const std::string src = FuenteMotor::con(fuente);
     REQUIRE_FALSE(src.empty());
     // Los rotulos ya no se quedan en blanco con lo que la fuente de siempre no tiene.
     CHECK(src.find("else dibujarGlifoBits(cp, currentX, y, size);") != std::string::npos);

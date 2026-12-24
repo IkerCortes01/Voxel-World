@@ -4,6 +4,7 @@
 // Aqui se ejecuta el MISMO codigo que usa el juego (src/VHFE.h) sobre una
 // rejilla pequena, sin mundo ni OpenGL.
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include <algorithm>
 #include <chrono>
@@ -472,7 +473,7 @@ TEST_CASE("VHFE: el juego da pasos seguidos mientras haya tiempo, no uno cada 50
 #ifdef RAIZ_PROYECTO
     std::string raiz = RAIZ_PROYECTO;
     if (!raiz.empty() && raiz.back() != '/' && raiz.back() != '\\') raiz += '/';
-    std::ifstream fm(raiz + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo fm{raiz};
     REQUIRE(fm.good());
     const std::string m((std::istreambuf_iterator<char>(fm)), std::istreambuf_iterator<char>());
     // 2026-12-13: ya no son "pasos seguidos": una ola cada 0,25 s, como Minecraft

@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include <fstream>
 #include <string>
 #include <vector>
@@ -83,7 +84,7 @@ TEST_CASE("Texturas: todas las que pide el codigo existen en disco") {
     // pase en silencio dando falsa seguridad.
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     const std::vector<std::string> pedidas = texturasPedidas(fuente);
@@ -230,7 +231,7 @@ TEST_CASE("Texturas: el codigo ya no pide los nombres viejos") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     // Estos nombres YA NO existen en disco.

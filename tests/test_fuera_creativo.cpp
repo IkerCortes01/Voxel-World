@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "BlockType.h"
 #include <fstream>
 #include <sstream>
@@ -36,10 +37,10 @@ TEST_CASE("Niveles: un material que se coloca por niveles no tapa la capa, la su
     // de devolver un cubo cuando lo de la mano admite niveles.
     std::string raiz;
     for (const char* r : { "", "../", "../../", "../../../", "../../../../" }) {
-        std::ifstream f(std::string(r) + "src/main.cpp");
+        FuenteMotor::Flujo f{std::string(r)};
         if (f) { raiz = r; break; }
     }
-    std::ifstream f(raiz + "src/main.cpp");
+    FuenteMotor::Flujo f{raiz};
     std::stringstream ss;
     ss << f.rdbuf();
     const std::string s = ss.str();

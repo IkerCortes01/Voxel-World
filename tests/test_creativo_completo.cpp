@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "BlockType.h"
 #include <fstream>
 #include <string>
@@ -88,7 +89,7 @@ TEST_CASE("Texturas: todo bloque colocable tiene su textura declarada") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     const std::string cuerpo = cuerpoGetBlockTexture(fuente);
@@ -159,7 +160,7 @@ TEST_CASE("Texturas: los bloques nuevos estan declarados") {
     // se olvidan. Si alguno faltara, saldria como piedra gris.
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
-    const std::string cuerpo = cuerpoGetBlockTexture(leerArchivo(raiz + "src/main.cpp"));
+    const std::string cuerpo = cuerpoGetBlockTexture(FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); }));
     REQUIRE_FALSE(cuerpo.empty());
 
     const char* NUEVOS[] = {
@@ -199,7 +200,7 @@ TEST_CASE("Creativo: los bloques nuevos estan en el menu") {
     // la penca del agave no aparecian en el inventario.
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
-    const std::string cuerpo = cuerpoCreativo(leerArchivo(raiz + "src/main.cpp"));
+    const std::string cuerpo = cuerpoCreativo(FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); }));
     REQUIRE_FALSE(cuerpo.empty());
 
     const char* DEBEN_ESTAR[] = {
@@ -233,7 +234,7 @@ TEST_CASE("Creativo: no entra lo que no es un objeto") {
     // del mundo, no objetos. Meterlos en el menu daria items sin sentido.
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
-    const std::string cuerpo = cuerpoCreativo(leerArchivo(raiz + "src/main.cpp"));
+    const std::string cuerpo = cuerpoCreativo(FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); }));
     REQUIRE_FALSE(cuerpo.empty());
 
     // El horno ENCENDIDO es un estado del horno, no un objeto aparte.
@@ -250,7 +251,7 @@ TEST_CASE("Creativo: cabe todo en el inventario") {
     // Se cuenta cuantos objetos declara el creativo y se compara con el tope.
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
-    const std::string cuerpo = cuerpoCreativo(leerArchivo(raiz + "src/main.cpp"));
+    const std::string cuerpo = cuerpoCreativo(FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); }));
     REQUIRE_FALSE(cuerpo.empty());
 
     // Llamadas explicitas a ponerEnCreativo(...)
@@ -316,7 +317,7 @@ TEST_CASE("Creativo: los bloques muertos no entran al menu") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string cuerpo = cuerpoCreativo(leerArchivo(raiz + "src/main.cpp"));
+    const std::string cuerpo = cuerpoCreativo(FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); }));
     REQUIRE_FALSE(cuerpo.empty());
 
     // Los dos filtros tienen que estar EN EL BUCLE. Sin ellos vuelven las 47
@@ -383,7 +384,7 @@ TEST_CASE("Creativo: el pedazo de piedra se dibuja como item, no como cubo") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     // Su sprite de item tiene que seguir registrado en la tabla.
@@ -416,10 +417,10 @@ TEST_CASE("Creativo: el pedazo de piedra se dibuja como item, no como cubo") {
 TEST_CASE("Mundo nuevo: ninguna bandera de campo de texto sobrevive al entrar al juego") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
-    const std::string f = leerArchivo(raiz + "src/main.cpp");
+    const std::string f = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(f.empty());
     // 1. La guarda mira la pantalla, no solo la bandera.
-    const size_t ini = f.find("static bool campoDeTextoActivo(const GameState* s) {");
+    const size_t ini = f.find("bool campoDeTextoActivo(const GameState* s) {");   // ya no es static: la usan dos modulos (2026-12-23)
     REQUIRE(ini != std::string::npos);
     const std::string cuerpo = f.substr(ini, 500);
     CHECK(cuerpo.find("s->isEditingWorldName && s->screenState == SCREEN_WORLD_SELECT") != std::string::npos);

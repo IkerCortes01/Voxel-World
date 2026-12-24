@@ -4,6 +4,7 @@
 // PEDIDO: "actualice y anadi mas cosas, agregalas".
 // ============================================================================
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "Formas.h"
@@ -20,7 +21,7 @@
 namespace {
 std::string raizAn() {
     for (const char* p : { "", "../", "../../", "../../../" }) {
-        std::ifstream f(std::string(p) + "src/main.cpp");
+        FuenteMotor::Flujo f{std::string(p)};
         if (f.good()) return p;
     }
     return "";
@@ -42,7 +43,7 @@ TEST_CASE("Anadidos: la dalbergia, el campeche y los tablones de mezquite son ma
         { BLOCK_WOOD_GUAYACAN, BLOCK_WOOD_GUAYACAN_DENTRO, BLOCK_LEAVES_GUAYACAN, BLOCK_PLANKS_GUAYACAN, "Guayacan" },
     };
     const std::string src = [] {
-        std::ifstream f(raizAn() + "src/main.cpp", std::ios::binary);
+        FuenteMotor::Flujo f{raizAn()};
         return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     }();
     REQUIRE_FALSE(src.empty());
@@ -135,7 +136,7 @@ TEST_CASE("Anadidos: las herramientas de cobre hacen lo de las de pedernal, mas 
     CHECK(std::strcmp(NombreItem::nombreDeItem(BLOCK_MARTILLO_COBRE), "MARTILLO DE COBRE") == 0);
     for (const char* img : { "Hacha de Cobre.png", "Pico de Cobre.png", "Martillo de Cobre.png", "Pepita de cobre.png" })
         CHECK(hay(std::string("resourcepacks/Textures/Items/") + img));
-    std::ifstream f(raizAn() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizAn()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     // Se fabrican con lingote de cobre, y el martillo de cobre vale para lo del taller.
@@ -195,7 +196,7 @@ TEST_CASE("Anadidos: cinco aceros, cada uno de sus dos minerales, con su lingote
 // [los] demas arboles, o sea, palos, [y] sea posible ponerlo en la mesa de
 // refineria".
 TEST_CASE("Sin hoz, y las maderas nuevas valen para lo mismo que las demas") {
-    std::ifstream f(raizAn() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizAn()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     // La hoz no se fabrica con nada, y las guardadas se retiran al entrar.
@@ -239,7 +240,7 @@ TEST_CASE("Sin hoz, y las maderas nuevas valen para lo mismo que las demas") {
 // realistas y las tunas crezcan mejor y que no puedan generarse si hay un
 // bloque tapando su generacion".
 TEST_CASE("Nopal de Castilla: cubo total con espinas en areolas, y tunas que crecen con sitio") {
-    std::ifstream f(raizAn() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizAn()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     // La pieza de la planta llena su casilla: la misma caja para ver y para tocar.
@@ -268,7 +269,7 @@ TEST_CASE("Nopal de Castilla: cubo total con espinas en areolas, y tunas que cre
 // levanto a mano: tallo fino, brazos tendidos en horizontal, copa ancha y plana
 // en los grandes, y tunas de los tres colores mezcladas.
 TEST_CASE("Nopal de Castilla: brazos tendidos, copa en los grandes y tunas mezcladas") {
-    std::ifstream f(raizAn() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizAn()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("if (!poner(x + dx, y0, z + dz)) break;") != std::string::npos);
@@ -281,7 +282,7 @@ TEST_CASE("Nopal de Castilla: brazos tendidos, copa en los grandes y tunas mezcl
 // FALLO REAL: un mundo recien creado guardaba sus chunks en la carpeta del
 // mundo que se habia jugado antes, porque el gestor de guardado seguia vivo.
 TEST_CASE("Guardado: un mundo nuevo no hereda el gestor de guardado del anterior") {
-    std::ifstream f(raizAn() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizAn()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     const size_t a = src.find("if (saveManager && saveManagerRuta != path) {");
@@ -296,7 +297,7 @@ TEST_CASE("Guardado: un mundo nuevo no hereda el gestor de guardado del anterior
 // maguey [...] y con los bloques sea el mismo codigo pero que sea cuando lo
 // sueltas con Q, aun se mantenga el boton de click derecho".
 TEST_CASE("Dejar suelto: todo item con clic derecho, y los bloques con Q") {
-    std::ifstream f(raizAn() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizAn()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     // Clic derecho: lo que no es un bloque se deja, con su desgaste.

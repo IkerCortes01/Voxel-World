@@ -8,6 +8,7 @@
 // Y: "puedes romper cada cristal por separado y dependiendo de que tan pequeno
 // o grande te dara diferente cantidad del mineral".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "BloqueCompuesto.h"
@@ -28,7 +29,7 @@ using namespace Mineral;
 namespace {
 std::string raizMi() {
     for (const char* p : { "", "../", "../../", "../../../" }) {
-        std::ifstream f(std::string(p) + "src/main.cpp");
+        FuenteMotor::Flujo f{std::string(p)};
         if (f.good()) return p;
     }
     return "";
@@ -306,7 +307,7 @@ TEST_CASE("Minerales: cada especie tiene sus modelos 3D, ligeros y bien encajado
 }
 
 TEST_CASE("Minerales: el juego los genera, los dibuja, los pica de uno en uno y los suelta con su roca") {
-    std::ifstream f(raizMi() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizMi()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     // Se generan con el terreno, segun la hondura y el sitio.
@@ -353,7 +354,7 @@ TEST_CASE("Minerales: se sacan con cualquier pico, y el de hierro es el mejor") 
     CHECK(std::strcmp(NombreItem::nombreDeItem(BLOCK_PICO_HIERRO), "PICO DE HIERRO") == 0);
     // Sin pico cuesta bastante mas, pero se puede.
     CHECK(SIN_PICO > 2.0f);
-    std::ifstream f(raizMi() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizMi()};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("return esPico(herramienta) ? Mineral::dureza(type) : Mineral::dureza(type) * Mineral::SIN_PICO;") != std::string::npos);

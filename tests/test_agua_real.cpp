@@ -11,6 +11,7 @@
 // corriente lo arrastra.
 
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include <cmath>
 #include <fstream>
@@ -174,12 +175,12 @@ TEST_CASE("Agua real: la corriente arrastra, mas cuanto mas hundido se va") {
 }
 
 TEST_CASE("Agua real: el motor le da al jugador el nivel y la corriente de verdad") {
-    const std::string m = leerFuente("src/main.cpp");
+    const std::string m = FuenteMotor::con(leerFuente);
     const std::string a = leerFuente("src/player/EngineAdapter.h");
     REQUIRE_FALSE(m.empty());
     REQUIRE_FALSE(a.empty());
     CHECK(m.find("g_worldQuery->setLiquidProviders(&nivelDeLiquidoMundo, &corrienteDeLiquidoMundo);") != std::string::npos);
-    const size_t fn = m.find("static float nivelDeLiquidoMundo(World* w, int x, int y, int z) {");
+    const size_t fn = m.find("float nivelDeLiquidoMundo(World* w, int x, int y, int z) {");   // ya no es static: main.cpp la registra desde otro modulo (2026-12-23)
     REQUIRE(fn != std::string::npos);
     const std::string cuerpo = m.substr(fn, 1100);
     CHECK(cuerpo.find("Compuesto::Agua::alturaVisual(b)") != std::string::npos);     // una lamina es una lamina

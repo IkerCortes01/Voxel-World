@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "stb/stb_image.h"          // solo declaraciones: la implementacion esta en test_items_sueltos.cpp
 #include "render/StbVolteo.h"
 #include "BlockType.h"
@@ -168,7 +169,7 @@ TEST_CASE("stb: el volteo del hilo manda; el global no hace nada en un hilo que 
 }
 
 TEST_CASE("stb: ningun cargador del juego usa ya el volteo GLOBAL") {
-    const std::string src = leer(raiz() + "src/main.cpp");
+    const std::string src = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     REQUIRE_FALSE(src.empty());
     // Ni el setter global (salvo dentro de comentarios que lo explican) ni el par false/true.
     CHECK(cuenta(src, "        stbi_set_flip_vertically_on_load(") == 0);
@@ -196,7 +197,7 @@ TEST_CASE("Iconos: los huevos y cadaveres de animal son items con el animal en 3
     CHECK_FALSE(esItemConAnimal3D(BLOCK_DIRT));
     CHECK_FALSE(esItemConAnimal3D(BLOCK_AIR));
 
-    const std::string src = leer(raiz() + "src/main.cpp");
+    const std::string src = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     REQUIRE_FALSE(src.empty());
     // El log ya no los cuenta como "sin imagen propia"...
     const size_t audit = src.find("[MODELO3D] sin imagen propia: ");

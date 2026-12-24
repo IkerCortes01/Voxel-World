@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "BlockType.h"
 #include <fstream>
 #include <iterator>
@@ -41,7 +42,7 @@ std::string fuenteMotor() {
 #ifdef RAIZ_PROYECTO
     std::string r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     if (!f.good()) return {};
     return std::string((std::istreambuf_iterator<char>(f)),
                         std::istreambuf_iterator<char>());

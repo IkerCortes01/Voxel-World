@@ -3,6 +3,7 @@
 // al ser colocado, mientras es golpeado, y mejora los sonidos de pisadas del
 // jugador a cada bloque, que sea unico y diferente cada bloque".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "audio/SonidoBloque.h"
@@ -145,7 +146,7 @@ TEST_CASE("Sonido: el mismo golpe suena distinto en dos bloques del mismo materi
 }
 
 TEST_CASE("Sonido: el motor los usa al colocar, al golpear, al romper y al pisar") {
-    const std::string src = leerS("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerS);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("sonarBloque(Audio::GestoBloque::COLOCAR, blockToPlace, 0.60f);") != std::string::npos);
     CHECK(src.find("sonarBloque(Audio::GestoBloque::GOLPEAR, blockType, 0.50f);") != std::string::npos);
@@ -197,7 +198,7 @@ double concentracionTonal(const std::vector<float>& s) {
 
 TEST_CASE("Sonido: hay materiales propios para barro, vidrio, metal y ceramica") {
     CHECK((int)StepMaterial::COUNT == 12);
-    const std::string src = leerS("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerS);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("if (b == BLOCK_GLASS) return Audio::StepMaterial::Glass;") != std::string::npos);
     CHECK(src.find("return Audio::StepMaterial::Metal;") != std::string::npos);

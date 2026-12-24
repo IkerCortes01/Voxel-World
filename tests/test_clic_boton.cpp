@@ -1,5 +1,6 @@
 // El mini sonido de los botones (src/audio/ClicBoton.h). Cabecera sin motor.
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "audio/ClicBoton.h"
 
@@ -48,7 +49,7 @@ TEST_CASE("ClicBoton: el motor lo llama desde el clic y desde cada tipo de boton
     r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
 #endif
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     REQUIRE(f.good());
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     CHECK(src.find("action == GLFW_PRESS) sonarClicDeBoton();") != std::string::npos);

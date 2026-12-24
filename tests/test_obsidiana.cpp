@@ -4,6 +4,7 @@
 // pero aparece mas en montes, crateres y cuevas, y que con el martillo hagas su
 // version afilada".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "FisicaCaida.h"
@@ -39,7 +40,7 @@ TEST_CASE("Obsidiana: el pedazo es un guijarro mas, y la afilada un item, con no
         INFO(png);
         CHECK_FALSE(leerO((std::string("resourcepacks/Textures/Items/") + png).c_str()).empty());
     }
-    const std::string src = leerO("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerO);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("{ BLOCK_PEDAZO_OBSIDIANA, \"Obsidiana.png\"") != std::string::npos);
     CHECK(src.find("{ BLOCK_OBSIDIANA_AFILADA, \"Obsidiana afilada.png\"") != std::string::npos);
@@ -48,7 +49,7 @@ TEST_CASE("Obsidiana: el pedazo es un guijarro mas, y la afilada un item, con no
 }
 
 TEST_CASE("Obsidiana: se afila con cualquiera de los dos martillos") {
-    const std::string src = leerO("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerO);
     REQUIRE_FALSE(src.empty());
     size_t recetas = 0;
     for (size_t k = src.find("CraftingRecipe recipe(BLOCK_OBSIDIANA_AFILADA, 1, true);"); k != std::string::npos;
@@ -69,7 +70,7 @@ TEST_CASE("Obsidiana: se afila con cualquiera de los dos martillos") {
 }
 
 TEST_CASE("Obsidiana: sale en todos lados, y mas en montes, crateres y cuevas") {
-    const std::string src = leerO("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerO);
     REQUIRE_FALSE(src.empty());
     // En cualquier suelo: entra en la lista sin mirar que hay debajo.
     CHECK((src.find("                        meter(BLOCK_PEDAZO_OBSIDIANA, 2);\n") != std::string::npos ||

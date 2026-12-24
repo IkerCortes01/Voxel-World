@@ -3,6 +3,7 @@
 // madera y tierra y bloques completos en si te daran estas opciones: Escalera,
 // Pared, Piso, Techo, Columna. Y tu creas 50 para cada item y bloque".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "BloqueCompuesto.h"
@@ -27,7 +28,7 @@ std::string raizF() {
     return r;
 }
 std::string motorF() {
-    std::ifstream f(raizF() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizF()};
     if (!f.good()) return {};
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
@@ -310,7 +311,7 @@ TEST_CASE("Formas: el icono de una pieza apaga la textura al terminar") {
     r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
 #endif
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     const size_t ini = src.rfind("void dibujarIconoDePieza(BlockType");
@@ -431,7 +432,7 @@ TEST_CASE("Formas: se choca caja a caja; por donde la pieza esta vacia, se pasa"
     CHECK(col.find("for (int c = 0; c < n; ++c) {") != std::string::npos);
     CHECK(col.find("if (!world->getBlockBox(x, y, z, bx0, by0, bz0,") == std::string::npos);
     // El motor da las cajas de la pieza, una a una.
-    const std::string src = leer("src/main.cpp");
+    const std::string src = FuenteMotor::con(leer);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("g_worldQuery->setBlockBoxesProvider(&cajasDeCeldaMundo);") != std::string::npos);
     const size_t fn = src.find("int cajasDeCeldaMundo(BlockType type, int x, int y, int z, float cajas[][6], int maximo) {");

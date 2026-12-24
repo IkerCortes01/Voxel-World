@@ -6,6 +6,7 @@
 // funcion de estas falla, falla en silencio (deja entrar a quien no debe o no
 // deja entrar a nadie), asi que no se da por buena "porque compila".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "Cuenta.h"
 
@@ -189,7 +190,7 @@ TEST_CASE("Cuenta: el juego la guarda en una carpeta fija, no en la de arranque"
     // PEDIDO: "arregla que no permite guardar cuentas el juego". cuenta.dat se
     // escribia relativo a la carpeta de trabajo: arrancado desde otro sitio, no
     // se encontraba o no se podia escribir.
-    const std::string src = leerDelRepo("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerDelRepo);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("_wgetenv(L\"LOCALAPPDATA\")") != std::string::npos);
     CHECK(src.find("static std::filesystem::path cuentaCarpeta()") != std::string::npos);
@@ -327,7 +328,7 @@ TEST_CASE("Cuenta: con las vueltas de verdad, el juego calcula lo mismo que la w
 }
 
 TEST_CASE("Cuenta: el juego no deja pasar al menu sin entrar") {
-    const std::string src = leerDelRepo("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerDelRepo);
     REQUIRE_FALSE(src.empty());
     // El menu principal: sin cuenta abierta solo se dibuja el formulario, y vuelve.
     const size_t m = src.find("void renderMainMenu(GameState* state, int screenWidth, int screenHeight, GLFWwindow* window) {");

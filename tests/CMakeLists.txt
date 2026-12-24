@@ -195,6 +195,7 @@ add_executable(voxel_tests
     test_menu_pausa.cpp
     test_menu_vivo.cpp
     test_libro_recetas.cpp
+    test_estructura_motor.cpp      # PEDIDO 2026-12-23: "refines la estructura del motor" (Motor.h + src/motor/)
 
     # ⚠️ ESTOS SIETE LLEVABAN TIEMPO FUERA DEL BUILD SIN QUE NADIE LO SUPIERA.
     #

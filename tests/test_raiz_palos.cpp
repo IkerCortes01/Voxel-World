@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "BlockType.h"
 #include "Inventory.h"
 #include <fstream>
@@ -69,7 +70,7 @@ TEST_CASE("Raiz->palos: existe la receta para los cuatro tamanos") {
     const std::string raiz = raizProyecto();
     REQUIRE_MESSAGE(!raiz.empty(),
                     "RAIZ_PROYECTO sin definir: el test no puede leer main.cpp");
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE(!fuente.empty());
 
     // El bucle que registra las cuatro recetas. Se busca por su forma exacta
@@ -99,7 +100,7 @@ TEST_CASE("Raiz->palos: da 4, no 8") {
     // mismo, nadie volveria a usar madera para hacer palos.
     const std::string raiz = raizProyecto();
     REQUIRE(!raiz.empty());
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE(!fuente.empty());
 
     const size_t bucle = fuente.find("for (BlockType raiz : { BLOCK_RAIZ_PEQUENA");
@@ -146,7 +147,7 @@ TEST_CASE("Supervivencia: la carga del player.dat ajusta el tamano EXACTO") {
     // conservaban los items infinitos.
     const std::string raiz = raizProyecto();
     REQUIRE(!raiz.empty());
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE(!fuente.empty());
 
     CHECK_MESSAGE(
@@ -167,7 +168,7 @@ TEST_CASE("Supervivencia: la carga del player.dat ajusta el tamano EXACTO") {
 TEST_CASE("Supervivencia: la pantalla de carga ya NO recorta las filas de mas") {
     const std::string raiz = raizProyecto();
     REQUIRE(!raiz.empty());
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE(!fuente.empty());
 
     const size_t marca = fuente.find("SUPERVIVENCIA: EL INVENTARIO EMPIEZA VACIO");

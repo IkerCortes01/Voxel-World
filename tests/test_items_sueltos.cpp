@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "BlockType.h"
 #include "Inventory.h"
 #include <fstream>
@@ -165,7 +166,7 @@ TEST_CASE("Items sueltos: las seis herramientas se dibujan como silueta") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     // Cada herramienta que se gasta tiene que aparecer como `case` del switch
@@ -199,7 +200,7 @@ TEST_CASE("Items sueltos: toda silueta pedida existe en disco") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     const std::vector<std::string> rutas = siluetasPedidas(fuente);
@@ -275,7 +276,7 @@ TEST_CASE("Maguey: sus items sueltos ya no se dibujan como cubo") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     const size_t ini = fuente.find("const char* siluetaPNG = nullptr;");
@@ -314,7 +315,7 @@ TEST_CASE("Cactus: sus items sueltos se dibujan por contorno, no como cubo") {
     const std::string raiz = raizProyecto();
     REQUIRE_FALSE(raiz.empty());
 
-    const std::string fuente = leerArchivo(raiz + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leerArchivo(raiz + r_); });
     REQUIRE_FALSE(fuente.empty());
 
     const size_t ini = fuente.find("const char* siluetaPNG = nullptr;");

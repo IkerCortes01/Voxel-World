@@ -9,6 +9,7 @@
 // (normales, pesos de iridiscencia, borron de las alas).
 // ============================================================================
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -72,13 +73,8 @@ TEST_CASE("Pico ancho: registrado en la tabla de especies, una sola vez") {
 }
 
 TEST_CASE("Pico ancho: main.cpp lo registra y la escena H del banco lo puede poner") {
-    std::FILE* fp = std::fopen((raizPA() + "src/main.cpp").c_str(), "rb");
-    REQUIRE(fp != nullptr);
-    std::string src;
-    char buf[65536];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), fp)) > 0) src.append(buf, n);
-    std::fclose(fp);
+    const std::string src = FuenteMotor::leer(raizPA());   // Motor.h + motor/*.cpp + main.cpp
+    REQUIRE_FALSE(src.empty());
     CHECK(src.find("#include \"fauna/ColibriPicoAncho.h\"") != std::string::npos);
     CHECK(src.find("VOXELWORLD_BENCH_ESPECIE") != std::string::npos);
     // sin dibujo aparte: lo dibuja el motor comun de la tabla

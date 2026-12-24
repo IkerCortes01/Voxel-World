@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "SueltoEnSuelo.h"
 #include <fstream>
 #include <iterator>
@@ -43,7 +44,7 @@ TEST_CASE("Suelto: el mismo bloque siempre tiene las mismas piezas") {
 }
 
 TEST_CASE("Suelto: el mallador dibuja y la rotura da la MISMA cantidad") {
-    const std::string src = leerSuelto("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerSuelto);
     REQUIRE_FALSE(src.empty());
     // El mallador cuenta con Suelto::cuantos...
     CHECK(src.find("const int nPiedras = Suelto::cuantos(sonPalos, (int)wx, (int)wy, (int)wz);") != std::string::npos);

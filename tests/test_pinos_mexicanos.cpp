@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "BlockType.h"
 #include <fstream>
 #include <string>
@@ -151,7 +152,7 @@ TEST_CASE("Pinos: ninguna textura nueva lleva enye ni tildes") {
     //
     // Ninguna de las ~200 texturas del proyecto lleva tildes ni ñ. Era una
     // convencion no escrita; esto la convierte en un test.
-    const std::string fuente = leer(raiz() + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     REQUIRE(!fuente.empty());
 
     // Se miran solo las RUTAS DE ARCHIVO --lo que va dentro de
@@ -179,7 +180,7 @@ TEST_CASE("Pinos: ninguna textura nueva lleva enye ni tildes") {
 }
 
 TEST_CASE("Pinos: las cuatro especies se generan en el mundo") {
-    const std::string fuente = leer(raiz() + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     REQUIRE(!fuente.empty());
 
     // El enum de especies que usa el generador.
@@ -217,7 +218,7 @@ TEST_CASE("Pinos: la acicula no se suelta siempre al romperla") {
     // Las hojas de TODAS las especies sueltan su hoja el 20% de las veces.
     // Si una cae al `default` de getDroppedItem la suelta el 100%, que es el
     // sesgo que ya se colo una vez con el encino, el oyamel y el ocote.
-    const std::string fuente = leer(raiz() + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     REQUIRE(!fuente.empty());
 
     // Las cuatro tienen que estar en el mismo `case` que las demas hojas,
@@ -244,7 +245,7 @@ TEST_CASE("Pinos: la acicula no se suelta siempre al romperla") {
 TEST_CASE("Pinos: cada especie da sus propios tablones") {
     // Sin receta de tablones, el tronco no sirve para nada: se puede talar y
     // quedarse con madera inutilizable. Le paso al ocote chino en su dia.
-    const std::string fuente = leer(raiz() + "src/main.cpp");
+    const std::string fuente = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     REQUIRE(!fuente.empty());
 
     const size_t m = fuente.find("LOS CUATRO PINOS NUEVOS: CADA UNO DA SU PROPIO TABLON");

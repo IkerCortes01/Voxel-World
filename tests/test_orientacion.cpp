@@ -6,6 +6,7 @@
 // "que al presionar clic derecho con el martillo cambies la orientacion de
 // norte, sur, este, oeste, noreste, sureste, suroeste, noroeste".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "BloqueCompuesto.h"
@@ -299,7 +300,7 @@ TEST_CASE("Orientacion: se guarda en el propio bloque y los mundos de antes se l
 }
 
 TEST_CASE("Orientacion: colocar, la vista previa y el martillo usan las mismas funciones") {
-    const std::string src = leerOri("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerOri);
     REQUIRE_FALSE(src.empty());
     // Colocar (en casilla libre y juntando) y la vista previa: Formas::alColocar.
     CHECK(src.find("blockToPlace = Formas::alColocar(blockToPlace, direction.x, direction.z, result.normal.y, alturaApuntada);") != std::string::npos);
@@ -385,7 +386,7 @@ TEST_CASE("Orientacion: el martillo tambien gira los bloques enteros y todos sus
     uvGirada(3, u, v);
     CHECK(u == doctest::Approx(0.25f));
     CHECK(v == doctest::Approx(0.75f));
-    const std::string src = leerOri("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerOri);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("state->spawnItem(pos, Formas::alRecoger(blockType));") != std::string::npos);
     CHECK(src.find("state->spawnItem(cae, Formas::alRecoger(j.tipo));") != std::string::npos);

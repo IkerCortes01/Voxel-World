@@ -4,6 +4,7 @@
 // altura (hasta 2 en condiciones optimas); verde azulado o grisaceo, con
 // espinas pequenas en los bordes y una espina terminal fuerte".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "BloqueCompuesto.h"
@@ -24,7 +25,7 @@ std::string raiz() {
     return r;
 }
 std::string motor() {
-    std::ifstream f(raiz() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raiz()};
     if (!f.good()) return {};
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }

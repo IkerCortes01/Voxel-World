@@ -7,6 +7,7 @@
 // 1286x1223 el juego no llegaba a abrir. La segunda, que todas las texturas y
 // el terreno inicial se cargaban antes de ensenar el menu.
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "render/RellenoTextura.h"
 
@@ -121,7 +122,7 @@ TEST_CASE("Relleno: lo enorme se reduce a 256 de lado antes de cargarlo") {
 }
 
 TEST_CASE("Arranque: el menu se ensena antes de cargar texturas y terreno") {
-    const std::string src = leerA("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerA);
     REQUIRE_FALSE(src.empty());
     // El relleno ya no es la busqueda de fuerza bruta.
     CHECK(src.find("RellenoTextura::rellenar(chica.data(), w, h);") != std::string::npos);
@@ -161,7 +162,7 @@ TEST_CASE("Arranque: los iconos de los items van con los mipmaps por tandas") {
     // Rendimiento 2026-12-17: cada icono rehacia los mipmaps del array ENTERO
     // (una espera a la GPU por icono). Los mipmaps por tandas se apagan
     // DESPUES de los iconos, y una ultima pasada los deja al dia.
-    const std::string src = leerA("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerA);
     const size_t c = src.find("struct CargaDeArranque {");
     REQUIRE(c != std::string::npos);
     const size_t f3 = src.find("} else if (fase == 3) {", c);
@@ -184,9 +185,12 @@ TEST_CASE("Arranque: los iconos de los items van con los mipmaps por tandas") {
 TEST_CASE("Arranque: el cesped 3D se prepara antes de mallar el mundo") {
     // Rendimiento 2026-12-17: antes se preparaba en el primer cuadro dentro del
     // mundo y mandaba a remallar todo lo ya cargado (cada chunk, dos veces).
-    const std::string src = leerA("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerA);
     CHECK(src.find("void prepararCespedDenso() { dibujarCespedDenso(true); }") != std::string::npos);
-    CHECK(src.find("void dibujarCespedDenso(bool soloPreparar = false) {") != std::string::npos);
+    // (2026-12-23) La declaracion, con su valor por defecto, sigue en World; el
+    // cuerpo vive en motor/MundoRender.cpp.
+    CHECK(src.find("void dibujarCespedDenso(bool soloPreparar = false);") != std::string::npos);
+    CHECK(src.find("void World::dibujarCespedDenso(bool soloPreparar) {") != std::string::npos);
     CHECK(src.find("if (soloPreparar) return;") != std::string::npos);
     // En la carga directa, en la fase 3 (antes de la 4 y la 5, que mallan)...
     const size_t f3 = src.find("} else if (fase == 3) {");
@@ -205,7 +209,7 @@ TEST_CASE("Arranque: el cesped 3D se prepara antes de mallar el mundo") {
 TEST_CASE("Arranque: el terreno inicial lo generan los hilos, no la fase 4 en serie") {
     // Rendimiento 2026-12-17: las fases 4 y 5 (el origen, en este hilo) solo
     // con VW_CARGA_ORIGEN=1; si no, de la 3 a la 6 (arrancar los hilos).
-    const std::string src = leerA("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerA);
     const size_t f3 = src.find("} else if (fase == 3) {");
     const size_t f4 = src.find("} else if (fase == 4) {", f3);
     REQUIRE(f3 != std::string::npos);

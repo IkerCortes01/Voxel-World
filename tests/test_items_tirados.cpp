@@ -4,6 +4,7 @@
 // PEDIDO (2): "que el maguey y nopal de Castilla sueltos tengan colision,
 // reaccionen a paredes, techo, piso y bloques y al jugador y entidades".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "ItemsTirados.h"
@@ -35,7 +36,7 @@ std::string motor() {
     r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
 #endif
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     if (!f.good()) return {};
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }

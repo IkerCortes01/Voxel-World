@@ -2,6 +2,7 @@
 // PEDIDO (2026-12-15): "quiero que implementes un nuevo mob: [colibri garganta
 // rubi] y con este texture map".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "fauna/Colibri.h"
 #include "fauna/ColibriGargantaRubi.h"
@@ -342,7 +343,7 @@ TEST_CASE("Garganta rubi: los atlas (macho y hembra) son PNG de 1024 con las isl
 }
 
 TEST_CASE("Colibries: main.cpp dibuja por especie y sexo, con borron e iridiscencia") {
-    const std::string src = leerC("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerC);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("#include \"fauna/ColibriGargantaRubi.h\"") != std::string::npos);
     CHECK(src.find("struct RecursosColibri") != std::string::npos);

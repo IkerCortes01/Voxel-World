@@ -8,6 +8,7 @@
 // empujar, ademas haz que ambos items en 3D colocados sean de tamano un poco
 // grande".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BarroAlSol.h"
 #include "BlockType.h"
@@ -22,7 +23,7 @@ using namespace BarroAlSol;
 namespace {
 std::string fuenteB() {
     for (const char* p : { "", "../", "../../", "../../../" }) {
-        std::ifstream f(std::string(p) + "src/main.cpp", std::ios::binary);
+        FuenteMotor::Flujo f{std::string(p)};
         if (f.good()) return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     }
     return "";

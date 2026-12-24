@@ -7,6 +7,7 @@
 // [...] dara un nivel de salpicar particulas de agua y dar espuma [...] su
 // densidad y peso [...] y tambien para bloques en modo Falling por gravedad".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "Chapuzon.h"
 #include "ItemsTirados.h"
@@ -162,7 +163,7 @@ TEST_CASE("VHFE en tandas: una ola troceada avanza el frente una celda, como un 
 }
 
 TEST_CASE("Chapuzon y agua: el juego lo usa (jugador, pecaries, items, bloques que caen; ritmo de Minecraft)") {
-    const std::string m = fuente("src/main.cpp");
+    const std::string m = FuenteMotor::con(fuente);
     if (m.empty()) return;
     CHECK(m.find("#include \"Chapuzon.h\"") != std::string::npos);
     CHECK(m.find("chapuzonEn(pj.x, (float)ay, pj.z, Chapuzon::jugador()") != std::string::npos);

@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "NivelesCubiertos.h"
 #include <fstream>
 #include <iterator>
@@ -56,7 +57,7 @@ TEST_CASE("Niveles cubiertos: el motor tapa en los dos caminos y destapa al romp
 #ifdef RAIZ_PROYECTO
     std::string r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 #else
     const std::string src;

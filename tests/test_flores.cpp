@@ -2,6 +2,7 @@
 // PEDIDO: "anade estas flores [...] y hazlas en 3D y que tengan la capacidad de
 // crecer de forma realista y en donde sea".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "BloqueCompuesto.h"
@@ -39,7 +40,7 @@ TEST_CASE("Flores: son cuatro, cada una con su item, su nombre y su imagen") {
         { BLOCK_FLOR_COSMOS,      FL::COSMOS,      "COSMOS",      "Cosmos.png" },
         { BLOCK_FLOR_DALIA,       FL::DALIA,       "DALIA",       "Dalia.png" },
     };
-    const std::string src = leerF("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerF);
     REQUIRE_FALSE(src.empty());
     for (const auto& f : F) {
         INFO(f.nombre);
@@ -147,7 +148,7 @@ TEST_CASE("Flores: el ritmo de crecer es de minutos, no de segundos ni de horas"
 }
 
 TEST_CASE("Flores: el motor las dibuja en 3D, las deja crecer, plantar, cortar y nacer en el mundo") {
-    const std::string src = leerF("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerF);
     REQUIRE_FALSE(src.empty());
     // No frenan, no tapan caras y dejan pasar el sol.
     CHECK(src.find("if (Compuesto::Flor::esFlor(type)) return false;") != std::string::npos);
@@ -221,14 +222,14 @@ TEST_CASE("Pinas: es un item con nombre e imagen, que se deja en el suelo") {
     // archivos con enie: por eso existe "pinonero").
     std::ifstream img(raizF() + "resourcepacks/Textures/Items/Pina de Pino.png", std::ios::binary);
     CHECK(img.good());
-    const std::string src = leerF("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerF);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("{ BLOCK_PINA_PINO,      \"Pina de Pino.png\"") != std::string::npos);
     CHECK(src.find("siluetaPNG = \"Textures/Items/Pina de Pino.png\"; break;") != std::string::npos);
 }
 
 TEST_CASE("Pinas: caen de la copa de los pinos y salen al romper sus hojas, sin enterrar el pinar") {
-    const std::string src = leerF("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerF);
     REQUIRE_FALSE(src.empty());
     const size_t ini = src.find("LAS PINAS CAEN DE LOS PINOS");
     REQUIRE(ini != std::string::npos);

@@ -2,6 +2,7 @@
 // PEDIDO: "anade la pala de piedra, lanza de piedra, daga de obsidiana, lanza
 // de pedernal, pala de pedernal" (con las recetas de las capturas).
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "ui/NombreItem.h"
@@ -39,7 +40,7 @@ TEST_CASE("Herramientas nuevas: son cinco, con nombre, imagen y vida propia") {
         { BLOCK_LANZA_PEDERNAL, "LANZA DE PEDERNAL", "Lanza de pedernal afilado.png" },
         { BLOCK_PALA_PEDERNAL,  "PALA DE PEDERNAL",  "Pala de Pedernal.png" },
     };
-    const std::string src = leerP("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerP);
     REQUIRE_FALSE(src.empty());
     for (const auto& h : H) {
         INFO(h.nombre);
@@ -76,7 +77,7 @@ TEST_CASE("Pala: cava lo blando, entero o en niveles, y solo se gasta con eso") 
         CHECK(desgasteHerramienta(BLOCK_PALA_PIEDRA, b) == 0);
     }
     // El motor la hace rapida en lo suyo.
-    const std::string src = leerP("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerP);
     CHECK(src.find("return esTierraParaPala(type) ? PALA_TIERRA_BREAK_TIME") != std::string::npos);
     CHECK(src.find("constexpr float PALA_TIERRA_BREAK_TIME    = 0.6f;") != std::string::npos);
 }
@@ -101,7 +102,7 @@ TEST_CASE("Lanzas y daga: son armas, pegan mas que un hacha y la lanza llega mas
     CHECK_FALSE(esArma(BLOCK_PALA_PIEDRA));
     CHECK_FALSE(esArma(BLOCK_HACHA_PIEDRA));
     CHECK(danoDeArma(BLOCK_HACHA_PIEDRA) == 0);
-    const std::string src = leerP("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerP);
     CHECK(src.find("const int dano = esArma(enMano)    ? danoDeArma(enMano)") != std::string::npos);
     CHECK(src.find("if (esArma(enMano)) state->inventory.gastarHerramienta(2);") != std::string::npos);
     // (El alcance base se escala con OPCIONES > ALCANCE A FAUNA; el del arma se suma igual.)
@@ -114,7 +115,7 @@ TEST_CASE("Lanzas y daga: son armas, pegan mas que un hacha y la lanza llega mas
 }
 
 TEST_CASE("Recetas: las cinco, casilla a casilla como en las capturas") {
-    const std::string src = leerP("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerP);
     REQUIRE_FALSE(src.empty());
     // Pala: en columna, a la izquierda (0 / 3 / 6).
     std::string r = receta(src, "BLOCK_PALA_PIEDRA");
@@ -157,7 +158,7 @@ TEST_CASE("Recetas: las cinco, casilla a casilla como en las capturas") {
 // PEDIDO: "cambia el crafteo de los tazones a esto con todas las maderas":
 // tablon, piedra, tablon en la fila de en medio y un tablon abajo en el centro.
 TEST_CASE("Tazones: tres tablones en U y la piedra en el hueco, con cualquier madera") {
-    const std::string src = leerP("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerP);
     REQUIRE_FALSE(src.empty());
     const size_t ini = src.find("const struct { BlockType tablon, tazon; } t = {");
     REQUIRE(ini != std::string::npos);
@@ -226,7 +227,7 @@ TEST_CASE("Tazones: cada madera tiene el suyo, con sus tres estados, su nombre y
     CHECK((int)BLOCK_TAZON_PSEUDOSTROBUS_AGUAMIEL < (int)BLOCK_TYPE_MAX);
 
     // Cada uno con su imagen en disco, con nombre sin enie, y en el creativo.
-    const std::string src = leerP("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerP);
     REQUIRE_FALSE(src.empty());
     static const char* const IMAGENES[8][2] = {
         { "tazon de madera de pino.png", "Tazon de madera de pino con agua.png" },

@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "BlockType.h"
 #include "FisicaCaida.h"
 #include <fstream>
@@ -89,7 +90,7 @@ TEST_CASE("Techo: la receta esta registrada y da 8") {
 #ifdef RAIZ_PROYECTO
     std::string r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     REQUIRE(f.good());
     const std::string src((std::istreambuf_iterator<char>(f)),
                            std::istreambuf_iterator<char>());
@@ -124,7 +125,7 @@ std::string fuenteMotor() {
 #ifdef RAIZ_PROYECTO
     std::string r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     if (!f.good()) return {};
     return std::string((std::istreambuf_iterator<char>(f)),
                         std::istreambuf_iterator<char>());

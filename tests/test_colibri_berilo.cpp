@@ -13,6 +13,7 @@
 //   4. main.cpp la incluye (el dibujo es el comun de la tabla).
 // ============================================================================
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "fauna/Colibri.h"
 #include "fauna/ColibriGargantaRubi.h"
@@ -236,7 +237,7 @@ TEST_CASE("Berilo: atlas de macho y hembra") {
 }
 
 TEST_CASE("Berilo: main.cpp incluye su fila (el dibujo y el banco son los comunes de la tabla)") {
-    const std::string src = leerB("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerB);
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("#include \"fauna/ColibriBerilo.h\"") != std::string::npos);
     // el banco de colibries (VOXELWORLD_BENCH_PIEZAS=H) elige especie por su id

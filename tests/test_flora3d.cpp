@@ -2,6 +2,7 @@
 // PEDIDO: "has que las flores no sean sprites, sea modelos completos en 3D que
 // reaccionan tambien al viento y al jugador e items etc, como el pasto".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "render/Flora3D.h"
 
@@ -117,7 +118,7 @@ TEST_CASE("Flora3D: el peso del viento viaja en la U y el shader lo deshace igua
     CHECK(sh.find("uniform float uCapaFlora;") != std::string::npos);
     // (El peso por vertice ya solo lo usa el follaje de los arboles.)
     CHECK(sh.find("pesoFlora = clamp((cod - 1.0) / 14.0, 0.0, 1.0);") != std::string::npos);
-    const std::string m = fuenteF("src/main.cpp");
+    const std::string m = FuenteMotor::con(fuenteF);
     CHECK(m.find("Flora3D::construirFlor(") != std::string::npos);
     CHECK(m.find("loadTexturePixels(Flora3D::NOMBRE_ATLAS") != std::string::npos);
     CHECK(m.find("g_progTerreno.uCapaFlora") != std::string::npos);
@@ -301,7 +302,7 @@ TEST_CASE("Flora3D: cuantos cuadros cuesta cada flor (una cara; el mallador pone
     CHECK(sh.find("vec3 doblarFlor(vec3 o, float ancla, vec2 b)") != std::string::npos);
     CHECK(sh.find("float cd = 2.0 * sh * sh / kap + resto * sp;") != std::string::npos);
     CHECK(sh.find("p = raiz + doblarFlor(aPos - raiz, ancla, b);") != std::string::npos);
-    const std::string m = fuenteF("src/main.cpp");
+    const std::string m = FuenteMotor::con(fuenteF);
     CHECK(m.find("Flora3D::uFlora(") != std::string::npos);
 }
 

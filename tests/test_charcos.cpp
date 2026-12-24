@@ -9,6 +9,7 @@
 // crafteo, cuando lo combinas con polvo de tierra, te da 2 de barro y se queda
 // en el crafteo el tazon vacio".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "AguaFlujo.h"
 #include "BlockType.h"
@@ -234,7 +235,7 @@ TEST_CASE("Lluvia: los charcos nacen en los rincones y, en llano, solo aqui y al
 }
 
 TEST_CASE("Tazon: se llena en cualquier agua, vierte un charco y da dos de barro") {
-    const std::string src = leerCh("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerCh);
     REQUIRE_FALSE(src.empty());
     // Llenar: cualquier agua (entera, de cualquier nivel o un charco), no solo BLOCK_WATER.
     const size_t ll = src.find("LLENAR EL TAZON EN EL AGUA");

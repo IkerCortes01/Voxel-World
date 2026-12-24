@@ -8,6 +8,7 @@
 // TOPE (2026-12-20), y que la IA trata como a uno normal.
 
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -216,7 +217,7 @@ TEST_CASE("Huevo de colibri: sin flores no desaparece; cierne, se posa y sigue s
 TEST_CASE("Huevo de colibri: el juego los pone en el creativo, no los coloca y los suelta") {
     const std::string raiz = raizH();
     REQUIRE_FALSE(raiz.empty());
-    const std::string src = leerH(raiz + "src/main.cpp");
+    const std::string src = FuenteMotor::con([&](const std::string& r_) { return leerH(raiz + r_); });
     REQUIRE_FALSE(src.empty());
     for (const char* h : { "BLOCK_HUEVO_COLIBRI_GARGANTA_RUBI", "BLOCK_HUEVO_COLIBRI_PICO_ANCHO", "BLOCK_HUEVO_COLIBRI_BERILO" }) {
         INFO(h);

@@ -5,6 +5,7 @@
 // forma de espada, rigidas a arqueadas) y el salmiana (de 1,5 a casi 4 m de
 // alto y mas de 3 m de ancho, pencas gruesas y carnosas).
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "BlockType.h"
 #include "BloqueCompuesto.h"
@@ -26,7 +27,7 @@ std::string raizM() {
     return r;
 }
 std::string motorM() {
-    std::ifstream f(raizM() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{raizM()};
     if (!f.good()) return {};
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
@@ -344,7 +345,7 @@ TEST_CASE("Magueyes: dos pencas dejadas de la misma especie no miden lo mismo") 
 
 TEST_CASE("Magueyes: el motor suelta la penca de cada especie y la dibuja de su tamano") {
     const std::string src = [] {
-        std::ifstream f(raizM() + "src/main.cpp", std::ios::binary);
+        FuenteMotor::Flujo f{raizM()};
         return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     }();
     REQUIRE_FALSE(src.empty());
@@ -390,7 +391,7 @@ TEST_CASE("Sisal: es un maguey mas, erguido, con su hoja, su nombre y su siembra
     // La textura esta en disco y el motor la pide por su nombre.
     std::ifstream t(raizM() + "resourcepacks/Textures/Blocks/maguey sisal.png", std::ios::binary);
     CHECK(t.good());
-    std::ifstream fsrc(raizM() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo fsrc{raizM()};
     const std::string src((std::istreambuf_iterator<char>(fsrc)), std::istreambuf_iterator<char>());
     CHECK(src.find("case BLOCK_MAGUEY_SISAL_PENCA:      return getTexture(\"maguey sisal.png\");") != std::string::npos);
     CHECK(src.find("{ Compuesto::FAM_MAGUEY_SISAL,        24, 3u, 0x5be0cd19u") != std::string::npos);
@@ -490,7 +491,7 @@ TEST_CASE("Magueyes: golpear la punta de otra especie no la convierte en pulquer
     const BlockType espadin = AgaveRigido::nuevo(FAM_MAGUEY_ESPADIN, AgaveAzul::MADURA, 0);
     CHECK(familiaDe(Maguey::conPuntas(espadin, 0)) == FAM_MAGUEY);       // la trampa sigue ahi...
     // ...asi que el motor ya no entra en esa rama con otra familia.
-    std::ifstream fsrc(raizM() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo fsrc{raizM()};
     const std::string src((std::istreambuf_iterator<char>(fsrc)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     const size_t rama = src.find("if (Compuesto::familiaDe(blockType) == Compuesto::FAM_MAGUEY &&\n"
@@ -565,7 +566,7 @@ TEST_CASE("Fourcroydes y americana: dos magueyes mas, uno de tronco y otro a ras
         std::ifstream t(raizM() + "resourcepacks/Textures/Blocks/" + img, std::ios::binary);
         CHECK(t.good());
     }
-    std::ifstream fsrc(raizM() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo fsrc{raizM()};
     const std::string src((std::istreambuf_iterator<char>(fsrc)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("case BLOCK_AGAVE_FOURCROYDES_PENCA: return getTexture(\"Agave fourcroydes.png\");") != std::string::npos);
@@ -609,7 +610,7 @@ TEST_CASE("Tobaziche: maguey de tronco largo, con roseta estrecha de hojas corta
     CHECK(std::strcmp(NombreItem::nombreDeItem(BLOCK_MAGUEY_TOBAZICHE_PENCA), "PENCA DE TOBAZICHE") == 0);
     std::ifstream t(raizM() + "resourcepacks/Textures/Blocks/Agave Tobaziche.png", std::ios::binary);
     CHECK(t.good());
-    std::ifstream fsrc(raizM() + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo fsrc{raizM()};
     const std::string src((std::istreambuf_iterator<char>(fsrc)), std::istreambuf_iterator<char>());
     REQUIRE_FALSE(src.empty());
     CHECK(src.find("case BLOCK_MAGUEY_TOBAZICHE_PENCA:  return getTexture(\"Agave Tobaziche.png\");") != std::string::npos);

@@ -2,6 +2,7 @@
 // [...] lo que sea sal, polvo, solidos etc tengan sus propias formas y
 // fisicas".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include <cmath>
 #include <fstream>
@@ -180,7 +181,7 @@ TEST_CASE("Materia: el polvo se desparrama al caer y al pisarlo, sin perder volu
 }
 
 TEST_CASE("Materia: el juego la usa para dibujar y para la fisica") {
-    std::ifstream f(raizMat() + "src/main.cpp");
+    FuenteMotor::Flujo f{raizMat()};
     REQUIRE(f.good());
     const std::string src((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     // En la mano y sueltos: los dos pasan por dibujarItem3DDirecto.

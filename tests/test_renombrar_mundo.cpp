@@ -1,4 +1,5 @@
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include <fstream>
 #include <iterator>
@@ -225,7 +226,7 @@ std::string motorEntero() {
     r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
 #endif
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     if (!f.good()) return {};
     return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
 }
@@ -279,8 +280,9 @@ TEST_CASE("Renombrar: level.dat se cambia por un temporal, nunca truncando el bu
     const std::string src = motorEntero();
     REQUIRE_FALSE(src.empty());
     const size_t a = src.find("bool renombrarEnLevelDat(const std::string& worldPath,");
-    const size_t def = src.find("bool renombrarEnLevelDat(const std::string& worldPath,", a + 1);   // la definicion
+    const size_t def = src.rfind("bool renombrarEnLevelDat(const std::string& worldPath,");   // la definicion (la ultima: antes van las declaraciones, en Motor.h)
     REQUIRE(def != std::string::npos);
+    CHECK(a < def);   // declarada antes de usarse, definida despues
     const std::string g = src.substr(def, src.find("void saveLevelDat(", def) - def);
     CHECK(g.find("level.dat.nombre") != std::string::npos);
     CHECK(g.find("std::ofstream out(levelPath") == std::string::npos);

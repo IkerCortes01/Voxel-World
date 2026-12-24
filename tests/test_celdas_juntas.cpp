@@ -5,6 +5,7 @@
 // de bloques no cuenta que la casilla esta totalmente ocupada, y que deje
 // espacio para demas niveles, sin limite de combinarse y apilarse".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "CeldasJuntas.h"
 #include "Formas.h"
@@ -143,7 +144,7 @@ TEST_CASE("Juntas: se guarda con la partida y vuelve igual; un archivo roto no l
 }
 
 TEST_CASE("Juntas: el motor junta, dibuja, deja apuntar, choca, rompe y guarda") {
-    const std::string src = leerJ("src/main.cpp");
+    const std::string src = FuenteMotor::con(leerJ);
     REQUIRE_FALSE(src.empty());
     // Colocar: una pieza o un nivel, en la casilla que ya tiene una pieza o un nivel.
     CHECK(src.find("const float y0 = CeldasJuntas::buscarHueco(puestas, np, nuevas, nn, alto);") != std::string::npos);

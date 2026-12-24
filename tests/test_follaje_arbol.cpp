@@ -4,6 +4,7 @@
 // con el aire y con el jugador reaccionan sin perder su forma [...] y no
 // ocupen casillas, si no que sean modelos que dependen de las ramas".
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "FollajeArbol.h"
 #include "render/Follaje3D.h"
@@ -134,7 +135,7 @@ TEST_CASE("FollajeArbol: la Hoja esta en el creativo, en la seccion de vegetacio
     CHECK(Catalogo::seccionDe(BLOCK_HOJA_ARBOL) == Catalogo::VEGETACION);
     const std::string r = raiz();
     REQUIRE_FALSE(r.empty());
-    const std::string m = leer(r + "src/main.cpp");
+    const std::string m = FuenteMotor::con([&](const std::string& r_) { return leer(r + r_); });
     REQUIRE_FALSE(m.empty());
     CHECK(m.find("ponerEnCreativo(BLOCK_HOJA_ARBOL);") != std::string::npos);
     CHECK(m.find("if (Follaje::fueraDelCreativoPorFollaje(bt)) return;") != std::string::npos);
@@ -143,7 +144,7 @@ TEST_CASE("FollajeArbol: la Hoja esta en el creativo, en la seccion de vegetacio
 TEST_CASE("FollajeArbol: las recetas con hojas aceptan la Hoja (techo de hojas y horno)") {
     // El techo de hojas se fabricaba solo con bloques de hoja: sin la Hoja en
     // la receta no se podria hacer en supervivencia.
-    const std::string m = leer(raiz() + "src/main.cpp");
+    const std::string m = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     const size_t i = m.find("CraftingRecipe recipe(BLOCK_TECHO_HOJAS, 8, true);");
     REQUIRE(i != std::string::npos);
     const size_t lista = m.rfind("const BlockType HOJAS[] = {", i);
@@ -155,14 +156,14 @@ TEST_CASE("FollajeArbol: las recetas con hojas aceptan la Hoja (techo de hojas y
 }
 
 TEST_CASE("FollajeArbol: las hojas no se pueden colocar, no frenan, y el rayo atraviesa la copa") {
-    const std::string m = leer(raiz() + "src/main.cpp");
+    const std::string m = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     const size_t pl = m.find("bool isPlaceableItem(BlockType type) {");
     REQUIRE(pl != std::string::npos);
     CHECK(m.substr(pl, 400).find("if (Follaje::esNodoFollaje(type)) return false;") != std::string::npos);
     const size_t so = m.find("bool isBlockSolid(BlockType type) {");
     REQUIRE(so != std::string::npos);
     CHECK(m.substr(so, 1200).find("if (Follaje::esNodoFollaje(type)) return false;") != std::string::npos);
-    const size_t ra = m.find("RaycastResult raycastBlock(World& world");
+    const size_t ra = m.rfind("RaycastResult raycastBlock(World& world");   // la definicion (la declaracion va antes, en Motor.h)
     REQUIRE(ra != std::string::npos);
     CHECK(m.substr(ra, 9000).find("if (Follaje::esNodoFollaje(block)) {") != std::string::npos);
 }
@@ -180,7 +181,7 @@ TEST_CASE("FollajeArbol: bajo la copa sigue habiendo sombra (la luz se filtra po
         CHECK(luz == 18 - 4 * 3);
     }
     // Y main.cpp trata como follaje (filtra, no opaco) a las quince.
-    const std::string src = leer(raiz() + "src/main.cpp");
+    const std::string src = FuenteMotor::con([&](const std::string& r_) { return leer(raiz() + r_); });
     const size_t f = src.find("static bool isFoliage(BlockType b) {");
     REQUIRE(f != std::string::npos);
     CHECK(src.substr(f, 2200).find("return esHojaDeArbol(b);") != std::string::npos);

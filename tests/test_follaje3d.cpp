@@ -1,5 +1,6 @@
 // ⭐ LAS HOJAS DE LOS ARBOLES, HOJAS DE VERDAD (src/render/Follaje3D.h), 2026-12-13.
 #include "doctest/doctest.h"
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include "render/Follaje3D.h"
 
@@ -224,7 +225,7 @@ TEST_CASE("Follaje3D: el juego la usa (mallador, shader, botin, item HOJAS y blo
     r = RAIZ_PROYECTO;
     if (!r.empty() && r.back() != '/' && r.back() != '\\') r += '/';
 #endif
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     if (!f.good()) return;
     std::string m((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     m.erase(std::remove(m.begin(), m.end(), '\r'), m.end());   // CRLF o LF: da igual

@@ -5,17 +5,11 @@
 
 #include <cstdio>
 #include <string>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 namespace {
 std::string leerMain() {
-    std::FILE* f = std::fopen(RAIZ_PROYECTO "/src/main.cpp", "rb");
-    if (!f) return {};
-    std::string s;
-    char buf[1 << 16];
-    size_t n;
-    while ((n = std::fread(buf, 1, sizeof(buf), f)) > 0) s.append(buf, n);
-    std::fclose(f);
-    return s;
+    return FuenteMotor::leer(RAIZ_PROYECTO "/");   // Motor.h + motor/*.cpp + main.cpp
 }
 size_t en(const std::string& s, const char* que, size_t desde = 0) { return s.find(que, desde); }
 }

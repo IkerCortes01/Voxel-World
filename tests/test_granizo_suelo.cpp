@@ -2,6 +2,7 @@
 // el granizo pueda acumularse en el suelo o zonas, pero cuando deja de llover,
 // poco a poco se derrita en 10 minutos, y tengan colision etc."
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 #include "GranizoSuelo.h"
 #include "BlockType.h"
 
@@ -53,7 +54,7 @@ TEST_CASE("Granizo: es una capa con niveles (colision de nivel parcial), sin rom
 #endif
     std::ifstream fi(r + "resourcepacks/Textures/Blocks/granizo.png", std::ios::binary);
     CHECK(fi.good());
-    std::ifstream f(r + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo f{r};
     if (!f.good()) return;
     const std::string m((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
     CHECK(m.find("state->world.granizoEnSuelo(state->player.position, granizoAqui(), dt);") != std::string::npos);

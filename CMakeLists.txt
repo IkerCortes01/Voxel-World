@@ -70,8 +70,34 @@ include_directories(
 )
 
 # Source files
+# ⭐ EL MOTOR, PARTIDO EN MODULOS (2026-12-23). PEDIDO: "refines la estructura
+# del motor para que sea mas compacto y eficiente". main.cpp era un solo
+# archivo de ~68 700 lineas: cualquier cambio lo recompilaba entero y en un
+# solo nucleo. Ahora src/Motor.h es la cabecera comun (precompilada, ver mas
+# abajo) y los cuerpos viven en src/motor/, uno por tema.
+set(MODULOS_MOTOR
+    src/motor/MundoMallado.cpp
+    src/motor/MundoGeneracion.cpp
+    src/motor/MundoChunks.cpp
+    src/motor/MundoRender.cpp
+    src/motor/Texturas.cpp
+    src/motor/EstadoJuego.cpp
+    src/motor/Interaccion.cpp
+    src/motor/ItemsDibujo.cpp
+    src/motor/Simulacion.cpp
+    src/motor/Hud.cpp
+    src/motor/Colocar.cpp
+    src/motor/Interfaz.cpp
+    src/motor/Entrada.cpp
+    src/motor/Menus.cpp
+    src/motor/Guardado.cpp
+    src/motor/Ambiente.cpp
+)
 set(SOURCES
     src/main.cpp
+    ${MODULOS_MOTOR}
+    src/motor/Stb.cpp
+    src/motor/Version.cpp
     src/SaveSystem.cpp
     src/Profiler.cpp
 )
@@ -115,6 +141,27 @@ add_custom_target(gen_version
 )
 add_dependencies(VoxelWorld gen_version)
 target_include_directories(VoxelWorld PRIVATE ${VERSION_HEADER_DIR})
+
+# ⭐ CABECERA PRECOMPILADA DEL MOTOR. Motor.h (y todo lo que incluye: GLFW,
+# windows.h, la STL y las ~75 000 lineas de cabeceras de src/) se analiza UNA
+# vez; cada modulo de src/motor/ arranca de ese estado ya hecho. MEDIDO: sin
+# ella cada modulo pagaba ~90 s solo en leer la cabecera.
+# SaveSystem, Profiler y la implementacion de stb no la usan: no la necesitan
+# y stb tiene que ver sus propias macros antes que nada. Version.cpp es el unico
+# que lee Version.h (cambia en cada build): asi un build sin cambios no
+# recompila nada mas.
+target_precompile_headers(VoxelWorld PRIVATE src/Motor.h)
+set_source_files_properties(src/SaveSystem.cpp src/Profiler.cpp src/motor/Stb.cpp src/motor/Version.cpp
+    PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
+
+# ⭐ LOS MODULOS SE COMPILAN EN PARALELO (/MP). Visual Studio compila los .cpp
+# de un mismo proyecto de uno en uno salvo con /MP. VW_MP permite limitar los
+# procesos (p. ej. -DVW_MP=2 en una maquina compartida); vacio = todos los
+# nucleos.
+set(VW_MP "" CACHE STRING "Procesos de cl.exe en paralelo (/MP<n>); vacio = todos")
+if(MSVC)
+    target_compile_options(VoxelWorld PRIVATE /MP${VW_MP})
+endif()
 
 # Link libraries
 target_link_libraries(VoxelWorld PRIVATE

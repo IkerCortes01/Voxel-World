@@ -6,6 +6,7 @@
 // ============================================================================
 
 #include <doctest/doctest.h>
+#include "FuenteMotor.h"   // el motor ya no es solo main.cpp (2026-12-23)
 
 #include <cmath>
 #include <cstdlib>
@@ -221,7 +222,7 @@ TEST_CASE("Agua ligera: el juego elige el sitio con el generador y no confunde u
 #ifdef RAIZ_PROYECTO
     std::string raiz = RAIZ_PROYECTO;
     if (!raiz.empty() && raiz.back() != '/' && raiz.back() != '\\') raiz += '/';
-    std::ifstream fm(raiz + "src/main.cpp", std::ios::binary);
+    FuenteMotor::Flujo fm{raiz};
     REQUIRE(fm.good());
     const std::string m((std::istreambuf_iterator<char>(fm)), std::istreambuf_iterator<char>());
     // El sitio se elige antes de cargar chunks, y el jugador va alli.
